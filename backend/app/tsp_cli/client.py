@@ -39,7 +39,7 @@ def safe_base(value: str, credentials: bool) -> str:
     try:
         local = local or ipaddress.ip_address(host).is_loopback
     except ValueError:
-        local = local or False
+        local = host == "localhost"
     if credentials and parsed.scheme != "https" and not local:
         raise CliError("凭据仅允许通过 HTTPS 或本机回环 HTTP 发送；远程请使用 SSH 隧道", 2)
     return value.rstrip("/")
@@ -224,7 +224,7 @@ def emit(text, sink=None):
         sink.write(text.encode("utf-8"))
 
 
-def consume(wb, response, *, fmt="text", sink=None, expect_done=False):
+def consume(wb, response, *, fmt="text", sink=None, expect_done=False, terminal_kind="done"):
     wb.check(response)
     media = response.headers.get("content-type", "").split(";")[0].strip().lower()
     if media in ("application/x-ndjson", "application/ndjson", "text/event-stream"):
@@ -243,9 +243,11 @@ def consume(wb, response, *, fmt="text", sink=None, expect_done=False):
             payload = event.get("data", event)
             if kind in ("action_confirm", "rounds_confirm"):
                 wb.decision(event)
-            if kind == "error" or (isinstance(payload, dict) and payload.get("type") == "error"):
+            if kind in ("error", "failed", "cancelled") or (
+                isinstance(payload, dict) and payload.get("type") == "error"
+            ):
                 error = payload.get("message", payload) if isinstance(payload, dict) else payload
-            if kind == "done":
+            if kind == terminal_kind:
                 done = True
             if kind == "delta":
                 content.append(event.get("content", ""))
@@ -255,6 +257,8 @@ def consume(wb, response, *, fmt="text", sink=None, expect_done=False):
                 emit(json_text(event, compact=True) + "\n", sink)
             elif kind == "delta":
                 emit(event.get("content", ""), sink)
+            elif kind == terminal_kind and (media == "text/event-stream" or kind != "done"):
+                emit(json_text(payload) + "\n", sink)
             elif kind not in ("ping", "done", "assistant_context"):
                 if expect_done:
                     print(json_text(event, compact=True), file=sys.stderr, flush=True)
@@ -265,7 +269,7 @@ def consume(wb, response, *, fmt="text", sink=None, expect_done=False):
         if error is not None:
             raise CliError(f"服务端流式任务失败：{error}")
         if expect_done and not done:
-            raise CliError("流式任务未收到完成事件，结果不完整")
+            raise CliError(f"流式任务未收到完成事件（{terminal_kind}），结果不完整")
         return {"content": "".join(content), **context}
     if media == "application/json" or media.endswith("+json"):
         value = response.json()

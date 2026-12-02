@@ -14,10 +14,25 @@ import httpx
 
 from app import __version__
 from app.tsp_cli.client import (
-    CliError, Workbench, consume, emit, json_text, output_sink, password, path_for,
+    CliError,
+    Workbench,
+    consume,
+    emit,
+    json_text,
+    output_sink,
+    password,
+    path_for,
 )
 from app.tsp_cli.commands import COMMANDS, Command
 
+
+STREAM_TERMINALS = {
+    "/api/backtest/strategy/stream": "done",
+    "/api/backtest/optimize-robust/stream": "done",
+    "/api/backtest/walkforward/stream": "done",
+    "/api/backtest/mining/runs/{run_id}/events": "succeeded",
+    "/api/strategies/build/stream": "result",
+}
 
 ENGINES = {
     "data": "tivelo-data", "backtest": "tivelo-backtest",
@@ -186,8 +201,6 @@ def prepare(args, command):
         raise CliError("JSON null 请求体不支持，请提供具体请求数据", 2)
     if (body is not None) and (args.form or args.file):
         raise CliError("JSON 与表单/文件请求不可混用", 2)
-    if body is None and command.done:
-        body = {}
     headers = mapping(args.header)
     if any(k.lower() != "last-event-id" for k in headers):
         raise CliError("自定义请求头仅支持 Last-Event-ID", 2)
@@ -231,7 +244,9 @@ def perform(wb, args, command):
                 result = wait_pipeline(wb, initial["job_id"], args.wait_timeout)
                 emit(json_text(result, compact=args.format == "json") + "\n", sink)
             else:
-                consume(wb, response, fmt=args.format, sink=sink, expect_done=command.done)
+                terminal = STREAM_TERMINALS.get(command.path, "done" if command.done else None)
+                consume(wb, response, fmt=args.format, sink=sink,
+                        expect_done=terminal is not None, terminal_kind=terminal or "done")
 
 
 def wait_pipeline(wb, job_id, timeout):

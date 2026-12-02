@@ -89,6 +89,12 @@ jobs:
       - name: 安装依赖 (含 dev 测试链)
         run: uv sync --extra dev --frozen
 
+      - name: 验证已安装的 CLI 入口及实际服务契约
+        run: |
+          uv run --frozen tsp --help
+          uv run --frozen tsp engine data -- --help
+          uv run --frozen pytest tests/test_tsp_cli_contract.py tests/test_assistant_auto_approve.py -q
+
       - name: 后端全量测试
         run: uv run pytest tests -q
 

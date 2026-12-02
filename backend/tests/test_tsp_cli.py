@@ -141,12 +141,13 @@ def test_upload_and_binary_download(tmp_path):
 
     def handler(req):
         if req.url.path == "/api/openapi.json":
-            return spec("/api/ext-data/{config_id}/ingest", "post")
+            return spec("/api/watchlist/import-csv", "post")
+        assert req.url.path == "/api/watchlist/import-csv"
         assert "multipart/form-data" in req.headers["content-type"]
         assert b"002358.SZ" in req.read()
         return httpx.Response(200, content=b"PK\x03\x04", headers={"content-type": "application/zip"})
 
-    argv = ["api", "call", "POST", "/api/ext-data/{config_id}/ingest", "--param", "config_id=demo",
+    argv = ["api", "call", "POST", "/api/watchlist/import-csv",
             "--file", f"file={file}", "--form", "mode=append", "--output", str(destination), "--yes"]
     assert invoke(argv, handler) == 0
     assert destination.read_bytes() == b"PK\x03\x04"
@@ -232,3 +233,32 @@ def test_pipeline_wait_success_and_failure(monkeypatch):
         assert wait_pipeline(wb, "job-1", 10)["result"] == {"n": 3}
         with pytest.raises(CliError, match="source unavailable"):
             wait_pipeline(wb, "job-1", 10)
+
+
+@pytest.mark.parametrize("event, expected", [
+    ("event: done\ndata: {\"returns\":0.12}\n\n", 0.12),
+    ("event: progress\ndata: {\"pct\":50}\n\n", None),
+])
+def test_backtest_stream_requires_and_outputs_final_result(event, expected, capsys):
+    def handler(req):
+        if req.url.path == "/openapi.json":
+            return spec("/api/backtest/strategy/stream")
+        if req.url.path == "/api/auth/status":
+            return httpx.Response(200, json={"configured": True})
+        if req.url.path == "/api/auth/login":
+            return httpx.Response(200, json={"authenticated": True},
+                                  headers={"set-cookie": "tf_session=unit; Path=/"})
+        if req.url.path == "/api/backtest/strategy/stream":
+            assert req.url.params["strategy_id"] == "demo"
+            assert not req.content
+            return httpx.Response(200, text=event, headers={"content-type": "text/event-stream"})
+        return httpx.Response(200, json={"ok": True})
+
+    argv = ["--session", "backtest", "stream", "--query", "strategy_id=demo", "--yes"]
+    if expected is None:
+        with pytest.raises(CliError, match="未收到完成事件"):
+            invoke(argv, handler)
+        assert not capsys.readouterr().out
+    else:
+        assert invoke(argv, handler) == 0
+        assert json.loads(capsys.readouterr().out)["returns"] == expected
