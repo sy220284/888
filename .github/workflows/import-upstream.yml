@@ -1,0 +1,26 @@
+name: 完整导入上游仓库
+on:
+  push:
+    branches: [import-tick-stock-panel]
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 获取并核验上游 Git 对象
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init migration
+          cd migration
+          git remote add upstream https://github.com/shy3130/tick-stock-panel.git
+          git fetch --no-tags upstream main
+          source=1944d3314cdcee5d77edfc95305de4b058c65a9b
+          git cat-file -e "$source^{commit}"
+          test "$(git rev-parse "$source^{tree}")" = a8deda04128705e680868834a56f9416a69de022
+          git remote add target https://github.com/sy220284/888.git
+          git -c http.extraHeader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" push --force-with-lease=refs/heads/main:6358ce1d6d8c93d9b61eb3da539ddcb6ea409a96 target "$source:refs/heads/main"
+          test "$(git ls-remote target refs/heads/main | cut -f1)" = "$source"
