@@ -187,6 +187,10 @@ git fetch origin && git reset --hard origin/main
 
 </details>
 
+### 统一 CLI（终端与 Agent）
+
+在仓库根目录执行 `uv run --project backend tsp --help`。CLI 复用现有 HTTP 服务及权限，支持行情、策略、因子、回测、模拟盘、AI 对话和通用契约调用。详见 [CLI 使用指南](./docs/cli.md)。
+
 ### 第一次使用
 
 1. 在「设置 → 数据源」选来源并检测能力。

@@ -50,6 +50,9 @@ dependencies = [
     "Pillow>=10.0",
 ]
 
+[project.scripts]
+tsp = "app.tsp_cli.__main__:main"
+
 [project.optional-dependencies]
 # Legacy CPU runtime: install the Polars compatibility kernel on
 # machines without AVX2/FMA support.
