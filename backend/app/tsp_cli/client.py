@@ -7,7 +7,7 @@ import json
 import os
 import re
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import quote, urlsplit
@@ -39,7 +39,7 @@ def safe_base(value: str, credentials: bool) -> str:
     try:
         local = local or ipaddress.ip_address(host).is_loopback
     except ValueError:
-        pass
+        local = local or False
     if credentials and parsed.scheme != "https" and not local:
         raise CliError("凭据仅允许通过 HTTPS 或本机回环 HTTP 发送；远程请使用 SSH 隧道", 2)
     return value.rstrip("/")
@@ -179,10 +179,8 @@ def sse_events(lines):
         if not line:
             if data:
                 payload = "\n".join(data)
-                try:
+                with suppress(ValueError):
                     payload = json.loads(payload)
-                except ValueError:
-                    pass
                 yield {**fields, "data": payload}
             fields, data = {}, []
         elif not line.startswith(":"):

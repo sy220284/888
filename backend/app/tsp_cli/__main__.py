@@ -179,6 +179,8 @@ def prepare(args, command):
     if fields:
         if body is not None and not isinstance(body, dict):
             raise CliError("--field 仅能与 JSON 对象合用", 2)
+        if isinstance(body, dict) and body.keys() & fields.keys():
+            raise CliError("JSON 请求体与 --field 存在重复字段", 2)
         body = {**(body or {}), **fields}
     if args.body is not None and body is None:
         raise CliError("JSON null 请求体不支持，请提供具体请求数据", 2)
@@ -194,7 +196,18 @@ def prepare(args, command):
 
 def perform(wb, args, command):
     path, query, body, headers = prepare(args, command)
-    wb.operation(command.method, command.path)
+    op, spec = wb.operation(command.method, command.path)
+    if command.path == "/api/custom/assistant/chat":
+        require_confirmation_contract(op, spec)
+        if not isinstance(body, dict):
+            raise CliError("助手请求体必须是 JSON 对象", 2)
+        body["require_action_confirmation"] = True
+    if body is None and not args.form and not args.file:
+        request_body = op.get("requestBody", {})
+        if request_body.get("required") and "application/json" in request_body.get("content", {}):
+            body = {}
+    if getattr(args, "wait", False) and not 0 < args.wait_timeout < float("inf"):
+        raise CliError("等待时限必须为正数", 2)
     if needs_confirmation(command.method, path):
         confirm(f"执行 {command.method} {path}？", args.yes)
     wb.authenticate()
@@ -242,8 +255,18 @@ def wait_pipeline(wb, job_id, timeout):
         time.sleep(min(2, remaining))
 
 
+def require_confirmation_contract(op, spec):
+    schema = op.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema", {})
+    ref = schema.get("$ref", "")
+    if ref.startswith("#/components/schemas/"):
+        schema = spec.get("components", {}).get("schemas", {}).get(ref.rsplit("/", 1)[-1], {})
+    if "require_action_confirmation" not in schema.get("properties", {}):
+        raise CliError("服务端缺少助手逐请求确认契约，请升级到统一 CLI 对应版本", 2)
+
+
 def chat(wb, args):
-    wb.operation("POST", "/api/custom/assistant/chat")
+    op, spec = wb.operation("POST", "/api/custom/assistant/chat")
+    require_confirmation_contract(op, spec)
     wb.authenticate()
     history = []
     one_shot = args.prompt is not None
@@ -266,7 +289,7 @@ def chat(wb, args):
         if not prompt or len(prompt) > 20000:
             raise CliError("问题长度须在 1 至 20000 字符", 2)
         history.append({"role": "user", "content": prompt})
-        with wb.client.stream("POST", "/api/custom/assistant/chat", json={"messages": history[-199:]}) as response:
+        with wb.client.stream("POST", "/api/custom/assistant/chat", json={"messages": history[-199:], "require_action_confirmation": True}) as response:
             result = consume(wb, response, fmt="json" if args.group == "agent" else args.format,
                              expect_done=True)
         if one_shot:

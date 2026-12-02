@@ -75,6 +75,7 @@ async def _drive_chat(
     monkeypatch: pytest.MonkeyPatch,
     tool_calls: list[dict[str, Any]],
     fake_execute,
+    *, require_action_confirmation=False,
 ) -> list[dict[str, Any]]:
     monkeypatch.setattr(chat_service, "ai_configured", lambda: True)
     monkeypatch.setattr(chat_service, "is_codex_cli_provider", lambda provider=None: False)
@@ -83,7 +84,10 @@ async def _drive_chat(
     monkeypatch.setattr(assistant_tools, "execute_assistant_tool", fake_execute)
 
     events: list[dict[str, Any]] = []
-    async for line in chat_service.chat_stream(history=[{"role": "user", "content": "帮我操作"}]):
+    async for line in chat_service.chat_stream(
+        history=[{"role": "user", "content": "帮我操作"}],
+        require_action_confirmation=require_action_confirmation,
+    ):
         events.append(json.loads(line))
     return events
 
@@ -439,3 +443,19 @@ def test_show_guide_call_is_not_marked_as_action() -> None:
         "create_strategy", {"show_guide": True}, {"guide": "...", "next": "..."},
     )
     assert "action_ok" not in out
+
+
+async def test_cli_requires_action_confirmation_even_with_global_auto_approve(monkeypatch):
+    monkeypatch.setattr(assistant_actions, "auto_approve_enabled", lambda: True)
+    monkeypatch.setattr(assistant_actions.registry, "timeout_s", 0.01)
+    executed = []
+
+    async def fake_execute(name, args, ctx):
+        executed.append(name)
+        return {"ok": True, "result": {}}
+
+    events = await _drive_chat(
+        monkeypatch, CALL, fake_execute, require_action_confirmation=True,
+    )
+    assert any(e.get("type") == "action_confirm" for e in events)
+    assert executed == []
