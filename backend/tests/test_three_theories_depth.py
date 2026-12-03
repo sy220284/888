@@ -150,3 +150,15 @@ def test_gann_original_three_squares_and_inclusive_dow_date():
     assert result["low"]["breached_at"] == days[2].isoformat()
     assert result["range"]["breached_at"] == days[2].isoformat()
     assert price_time_squares(bars, anchors, days, "week")[0]["windows"][0]["calendar_date"] is None
+
+
+def test_completion_cascade_is_separate_from_nested_divergence():
+    packet = evidence()
+    packet["completion_layers"] = [
+        {"level": "fine", "units": movement_rows([120, 110], [0, 20], "f")},
+    ]
+    result = analyze_strict_chan(StrictChanRequest.model_validate(packet))
+    assert result["chains"]
+    assert result["completion_cascades"]
+    assert not result["completion_cascades"][0]["complete"]
+    assert result["completion_cascades"][0]["levels"][0]["status"] == "not_covered"

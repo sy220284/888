@@ -32,7 +32,7 @@ export function StrictChanEvidence({ symbol }: { symbol: string }) {
 
   return <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs">
     <summary className="cursor-pointer font-medium">严格背驰与区间套</summary>
-    <p className="text-muted">导入带确认时刻的父级与次级走势类型，可复核每重区间套。文件只用于本次计算。</p>
+    <p className="text-muted">导入带确认时刻的父级与次级走势类型，可复核每重区间套。若提供 completion_layers，还可独立复核次级走势完成证据。文件只用于本次计算。</p>
     <label className="block">
       <span className="sr-only">导入走势证据 JSON</span>
       <input type="file" accept=".json,application/json" disabled={loading} onChange={event => {
@@ -56,6 +56,10 @@ export function StrictChanEvidence({ symbol }: { symbol: string }) {
         {chain.turn_dt && ` · ${chain.turn_dt}`}{chain.turn_price != null && ` / ${chain.turn_price}`}
         {chain.break_reason && ` · ${outcomes[chain.break_reason] ?? chain.break_reason}`}
       </p>)}
+      {result.completion_cascades?.map((cascade, index) => <div key={index} className="space-y-1 border-l border-border pl-2">
+        <p>走势完成级联 · {cascade.complete ? '声明层全部确认' : '待复核'} · {cascade.confirmed_dt}</p>
+        {cascade.levels.map(level => <p key={level.level}>{level.level} · {level.status === 'confirmed' ? '完成证据吻合' : level.status === 'not_covered' ? '证据未覆盖' : '尚未复核'}{level.confirmed_dt && ` · ${level.confirmed_dt}`}</p>)}
+      </div>)}
       <button className="rounded-md border border-border px-2 py-1" type="button" onClick={() => {
         const uri = URL.createObjectURL(new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' }))
         const link = document.createElement('a')

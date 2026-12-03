@@ -281,6 +281,7 @@ export interface StrictChanResult {
   price_basis: string
   source_version: string
   completed: unknown[]
+  completion_cascades?: { complete: boolean; confirmed_dt: string; levels: { level: string; status: string; confirmed_dt: string | null }[] }[]
   scan: { results: { status: string; reason: string | null; dt: string | null; price: number | null }[] }
   chains: { complete: boolean; break_reason: string | null; turn_dt: string | null; turn_price: number | null }[]
 }

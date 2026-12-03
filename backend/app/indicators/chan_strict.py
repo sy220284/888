@@ -7,6 +7,7 @@ from chan import (
     ConfirmedMove,
     confirm_level_up,
     scan_strict_divergence,
+    strict_completion_cascade,
     strict_nested_chain,
     travel_force,
 )
@@ -53,6 +54,7 @@ class StrictChanRequest(BaseModel):
     trend_level: Level
     parent: Layer
     layers: list[Layer] = Field(default_factory=list, max_length=4)
+    completion_layers: list[Layer] = Field(default_factory=list, max_length=4)
     force_method: Literal["structure_only", "travel"] = "structure_only"
 
 
@@ -61,9 +63,16 @@ def analyze_strict_chan(request: StrictChanRequest) -> dict:
     layer_names = [request.trend_level, request.parent.level, *(layer.level for layer in request.layers)]
     if len(set(layer_names)) != len(layer_names):
         raise ValueError("趋势级别、父级单元和逐重下级证据须使用不同级别名")
+    completion_names = [request.trend_level, request.parent.level, *(layer.level for layer in request.completion_layers)]
+    if len(set(completion_names)) != len(completion_names):
+        raise ValueError("完成级联须使用不同的逐层级别名")
     as_of = request.as_of.astimezone(UTC)
     units = [item.as_unit(request.parent.level) for item in request.parent.units]
     layers = [(layer.level, [item.as_unit(layer.level) for item in layer.units]) for layer in request.layers]
+    completion_layers = [
+        (layer.level, [item.as_unit(layer.level) for item in layer.units])
+        for layer in request.completion_layers
+    ]
     force = {"force_fn": lambda reference, leave: (travel_force(reference), travel_force(leave)),
              "force_method": "unit_travel"} if request.force_method == "travel" else {}
     scan = scan_strict_divergence(units, as_of, request.trend_level, **force)
@@ -74,6 +83,10 @@ def analyze_strict_chan(request: StrictChanRequest) -> dict:
         "evidence_source": "调用方提供的已确认走势类型", "force_method": request.force_method,
         "completed": [item.to_dict() for item in completed],
         "scan": scan.to_dict(),
+        "completion_cascades": [
+            strict_completion_cascade(item, units, completion_layers, as_of).to_dict()
+            for item in scan.results
+        ] if completion_layers else [],
         "chains": [
             strict_nested_chain(item, units, layers, as_of, **force).to_dict()
             for item in scan.results
