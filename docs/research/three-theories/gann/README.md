@@ -18,9 +18,13 @@
 
 ## 仓库内原文
 
+[Truth of the Stock Tape（1923）图文扫描 PDF](truth-of-the-stock-tape-1923-scan.pdf)。
+
 [Truth of the Stock Tape（1923）公版文字 OCR](truth-of-the-stock-tape-1923-ocr.txt)。
 
 - 底本：[Internet Archive，Digital Library of India 2015.166248](https://archive.org/details/in.ernet.dli.2015.166248)。
 - 合订扫描还含另一本书和附录，本地仅收 1923 年卷自扉页至印刷第 185 页，未把合订本其他内容混入。
-- 索引文本来自馆藏 OCR；保留换行和可辨认正文，去除行尾空白。存在 OCR 误字，图表、页序及精确数字以 [馆藏扫描](https://archive.org/details/in.ernet.dli.2015.166248) 为准。
+- 本地 PDF 保存合订扫描第 11–203 页，共 193 张扫描页，含肖像、扉页、目录、正文以及其间图表。页面按原顺序保留，155 dpi 二值化压缩；照片层次和密集网格的细节以[原分辨率馆藏扫描](https://archive.org/details/in.ernet.dli.2015.166248)为准。
+- 本地 PDF SHA-256：`9c3be8e3cc4714595fa30e5299683604deeb50b953daa48ffd920ca7adf17134`。
+- OCR 保留可检索正文，存在识别误差；核对精确数字时看图文扫描。
 - 本地 OCR 文件 SHA-256：`46797a792d9bd509649a4db1f1d05b7e80257a895e6e31d6832b35dc2cadbb2b`。
