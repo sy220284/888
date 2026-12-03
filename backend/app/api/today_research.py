@@ -1,0 +1,96 @@
+"""Session-only API for the personal daily research page."""
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import date, time
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+from tivelo_contracts.errors import TiveloError
+
+from app.api.overview import market_overview
+from app.market_time import cn_now
+from app.services import today_research as research
+from app.services import watchlist
+
+router = APIRouter(prefix="/api/today-research", tags=["today-research"])
+
+
+class ObservationRequest(BaseModel):
+    symbol: str = Field(pattern=r"^[0-9]{6}\.(SH|SZ|BJ)$")
+    as_of: date
+    direction: Literal["above", "below"]
+    threshold: float = Field(gt=0, allow_inf_nan=False)
+    note: str = Field(default="", max_length=240)
+
+
+@router.get("")
+def overview(request: Request):
+    repo = request.app.state.repo
+    now = cn_now()
+    as_of = research.snapshot_day(repo, now)
+    data = market_overview(request, as_of) if as_of else None
+    market = {
+        "breadth": data["breadth"], "amount": data["amount"]["total"],
+        "leading": data["industry_rank"]["leading"][:4],
+    } if data and data["breadth"]["total"] else None
+    stocks = [row for row in watchlist.list_symbols() if repo.resolve_asset_type(row["symbol"]) == "stock"]
+    previous = research.session_near(as_of, "600000.SH", now, -1) if as_of else None
+    shown = stocks[:research.MAX_CANDIDATES]
+    priced = research.read_prices(repo, [row["symbol"] for row in shown], previous or as_of, as_of) if as_of else {}
+    tracked = research.list_items(repo.store.data_dir)
+    closed = research.closed_through(now)
+    by_day = defaultdict(list)
+    for item in tracked:
+        due = date.fromisoformat(item["due"])
+        if due <= closed:
+            by_day[due].append(item["symbol"])
+    for due, symbols in by_day.items():
+        if as_of != due or any((symbol, due) not in priced for symbol in symbols):
+            priced.update(research.read_prices(repo, symbols, due, due))
+    items = [
+        {**item, **research.evaluate(item, priced.get((item["symbol"], date.fromisoformat(item["due"]))), closed)}
+        for item in tracked
+    ]
+    candidates = research.candidates(shown, priced, as_of, previous) if as_of else []
+    return {
+        "as_of": as_of, "expected_as_of": research.expected_day(now), "previous": previous, "market": market,
+        "data_basis": "工作台本地原始日 K（不复权）",
+        "candidate_total": len(stocks), "candidates": candidates, "observations": items,
+    }
+
+
+@router.post("/observations")
+def create(request: Request, body: ObservationRequest):
+    repo = request.app.state.repo
+    now = cn_now()
+    if body.as_of != research.snapshot_day(repo, now):
+        raise HTTPException(409, "行情日期已变化，请刷新后重新保存")
+    if repo.resolve_asset_type(body.symbol) != "stock" or not any(
+        row["symbol"] == body.symbol for row in watchlist.list_symbols()
+    ):
+        raise HTTPException(422, "首版仅支持自选中的 A 股")
+    try:
+        due = research.next_session(body.as_of, body.symbol, now)
+    except TiveloError:
+        due = None
+    if due is None:
+        raise HTTPException(409, "本地交易日历未覆盖验证日期")
+    if now.date() > due or (now.date() == due and now.time() >= time(15)):
+        raise HTTPException(409, "验证日已收盘，请更新行情后再建立观察")
+    close = research.read_prices(repo, [body.symbol], body.as_of, body.as_of).get((body.symbol, body.as_of))
+    if close is None:
+        raise HTTPException(409, "所选标的缺少该日原始收盘价")
+    item = {**body.model_dump(mode="json"), "note": body.note.strip(), "due": due.isoformat(), "anchor_close": close}
+    try:
+        return research.save(repo.store.data_dir, item)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.delete("/observations/{key}")
+def remove(request: Request, key: str):
+    if not research.delete(request.app.state.repo.store.data_dir, key):
+        raise HTTPException(404, "跟踪记录不存在")
+    return {"ok": True}

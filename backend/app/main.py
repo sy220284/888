@@ -37,6 +37,7 @@ from app.api import (
     mining,
     monitor_rules,
     overview,
+    today_research,
     pages_admin,
     paper,
     pipeline,
@@ -732,6 +733,7 @@ app.include_router(lab.router)
 app.include_router(intraday.router)
 app.include_router(indices.router)
 app.include_router(overview.router)
+app.include_router(today_research.router)
 app.include_router(pages_admin.router)
 app.include_router(paper.router)
 app.include_router(abnormal.router)

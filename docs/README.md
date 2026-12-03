@@ -47,3 +47,5 @@
 应用运行时使用的策略提示词见 [策略模板与编写规范](../backend/app/strategy/prompts/strategy-guide.md)。它们随代码使用，外部 AI 任务从 [AI 接入指南](./ai-integration.md)开始。
 
 - [统一 CLI 用户指南](./cli.md)：命令行、结构化输出、Agent 与独立引擎。
+
+- [今日研究台：盘后事实、自选与次日验证](today-research.md)

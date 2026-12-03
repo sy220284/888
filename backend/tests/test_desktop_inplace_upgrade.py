@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -307,3 +308,53 @@ def test_inplace_upgrade_reports_busy_when_old_instance_holds_lock(
 
     with anchor_41.guard(coordinator=True) as db:
         assert current_workspace(anchor_41, db)["active"] == anchor_41.baseline_id
+
+
+@pytest.mark.parametrize("coordinator", [False, True])
+def test_reader_waits_for_adoption_during_first_transaction_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, coordinator: bool,
+) -> None:
+    """Force an exclusive peer to enter after BEGIN but before the first read."""
+    anchor = DesktopStore(_write_bundle(tmp_path / "bundle", "0.4.2"), tmp_path / "data")
+    with route(anchor):
+        pass
+
+    connect = sqlite3.connect
+    writer_acquired = threading.Event()
+    reader_began = threading.Event()
+    reader_entered_pragma = threading.Event()
+    reader_done = threading.Event()
+
+    class ReaderConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            if sql == "PRAGMA user_version" and reader_began.is_set():
+                reader_entered_pragma.set()
+            cursor = super().execute(sql, *args, **kwargs)
+            if sql == "BEGIN":
+                reader_began.set()
+                assert writer_acquired.wait(5), "peer did not take the exclusive lock"
+            return cursor
+
+    def exclusive_peer():
+        assert reader_began.wait(5)
+        with closing(connect(anchor.database, timeout=0, isolation_level=None)) as db:
+            db.execute("BEGIN EXCLUSIVE")
+            writer_acquired.set()
+            assert reader_entered_pragma.wait(5)
+            # Hold the lock across the reader's first actual lock acquisition.
+            reader_done.wait(0.15)
+            db.commit()
+
+    def reader_connect(*args, **kwargs):
+        return connect(*args, factory=ReaderConnection, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", reader_connect)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        peer = pool.submit(exclusive_peer)
+        try:
+            with anchor.guard(coordinator=coordinator) as db:
+                assert current_workspace(anchor, db)["active"] == anchor.baseline_id
+                assert db.execute("PRAGMA busy_timeout").fetchone() == (0,)
+        finally:
+            reader_done.set()
+            peer.result(timeout=5)

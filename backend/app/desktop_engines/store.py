@@ -122,11 +122,17 @@ class DesktopStore:
                             register_original(db, self.baseline_id)
                             db.execute("PRAGMA user_version=1")
                     db.commit()
-                db.execute("PRAGMA busy_timeout=0")
+                if maintenance:
+                    db.execute("PRAGMA busy_timeout=0")
                 db.execute("BEGIN EXCLUSIVE" if maintenance else "BEGIN")
                 supported = (3,) if managed else ((1, 2) if coordinator else (1,))
+                # Deferred BEGIN has not taken a shared lock yet. Keep the
+                # connection's bounded wait for this first read so a short
+                # peer adoption is not mistaken for a busy workspace.
                 if db.execute("PRAGMA user_version").fetchone()[0] not in supported:
                     raise ValueError("当前程序不支持此核心发行状态库版本")
+                if not maintenance:
+                    db.execute("PRAGMA busy_timeout=0")
                 yield db
                 if maintenance:
                     db.commit()
