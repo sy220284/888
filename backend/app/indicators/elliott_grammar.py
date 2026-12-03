@@ -198,12 +198,21 @@ def validate_pattern(kind, prices, children, parent_role=None, times=None, extre
             "reason":None if parent_role is not None else "parent_role_unknown"}
 
 
-def parse_wave_grammar(bars, pivot_limit=45, budget=18000):
+def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True):
     """Search coherent trees on a shared fine-pivot lattice, not independent labels."""
     all_pivots=confirmed_pivots(bars,1)
     pivots=all_pivots[-pivot_limit:]
     examined=0
     bounded=len(all_pivots)>pivot_limit
+    if endpoint_query is not None:
+        def match(pivot, endpoint):
+            return bars[pivot.index]["date"] == endpoint["date"] and pivot.price == endpoint["price"]
+        starts=[i for i,p in enumerate(all_pivots) if match(p,endpoint_query[0])]
+        ends=[i for i,p in enumerate(all_pivots) if match(p,endpoint_query[1])]
+        pivots=all_pivots[starts[0]:ends[0]+1] if len(starts)==len(ends)==1 and starts[0]<ends[0] else []
+        bounded=len(pivots)>pivot_limit
+        if bounded:
+            pivots=[]  # Never replace the required start through truncation.
     exhausted=False
     def node(kind, indices, result, children):
         points=[pivots[i] for i in indices]
@@ -289,11 +298,18 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000):
                             return best
         return best
     candidates=[]
-    for end in range(len(pivots)-1,max(-1,len(pivots)-4),-1):
+    if endpoint_query is not None and len(pivots)>=4:
+        for kind in families:
+            candidate=parse(kind,0,len(pivots)-1,final)
+            if candidate:
+                candidates.append(candidate)
+            if exhausted:
+                break
+    for end in (() if endpoint_query is not None else range(len(pivots)-1,max(-1,len(pivots)-4),-1)):
         # Most recent endpoints, short intervals first so children are reusable.
         for start in range(end-3,-1,-2):
-            for kind in FAMILIES:
-                candidate=parse(kind,start,end)
+            for kind in families:
+                candidate=parse(kind,start,end,final)
                 if candidate:
                     candidates.append(candidate)
                 if exhausted:

@@ -44,9 +44,9 @@ def test_f1_levels_use_same_bar_coordinates_and_original_point_chain():
     start = datetime(2025, 1, 1)
     prices = [100, 120, 110, 115]
     units = [ConfirmedMoveType(
-        str(i), "L1", "up" if b > a else "down", "up" if b > a else "down",
+        str(i), "L1", "consolidation", "up" if b > a else "down",
         start + timedelta(days=i), start + timedelta(days=i+1), a, b, min(a,b), max(a,b),
-        start + timedelta(days=i+2), (f"seg-{i}",), (f"seg-{i}",), (),
+        start + timedelta(days=i+2), (f"seg-{i}",), (f"seg-{i}",), ((min(a,b)+1, max(a,b)-1),),
     ) for i, (a,b) in enumerate(zip(prices, prices[1:]))]
     bars = [{"dt": start + timedelta(days=i), "open": p, "high": p+1, "low": p-1,
              "close": p, "volume": 100} for i, p in enumerate(prices + [116])]

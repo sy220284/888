@@ -223,6 +223,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
             <p className="text-xs text-muted">蓝线为笔，橙线为线段，橙色虚线为未完成线段，紫色上下沿为中枢。</p>
           </div>}
           {tab === 'elliott' && <div className="space-y-3 text-sm">
+            {data.elliott_cross_period && <details className="space-y-2 text-xs rounded-md border border-border/60 p-3" open><summary>粗周期 → 原始日线精确端点复核</summary><p>{data.elliott_cross_period.status === "exact_direct_children" ? "直接子浪语法及日线端点吻合" : "直接子浪证据待确认"} · {data.elliott_cross_period.bounded ? "搜索范围受限" : "已检查当前候选"}</p>{data.elliott_cross_period.endpoints.map((point,i) => <p key={i}>{point.period_date} → {point.date ?? "实际转折日未唯一确定"} · {formatPrice(point.price)}</p>)}{data.elliott_cross_period.legs.map((leg,i) => <div key={i}><p>{leg.start.date}—{leg.end.date} · {leg.recursive_count} 个递归候选</p>{leg.chosen && <GrammarTree node={leg.chosen} />}</div>)}</details>}
             {data.elliott_grammar && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
               <summary className="cursor-pointer font-medium">原著规则递归浪树</summary>
               <p className="text-muted">候选 {data.elliott_grammar.candidate_count} · 已检查分割 {data.elliott_grammar.partitions_examined} · {data.elliott_grammar.search_bounded ? '限定范围搜索' : '当前范围搜索'} · {data.elliott_grammar.primary ? '主数已确认' : '父位待证，保留备选'}</p>

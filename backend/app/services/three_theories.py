@@ -17,6 +17,7 @@ from chan import (
 from app.indicators.chan_f1 import analyze_f1
 from app.indicators.elliott import confirmed_pivots, wave_analysis
 from app.indicators.elliott_grammar import parse_wave_grammar
+from app.indicators.elliott_cross_period import reconcile_period
 from app.indicators.elliott_top_down import top_down_analysis
 from app.indicators.gann import (
     gann_calendar_replay, gann_geometry, gann_swing_indicator, gann_timing_replay, price_time_squares,
@@ -237,7 +238,7 @@ def analyze_three_theories(
     bars = [{**row, "date": row["date"].isoformat()} for row in rows]
     payload = {"symbol": symbol, "period": period, "cutoff": end.isoformat(), "price_basis": PRICE_BASIS,
                "latest_bar": bars[-1]["date"] if bars else None, "bars": bars,
-               "chan": None, "elliott": [], "elliott_grammar": None, "elliott_top_down": None, "gann": None, "gann_timing_replay": None,
+               "chan": None, "elliott": [], "elliott_grammar": None, "elliott_cross_period": None, "elliott_top_down": None, "gann": None, "gann_timing_replay": None,
                "gann_calendar_replay": None, "gann_trend_indicators": None, "gann_weekly_trend": None, "gann_angle_holdout": None}
     if not rows:
         if anchor is not None:
@@ -275,6 +276,11 @@ def analyze_three_theories(
         period_counts[other] = wave_analysis(other_bars)
         period_bars[other] = other_bars
     payload["elliott_top_down"] = top_down_analysis(period_counts)
+    if period != "day" and payload["elliott_grammar"]["candidates"]:
+        daily_axis = [{**row, "date": row["date"].isoformat()} for row in history]
+        payload["elliott_cross_period"] = reconcile_period(
+            payload["elliott_grammar"]["candidates"][0], period, daily_axis,
+        )
     payload["gann"] = _gann(bars, anchor, side, unit, sessions, period)
     payload["gann_timing_replay"] = gann_timing_replay(bars)
     if period == "day":
