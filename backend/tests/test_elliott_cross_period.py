@@ -33,14 +33,19 @@ def test_exact_interval_search_does_not_replace_required_endpoint():
 
 def test_cross_period_ranks_all_parent_candidates(monkeypatch):
     import app.indicators.elliott_cross_period as module
-    candidates=[{"family":"I","score":.95},{"family":"Z","score":.6}]
-    def fake(parent,period,bars,searcher=None):
+    endpoints = [{"date":"2025-01-10","price":10},{"date":"2025-01-17","price":20}]
+    candidates=[{"family":family,"score":score,"endpoints":endpoints,
+                 "confirmed_at":"2025-01-20"} for family,score in (("I",.95),("Z",.6))]
+    daily = [{"date":"2025-01-10","low":10,"high":12},
+             {"date":"2025-01-17","low":18,"high":20}]
+    def fake(parent,period,bars,searcher=None,*,mapped=None):
+        assert [p["date"] for p in mapped] == ["2025-01-10","2025-01-17"]
         success=parent["family"]=="Z"
         return {"family":parent["family"],"status":"exact_direct_children" if success else "unresolved",
                 "reason":"test","bounded":False,"legs":[{"recursive_count":int(success)}],
                 "child_score":.8 if success else 0}
     monkeypatch.setattr(module,"reconcile_period",fake)
-    result=module.reconcile_candidates(candidates,"week",[])
+    result=module.reconcile_candidates(candidates,"week",daily)
     assert result["candidate_index"]==1
     assert len(result["alternatives"])==2
     assert result["status"]=="exact_direct_children"
