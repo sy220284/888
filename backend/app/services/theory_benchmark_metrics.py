@@ -117,23 +117,28 @@ def assess_points(payload, metrics):
     return swing
 
 
-def direction_eval(metric, direction, bars, future):
-    if direction not in (-1,1) or not future:
+def direction_eval(metric, direction, bars, future, origin_close=None):
+    if not future:
         return
-    actual=sign(future[-1]["close"]-bars[-1]["close"])
+    metric["direction_outcome_n"]+=1
+    if direction not in (-1,1):
+        metric["direction_abstained"]+=1
+        return
+    close=bars[-1]["close"] if origin_close is None else origin_close
+    actual=sign(future[-1]["close"]-close)
     if not actual:
         metric["flat_outcomes"]+=1
         return
-    baseline=sign(bars[-1]["close"]-bars[-min(6,len(bars))]["close"])
+    baseline=sign(close-bars[-min(6,len(bars))]["close"])
     metric.update({"direction_n":1,"direction_correct":int(direction==actual),
                    "momentum_correct":int(baseline==actual),
                    "always_up_correct":int(actual==1)})
 
 
-def target_eval(m, target, invalid, direction, bars, future):
+def target_eval(m, target, invalid, direction, bars, future, origin_close=None):
     if not future or not math.isfinite(target):
         return
-    close=bars[-1]["close"]
+    close=bars[-1]["close"] if origin_close is None else origin_close
     if direction*(target-close)<=0:
         return
     ranges=[max(b["high"]-b["low"],abs(b["high"]-a["close"]),abs(b["low"]-a["close"])) for a,b in zip(bars[-15:-1],bars[-14:])]
@@ -176,16 +181,19 @@ def timing_eval(m, payload, all_daily, horizon=60):
         hit=any(abs(i-j)<=2 for j in ref)
         base=any(abs(i+5-j)<=2 for j in ref)
         error=min((abs(i-j) for j in ref if j>origin),default=None)
-        m.update({f"{axis}_n":1,f"{axis}_hit":int(hit),f"{axis}_baseline_hit":int(base)})
+        m.update({f"{axis}_n":1,f"{axis}_hit":int(hit),f"{axis}_baseline_hit":int(base),f"{axis}_lead_sum":i-origin})
         if error is not None:
             m.update({f"{axis}_error_n":1,f"{axis}_error_sum":error})
 
 
-def evaluate(payload, future, all_daily, metrics, labels=None):
+def evaluate(payload, future, all_daily, metrics, labels=None, *, origin_close=None, target_path=None):
     bars=payload["bars"]
     if len(bars)<30:
         return False
     swing=assess_points(payload,metrics)
+    close=bars[-1]["close"] if origin_close is None else origin_close
+    target_path=future if target_path is None else target_path
+    labels=labels or {}
     chan=payload.get("chan") or {}
     tail=chan.get("tail_state") or {}
     # These are explicit continuation proxies, not original buy/sell forecasts.
@@ -193,36 +201,44 @@ def evaluate(payload, future, all_daily, metrics, labels=None):
     gd={"up":1,"down":-1}.get(swing.get("direction"),0)
     ed=0
     waves=payload.get("elliott",[])
+    moves=(chan.get("segment_decomposition") or {}).get("same_level",[])
+    shapes={"chan":moves[-1]["kind"] if moves else None,
+            "elliott":waves[0]["pattern"] if waves else None,
+            "gann":swing.get("structural_break_direction") or swing.get("direction")}
+    for name,shape in shapes.items():
+        if shape:
+            metrics[name]["shape_candidate_count"]+=1
+        if name in labels:
+            metrics[name].update({"shape_label_n":1,"shape_label_correct":int(shape in labels[name]),
+                                  "shape_label_abstained":int(shape is None)})
     if waves:
         w=waves[0]
-        metrics["elliott"]["shape_candidate_count"]+=1
-        if labels is not None:
-            metrics["elliott"].update({"shape_label_n":1,"shape_label_correct":int(w["pattern"] in labels)})
         if w.get("status")=="形成中" and w.get("targets"):
             target=float(w["targets"][0]["price"])
             ed=sign(target-w["points"][-1]["price"])
-            target_eval(metrics["elliott"],target,w.get("invalidation"),ed,bars,future)
+            target_eval(metrics["elliott"],target,w.get("invalidation"),ed,bars,target_path,close)
     for name,d in (("chan",cd),("elliott",ed),("gann",gd)):
-        direction_eval(metrics[name],d,bars,future)
+        direction_eval(metrics[name],d,bars,future,close)
     if cd and ed and gd:
         # Paired on exactly the same observations; ties/abstentions counted.
         consensus=cd if cd==ed==gd else 0
-        actual=sign(future[-1]["close"]-bars[-1]["close"]) if future else 0
+        actual=sign(future[-1]["close"]-close) if future else 0
         if actual:
             m=metrics["consensus"]
             m.update({"paired_n":1,"chan_correct":int(cd==actual),"elliott_correct":int(ed==actual),
                       "gann_correct":int(gd==actual),"unanimous_n":int(bool(consensus)),
-                      "unanimous_correct":int(consensus==actual)})
+                      "unanimous_correct":int(consensus==actual),
+                      "majority_correct":int(sign(cd+ed+gd)==actual),
+                      "paired_momentum_correct":int(sign(close-bars[-min(6,len(bars))]["close"])==actual)})
             if consensus:
                 for name,d in (("chan",cd),("elliott",ed),("gann",gd)):
                     m[f"unanimous_{name}_correct"]+=int(d==actual)
     g=payload.get("gann")
     if g and gd:
-        close=bars[-1]["close"]
         side="upper" if gd==1 else "lower"
         targets=[x[side] for x in g["square_of_nine"] if x[side] is not None and gd*(x[side]-close)>0]
         if targets:
-            target_eval(metrics["gann"],min(targets,key=lambda x:abs(x-close)),None,gd,bars,future)
+            target_eval(metrics["gann"],min(targets,key=lambda x:abs(x-close)),None,gd,bars,target_path,close)
     if payload["period"]=="day":
         timing_eval(metrics["gann"],payload,all_daily)
     return True
@@ -237,7 +253,7 @@ def rates(m):
         ("mean_point_time_error_bars","point_time_abs_sum","point_matched"),
         ("mean_point_price_relative_error","point_price_relative_abs_sum","point_matched"),
         ("mean_confirm_delay_bars","confirmation_delay_sum","confirmation_delay_count"),
-        ("direction_accuracy","direction_correct","direction_n"),("momentum_accuracy","momentum_correct","direction_n"),
+        ("direction_accuracy","direction_correct","direction_n"),("direction_coverage","direction_n","direction_outcome_n"),("momentum_accuracy","momentum_correct","direction_n"),
         ("always_up_accuracy","always_up_correct","direction_n"),
         ("target_hit_rate","target_hit","target_n"),("atr_target_hit_rate","atr_target_hit","target_n"),
         ("mean_target_relative_error","target_relative_abs_sum","target_n"),
@@ -245,8 +261,15 @@ def rates(m):
         ("shape_accuracy","shape_label_correct","shape_label_n"),
         ("calendar_hit_rate","calendar_date_hit","calendar_date_n"),
         ("calendar_baseline_rate","calendar_date_baseline_hit","calendar_date_n"),
+        ("mean_calendar_error_sessions","calendar_date_error_sum","calendar_date_error_n"),
+        ("mean_calendar_lead_sessions","calendar_date_lead_sum","calendar_date_n"),
         ("session_hit_rate","session_date_hit","session_date_n"),
         ("session_baseline_rate","session_date_baseline_hit","session_date_n"),
+        ("mean_session_error_sessions","session_date_error_sum","session_date_error_n"),
+        ("mean_session_lead_sessions","session_date_lead_sum","session_date_n"),
+        ("majority_accuracy","majority_correct","paired_n"),("paired_chan_accuracy","chan_correct","paired_n"),
+        ("paired_elliott_accuracy","elliott_correct","paired_n"),("paired_gann_accuracy","gann_correct","paired_n"),
+        ("paired_momentum_accuracy","paired_momentum_correct","paired_n"),
         ("unanimous_accuracy","unanimous_correct","unanimous_n"),
         ("unanimous_coverage","unanimous_n","paired_n")):
         result[k]=ratio(n,d)
