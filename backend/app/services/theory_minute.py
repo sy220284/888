@@ -83,6 +83,8 @@ def read_minutes(repo, symbol, raw_history, history, size, session_count, expect
             groups[local_stamp(row["datetime"]).date()].append(row)
     result = []
     used = 0
+    last_complete_block = []
+    last_complete_count = 0
     for day in expected_days:
         d = daily.get(day)
         rows = session_minutes(groups[day], allow_closing_auction=symbol.endswith((".SH", ".SZ")))
@@ -105,12 +107,17 @@ def read_minutes(repo, symbol, raw_history, history, size, session_count, expect
         })
         if status != "complete":
             # Never bridge a missing session in a structural analysis.
-            result.clear()
-            used=0
+            if result:
+                last_complete_block, last_complete_count = result, used
+            result, used = [], 0
             continue
         coverage["complete"]+=1
         used+=1
         result.extend(aggregate_minutes(rows,size,ratios[day]/d["close"]))
-    coverage.update(used=used,status="complete_suffix" if result else "insufficient_data",
-                    bars_before_limit=len(result),bars_returned=min(len(result),420))
+    status = "complete_suffix" if result else "insufficient_data"
+    if not result and last_complete_block:
+        result, used = last_complete_block, last_complete_count
+        status = "previous_complete_block"
+    coverage.update(used=used, status=status, effective_date=result[-1]["date"].date().isoformat() if result else None,
+                    bars_before_limit=len(result), bars_returned=min(len(result), 420))
     return result[-420:],coverage

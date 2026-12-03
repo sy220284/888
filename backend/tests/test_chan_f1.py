@@ -88,3 +88,25 @@ def test_f1_rejects_evidence_beyond_observation():
     items = segments([10, 20, 12, 18, 25, 22, 15])
     with pytest.raises(ValueError, match="当前可见"):
         freeze_f1([(items[-1].end_dt, items)])
+
+
+def test_structure_only_replay_matches_full_analyzer_by_observation():
+    from math import sin
+
+    from chan import analyze_bars, find_xds
+
+    from app.indicators.chan_f1 import analyze_f1
+
+    rows = [{"dt": datetime(2025, 1, 1) + timedelta(days=i), "open": p,
+             "high": p + .2, "low": p - .2, "close": p, "volume": 1000.}
+            for i in range(240) for p in [20 + 4 * sin(i / 4) + 3 * sin(i / 23) + i / 90]]
+    for standard in ("81", "106"):
+        expected = []
+        for stop, row in enumerate(rows, start=1):
+            full = analyze_bars(rows[:stop], bi_standard=standard)
+            expected.append((row["dt"], [seg for seg in find_xds(full.bis[:-1]) if seg.complete]))
+        moves, segments, status = freeze_f1(expected)
+        actual = analyze_f1(rows, standard)
+        assert actual["status"] == status
+        assert actual["segments"] == segments
+        assert actual["levels"] == analyze_movement_levels(moves, rows)

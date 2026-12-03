@@ -138,3 +138,15 @@ def test_closing_auction_grid_preserves_ohlcv_without_inventing_minute_bars():
         assert bars[-1]["date"].strftime("%H:%M") == "15:00"
         assert bars[-1]["close"] == auction["close"]
         assert sum(bar["volume"] for bar in bars) == sum(bar["volume"] for bar in sparse)
+
+
+def test_latest_incomplete_minute_session_uses_previous_complete_block():
+    repo = Repo()
+    repo.rows.pop(-100)
+    result = analyze_three_theories(repo, "600000.SH", "minute", NOW, minutes=5, session_count=2)
+    earlier = analyze_three_theories(repo, "600000.SH", "minute", NOW, as_of=repo.days[0], minutes=5)
+    assert result["bars"] == earlier["bars"]
+    assert result["chan"] == earlier["chan"]
+    assert result["minute_coverage"]["status"] == "previous_complete_block"
+    assert result["minute_coverage"]["effective_date"] == repo.days[0].isoformat()
+    assert result["minute_coverage"]["rows"][-1]["status"] == "incomplete_session"

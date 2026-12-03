@@ -153,7 +153,10 @@ def test_assistant_reads_same_bounded_result(monkeypatch):
     monkeypatch.setattr("app.market_time.cn_now", lambda: NOW)
     result = _get_stock_theories({"symbol": "600000.SH"}, SimpleNamespace(repo=Repo()))
     assert len(result["elliott"]) <= 3
-    assert len(result["chan"]["bis"]) <= 4
+    assert len(result["chan"]["bis"]) <= 3
+    assert result["chan"]["counts"]["bis"] >= len(result["chan"]["bis"])
+    assert all("children" not in row for row in result["elliott_grammar"]["candidates"])
+    assert len(json.dumps(result, ensure_ascii=False).encode("utf-8")) <= 8000
     assert "bars" not in result
 
 
@@ -247,3 +250,21 @@ def test_chan_fractal_coordinates_keep_all_matching_original_extrema():
     coordinate = _fractal_coordinate(inputs, groups, fractal)
     assert coordinate["date"] is None
     assert coordinate["source_dates"] == [day.isoformat() for day in stamps[1:3]]
+
+
+
+def test_historical_week_close_and_early_anchor_use_published_sessions():
+    from app.services.three_theories import visible_sessions
+
+    sessions = [day for day in visible_sessions("600000.SH", date(2025, 1, 1), NOW) if day <= NOW.date()]
+    repo = Repo()
+    repo.rows = [{**row, "date": day.isoformat()} for row, day in zip(bars(len(sessions)), sessions, strict=True)]
+    anchor = sessions[-390]
+    assert anchor < NOW.date() - timedelta(days=480)
+    daily = analyze_three_theories(repo, "600000.SH", "day", NOW, anchor=anchor, side="low", unit=1.)
+    assert daily["gann"]["time_windows"][0]["session_date"] == sessions[-383].isoformat()
+    thursday = NOW.date() - timedelta(days=1)
+    friday = analyze_three_theories(repo, "600000.SH", "week", NOW, as_of=NOW.date())
+    before_close = analyze_three_theories(repo, "600000.SH", "week", NOW, as_of=thursday)
+    assert friday["latest_bar"] == NOW.date().isoformat()
+    assert before_close["latest_bar"] < thursday.isoformat()

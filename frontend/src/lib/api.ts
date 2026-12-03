@@ -316,7 +316,7 @@ interface ChanExtremeCoordinate {
 }
 export interface TheoryResult {
   daily_coverage?: { status: string; calendar_start: string | null; missing_count: number; missing_dates: string[] }
-  minute_coverage?: { requested: number; complete: number; used: number; status?: string; reason?: string; period_minutes: number; rows: { date: string; status: string; source_minutes: number; closing_auction_folded?: boolean }[] }
+  minute_coverage?: { requested: number; complete: number; used: number; status?: string; effective_date?: string | null; reason?: string; period_minutes: number; rows: { date: string; status: string; source_minutes: number; closing_auction_folded?: boolean }[] }
   symbol: string
   period: TheoryPeriod
   cutoff: string
@@ -372,7 +372,7 @@ export interface TheoryResult {
     fib_zones?: { low: number; high: number; score: number; kind: string; contributions: { label: string; ratio: number }[] }[]
     channels?: { kind: string; origin: string; slope: number; baseline: number; parallel: number; target_date: string | null; target_low: number | null; target_high: number | null }[]
   }[]
-  elliott_grammar?: { profile: string; search_bounded: boolean; partitions_examined: number; combinations_examined?: number; beam_width?: number; beam_pruned?: boolean; budget_exhausted?: boolean; primary: GrammarWave | null; root_role: string; candidates: GrammarWave[]; candidate_count: number } | null
+  elliott_grammar?: { profile: string; search_bounded: boolean; partitions_examined: number; combinations_examined?: number; beam_width?: number; beam_pruned?: boolean; budget_exhausted?: boolean; distinct_intervals?: number; covered_ranges?: { end: string; completed_starts: string[]; partial_start: string | null }[]; primary: GrammarWave | null; root_role: string; candidates: GrammarWave[]; candidate_count: number } | null
   elliott_cross_period?: { candidate_index?: number; alternatives?: { candidate_index: number; family: string; status: string; joint_score: number }[]; search_evaluations?: number; search_budget?: number; period: TheoryPeriod; family: string; status: string; reason: string; bounded: boolean; confirmed_at: string; endpoints: { period_date: string; date: string | null; price: number; status: string }[]; legs: { start: { date: string; price: number }; end: { date: string; price: number }; candidate_count: number; recursive_count: number; chosen: GrammarWave | null }[] } | null
   elliott_top_down?: {
     counts: { period: TheoryPeriod; candidate_index: number | null; pattern: string | null; direction: string | null; status: string; points: TheoryPoint[] }[]
@@ -420,7 +420,7 @@ export interface TheoryResult {
     scale: number; elapsed_bars: number
     fan: { ratio: string; price: number }[]
     square_of_nine: { angle: number; lower: number | null; upper: number }[]
-    time_windows: { count: number; calendar_date: string | null; session_date: string | null; bar_date: string | null }[]
+    time_windows: { count: number; session_status?: string; calendar_date: string | null; session_date: string | null; bar_date: string | null }[]
     range_divisions: { ratio: number; price: number }[]
     price_time_square: { price: number }
     original_tools?: { profile_id: string; anniversaries: { basis: string; count: number; date: string }[]; divisions: { midpoint: number; absolute_half_high: number; levels: { ratio: string; from_low: number; from_high: number; absolute_high: number }[] } | null; anchor_events: { date: string; level: number; kind: string }[]; chart_landmarks: { profile_id: string; value: number; x: number; y: number; source: string }[]; hex_ring_ends: number[]; source_unverified: string[]; point_swing: { direction: string | null; reversal_points?: number; turns: { date: string; price: number; kind: string; confirmed_at: string }[] }; point_swing_scope: string; volume_observation?: { status: string; ratio: number | null; lookback: number }; angle_observations?: { ratio: string; price: number; position: string; events: { date: string; kind: string; price: number }[] }[]; historical_angles?: { profile_id: string; status: string; price: number }[] }

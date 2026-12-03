@@ -131,3 +131,24 @@ def test_gann_outside_order_changes_which_extreme_confirms_the_turn():
     assert [turn["price"] for turn in low_first["turns"]] == [11, 8]
     assert high_first["ambiguous_dates"] == []
     assert high_first["ordered_outside_dates"] == ["2"]
+
+
+def test_manual_anchor_known_at_does_not_move_and_breach_cancels_window():
+    from app.services.three_theories import _gann
+
+    start = date(2025, 6, 25)
+    dates = [start + timedelta(days=i) for i in range(30)]
+    bars = [{"date": d.isoformat(), "open": 12., "high": 14., "low": 8. if i == 10 else 10., "close": 12.}
+            for i, d in enumerate(dates)]
+    first = _gann(bars[:8], dates[7], "low", 1., dates, "day")
+    later = _gann(bars, dates[7], "low", 1., dates, "day")
+    assert first["original_squares"][0]["known_at"] == dates[7].isoformat()
+    square = later["original_squares"][0]
+    assert square["known_at"] == dates[7].isoformat()
+    assert square["breached_at"] == dates[10].isoformat()
+    assert square["windows"][0]["axis_status"]["calendar_date"] == "cancelled"
+    assert later["time_windows"][0]["session_status"] == "available"
+    outside = _gann(bars, dates[7], "low", 1., dates[8:11], "day")
+    assert outside["time_windows"][0]["session_status"] == "calendar_uncovered"
+    limited = _gann(bars, dates[7], "low", 1., dates[7:11], "day")
+    assert limited["time_windows"][0]["session_status"] == "beyond_calendar"

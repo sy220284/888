@@ -9,7 +9,7 @@ from hashlib import sha256
 import json
 
 from chan import (
-    ConfirmedMoveType, analyze_bars, analyze_point_chain, confirm_level_up, find_xds,
+    BAR_KEYS, ConfirmedMoveType, analyze_point_chain, chan_fx_bi, confirm_level_up, find_xds, validate_bars,
     scan_strict_divergence, strict_completion_cascade, strict_nested_chain,
     track_center_lineage, travel_force,
 )
@@ -87,7 +87,8 @@ def freeze_f1(batches: Iterable, level="L1"):
             ))
         # Only confirmation time/evidence may differ when the prefix grows.
         def body(u):
-            return u[:10] + (u.unit_ids, u.centers)
+            return (u.move_id, u.level, u.kind, u.direction, u.start_dt, u.end_dt,
+                    u.start_price, u.end_price, u.low, u.high, u.unit_ids, u.centers)
         if len(current) < len(frozen) or any(body(a) != body(b) for a, b in zip(current, frozen)):
             return [], [], "completed_movement_revision"
         frozen.extend(current[len(frozen):])
@@ -182,18 +183,21 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None):
     """
     if not inputs:
         return {"status": "insufficient_complete_structure", "levels": [], "segments": []}
-    if final_segments is None:
-        result = analyze_bars(inputs, bi_standard=bi_standard)
-        final_segments = [s for s in find_xds(result.bis[:-1]) if s.complete]
-    # Replay only when a completed movement could exist; keep segment evidence
-    # even in the short case so no fake end-time confirmation is reported.
+    validate_bars(inputs)
+    raw = [{key: (bar[key] if key == "dt" else float(bar[key])) for key in BAR_KEYS} for bar in inputs]
+
+    def completed_prefix(stop):
+        # Only inclusion, fractals, strokes and segments can affect F1.
+        # The full analyzer also recalculates oscillators and point candidates.
+        _, _, strokes = chan_fx_bi(raw[:stop], standard=bi_standard)
+        return [segment for segment in find_xds(strokes[:-1]) if segment.complete]
+
     def batches():
         for stop in range(1, len(inputs) + 1):
-            if stop == len(inputs):
+            if stop == len(inputs) and final_segments is not None:
                 segments = final_segments
             else:
-                result = analyze_bars(inputs[:stop], bi_standard=bi_standard)
-                segments = [s for s in find_xds(result.bis[:-1]) if s.complete]
+                segments = completed_prefix(stop)
             yield inputs[stop - 1]["dt"], segments
     base, segments, status = freeze_f1(batches())
     levels = analyze_movement_levels(base, inputs)

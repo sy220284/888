@@ -68,3 +68,19 @@ def test_grammar_beam_is_ranked_deterministic_and_budgeted():
     bounded = parse_wave_grammar(bars,budget=1)
     assert bounded["budget_exhausted"]
     assert bounded["search_bounded"]
+
+
+def test_large_search_reaches_multiple_endpoints_before_widening():
+    from datetime import date, timedelta
+
+    from app.indicators.elliott_grammar import parse_wave_grammar
+
+    bars = [{"date": (date(2025, 1, 1) + timedelta(days=i)).isoformat(),
+             "high": p + .1, "low": p - .1, "close": p}
+            for i in range(75) for p in [130 - i / 3 + 20 * (i % 2)]]
+    result = parse_wave_grammar(bars, budget=1000)
+    assert len(result["covered_ranges"]) == 3
+    assert all(entry["completed_starts"] for entry in result["covered_ranges"])
+    assert result["partitions_examined"] + result["combinations_examined"] <= 1000
+    if result["budget_exhausted"]:
+        assert sum(entry["partial_start"] is not None for entry in result["covered_ranges"]) == 1

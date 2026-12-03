@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import math
 import re
 import uuid
@@ -428,69 +429,111 @@ def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
     result = analyze_three_theories(_require_repo(ctx), symbol, period, cn_now(), as_of=as_of,
                                     price_basis=price_basis, verify_intraday=args.get("verify_intraday", False) is True,
                                     minutes=args.get("minutes",5), session_count=args.get("session_count",10))
-    structures = result.pop("chan")
-    result.pop("bars")
-    result["chan"] = (
-        {name: structures[name][-4:] for name in (
+    return _summarize_theories(result)
+
+
+THEORY_RESULT_BYTES = 8_000
+
+
+def _summarize_theories(result: dict[str, Any]) -> dict[str, Any]:
+    """Return the model-facing evidence, with counts and no recursive subtrees."""
+    def fields(row, *names):
+        return {name: row[name] for name in names if name in row}
+
+    def recent(rows, limit, *names):
+        return [fields(row, *names) for row in rows[-limit:]]
+
+    def serialized_size(value):
+        return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+    summary = fields(result, "symbol", "period", "cutoff", "latest_bar", "price_basis")
+    summary["scope"] = "摘要。列表只展示部分证据，counts 为完整结果总数。"
+    summary["omitted_sections"] = []
+    coverage = result.get("minute_coverage")
+    if coverage:
+        summary["minute_coverage"] = fields(coverage, "requested", "used", "effective_date", "status", "reason")
+    daily = result.get("daily_coverage")
+    if daily:
+        summary["daily_coverage"] = fields(daily, "status", "missing_count", "calendar_start")
+
+    chan = result.get("chan")
+    if chan:
+        structure = fields(chan, "bi_standard", "signal_mode", "tail_state")
+        structure["counts"] = {key: len(chan[key]) for key in (
             "bis", "xds", "bi_zss", "xd_zss", "trend_bc", "pan_bc", "buy_points", "sell_points",
         )}
-        if structures else None
-    )
-    if structures:
-        result["chan"]["fractal_formation"] = structures["fractal_formation"]
-        result["chan"]["tail_state"] = structures["tail_state"]
-        result["chan"]["chart_context"] = structures.get("chart_context")
-        auxiliary = structures["auxiliary"]
-        result["chan"]["auxiliary"] = {
-            **auxiliary,
-            **{key: auxiliary[key][-4:] for key in (
-                "kisses", "gaps", "ma_divergence_candidates", "ma_average_divergence_candidates", "ma_points",
-            )},
-        }
-        boll = auxiliary["bollinger"]
-        result["chan"]["auxiliary"]["bollinger"] = {
-            **boll, "events": boll["events"][-4:], "first_point_hints": boll["first_point_hints"][-4:],
-        }
-        f1 = structures["f1"]
-        result["chan"]["f1"] = {**f1, "segments": f1["segments"][-4:], "levels": [
-            {**level, "movements": level["movements"][-3:],
-             "automatic_chains": level["automatic_chains"][-3:],
-             "next_level_lineage": ({**level["next_level_lineage"],
-                                      "centers": level["next_level_lineage"]["centers"][-4:],
-                                      "events": level["next_level_lineage"]["events"][-4:]}
-                                     if level["next_level_lineage"] is not None else None),
-             "next_level_points": ({key: value[-4:] for key, value in level["next_level_points"].items()}
-                                   if level["next_level_points"] is not None else None)} for level in f1["levels"]
-        ]}
-        decomposition = structures["segment_decomposition"]
-        result["chan"]["segment_decomposition"] = {
-            "basis": decomposition["basis"], "same_level": decomposition["same_level"][-3:],
-            "recursive_levels": [
-                {"level": item["level"], "count": item["count"], "moves": item["moves"][-1:]}
-                for item in decomposition["recursive_levels"]
+        structure["bis"] = recent(chan["bis"], 3, "direction", "start_dt", "end_dt", "start", "end")
+        for source, target in (("start_coordinate", "actual_start"), ("end_coordinate", "actual_end")):
+            for out, raw in zip(structure["bis"], chan["bis"][-3:], strict=True):
+                coordinate = raw.get(source)
+                if coordinate:
+                    out[target] = coordinate["date"]
+        structure["f1"] = fields(chan["f1"], "status", "origin", "confirmation_basis")
+        structure["f1"]["levels"] = [
+            {"level": row["level"], "movements": len(row["movements"])}
+            for row in chan["f1"]["levels"]
+        ]
+        for key in ("buy_points", "sell_points"):
+            structure[key] = recent(chan[key], 2, "type", "dt", "price", "basis")
+        summary["chan"] = structure
+    else:
+        summary["chan"] = None
+
+    elliott = result["elliott"]
+    summary["elliott_count"] = len(elliott)
+    summary["elliott"] = [
+        {**fields(row, "pattern", "direction", "status", "as_of", "invalidation", "active_leg", "targets"),
+         "points": recent(row["points"], 3, "date", "price", "label", "confirmed_at")}
+        for row in elliott[:2]
+    ]
+    grammar = result.get("elliott_grammar")
+    if grammar:
+        summary["elliott_grammar"] = {
+            **fields(grammar, "profile", "search_bounded", "budget_exhausted", "candidate_count", "root_role"),
+            "primary": None if grammar["primary"] is None else fields(grammar["primary"], "family", "status"),
+            "candidates": [
+                {**fields(row, "family", "direction", "subtype", "status", "score", "confirmed_at"),
+                 "start": row["endpoints"][0]["date"], "end": row["endpoints"][-1]["date"],
+                 "child_count": len(row["children"])}
+                for row in grammar["candidates"][:3]
             ],
         }
-    result["elliott"] = result["elliott"][:3]
-    if result.get("elliott_grammar"):
-        result["elliott_grammar"]["candidates"] = result["elliott_grammar"]["candidates"][:3]
-    if result.get("gann") and result["gann"].get("original_tools"):
-        original = result["gann"]["original_tools"]
-        original["anchor_events"] = original["anchor_events"][-4:]
-        original["point_swing"]["turns"] = original["point_swing"]["turns"][-4:]
-    if result.get("gann_trend_indicators"):
-        for indicator in result["gann_trend_indicators"].values():
-            indicator["ambiguous_count"] = len(indicator["ambiguous_dates"])
-            for key in ("turns", "breaks", "ambiguous_dates", "ambiguity_evidence", "ordered_outside_dates"):
-                indicator[key] = indicator[key][-4:]
-    if result.get("gann_intraday_evidence"):
-        result["gann_intraday_evidence"]["rows"] = result["gann_intraday_evidence"]["rows"][-4:]
-    if result.get("gann_weekly_trend"):
-        for key in ("turns", "breaks", "ambiguous_dates", "ambiguity_evidence", "ordered_outside_dates"):
-            result["gann_weekly_trend"][key] = result["gann_weekly_trend"][key][-4:]
-    if result.get("gann_calendar_replay"):
-        for axis in result["gann_calendar_replay"].values():
-            axis["windows"] = axis["windows"][-4:]
-    return result
+
+    gann = result.get("gann")
+    if gann:
+        summary["gann"] = {
+            **fields(gann, "anchor", "scale", "scale_mode", "range_divisions"),
+            "time_windows": gann["time_windows"][:3],
+            "original_squares": [
+                {**fields(row, "kind", "anchor_date", "known_at", "breached_at"), "windows": row["windows"][:2]}
+                for row in gann["original_squares"]
+            ],
+        }
+    trend = result.get("gann_trend_indicators")
+    extras = {
+        "gann_trend_indicators": {
+            key: {**fields(row, "direction", "structural_break_direction", "active_extreme"),
+                  "ambiguous_count": len(row["ambiguous_dates"])}
+            for key, row in (trend or {}).items()
+        },
+        "elliott_cross_period": fields(result.get("elliott_cross_period") or {}, "family", "status", "reason", "bounded"),
+        "gann_calendar_replay": {
+            axis: fields(row, "samples", "hits", "baseline_hits")
+            for axis, row in (result.get("gann_calendar_replay") or {}).items()
+        },
+    }
+    for name, value in extras.items():
+        if value:
+            summary[name] = value
+    # Keep the compact evidence even if dates and nested windows are unusually
+    # verbose; remove whole optional sections, never truncate JSON or numbers.
+    for name in (*reversed(extras), "gann", "elliott_grammar", "elliott", "chan", "minute_coverage"):
+        if serialized_size(summary) <= THEORY_RESULT_BYTES:
+            break
+        if name in summary:
+            summary.pop(name)
+            summary["omitted_sections"].append(name)
+    return summary
 
 
 def _get_stock_daily(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
@@ -1508,7 +1551,7 @@ def _local_tool_schemas() -> list[dict[str, Any]]:
         ),
         _schema(
             "get_stock_theories",
-            "读取已收盘分钟、日、周、月线的三理论证据。分钟仅完整交易日连续后缀、最多420根；按候选与确认时间解释。",
+            "读取已收盘分钟、日、周、月线的三理论证据。分钟采用最近连续完整段，最多420根；只返回精简证据，列表有总数，详情见个股页。",
             {
                 "symbol": {"type": "string", "description": "证券代码"},
                 "period": {"type": "string", "enum": ["day", "week", "month", "minute"]},

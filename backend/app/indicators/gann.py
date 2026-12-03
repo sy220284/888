@@ -33,7 +33,9 @@ def gann_geometry(
     ]
     future_sessions = [session for session in sessions if session > anchor] if anchor in sessions else []
     windows = [
-        {"count": count, "calendar_date": (anchor + timedelta(days=count)).isoformat() if anchor is not None else None,
+        {"count": count, "session_status": ("not_applicable" if bar_only else
+          "calendar_uncovered" if anchor not in sessions else "beyond_calendar" if len(future_sessions) < count else "available"),
+         "calendar_date": (anchor + timedelta(days=count)).isoformat() if anchor is not None else None,
          "bar_date": bars[index + count]["date"] if index + count < len(bars) else None,
          "session_date": future_sessions[count - 1].isoformat() if len(future_sessions) >= count else None}
         for count in CYCLES
@@ -235,13 +237,15 @@ def price_time_squares(
         else:
             breached = next((bar["date"] for bar in subsequent
                              if Decimal(str(bar["high"])) > high or Decimal(str(bar["low"])) < low), None)
-        def window_status(target, axis):
+        def window_status(target, axis, missing_session="beyond_calendar" if anchor in sessions else "calendar_uncovered"):
             if target is None:
+                if axis == "session_date" and period == "day":
+                    return missing_session
                 return "cancelled" if axis == "date" and breached else "target_unavailable"
-            if target <= known_at:
-                return "pre_confirmation"
             if breached and target >= breached:
                 return "same_bar_order_unknown" if target == breached else "cancelled"
+            if target <= known_at:
+                return "pre_confirmation"
             return "elapsed" if target <= bars[-1]["date"] else "pending"
         for window in windows:
             window["axis_status"] = {axis: window_status(window[axis], axis)

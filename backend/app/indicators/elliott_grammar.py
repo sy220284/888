@@ -342,32 +342,66 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                         retain(best,candidate)
         return kept()
 
-    candidates=[]
-    if endpoint_query is not None and len(pivots)>=4:
-        # Keep one best candidate for every family for cross-period
-        # reconciliation, so a common family cannot crowd others out.
+    candidates = []
+    coverage = {}
+    if endpoint_query is not None and len(pivots) >= 4:
+        end = len(pivots) - 1
         for kind in families:
-            cell=parse(kind,0,len(pivots)-1,final)
+            cell = parse(kind, 0, end, final)
             if cell:
                 candidates.append(cell[0])
             if exhausted:
                 break
-    for end in (() if endpoint_query is not None else range(len(pivots)-1,max(-1,len(pivots)-4),-1)):
-        for start in range(end-3,-1,-2):
-            for kind in families:
-                candidates.extend(parse(kind,start,end,final))
+        coverage[end] = {"completed_starts": [] if exhausted else [0], "partial_start": 0 if exhausted else None}
+    elif endpoint_query is None:
+        ends = list(range(len(pivots) - 1, max(-1, len(pivots) - 4), -1))
+        coverage = {end: {"completed_starts": [], "partial_start": None} for end in ends if end >= 3}
+        # Visit equal spans across the recent endpoints before expanding any
+        # single interval. The memoized cells keep child work shared.
+        for span in range(3, len(pivots), 2):
+            for end, visited in coverage.items():
+                start = end - span
+                if start < 0:
+                    continue
+                for kind in families:
+                    candidates.extend(parse(kind, start, end, final))
+                    if exhausted:
+                        break
                 if exhausted:
+                    visited["partial_start"] = start
                     break
+                visited["completed_starts"].append(start)
             if exhausted:
                 break
-        if exhausted:
-            break
     candidates.sort(key=rank)
+    if endpoint_query is None:
+        # Surface distinct intervals first. Leave same-interval variants in the
+        # available slots, without letting them displace other observed ranges.
+        groups = {}
+        for candidate in candidates:
+            degree = candidate["degree"]
+            groups.setdefault((degree["first_index"], degree["last_index"]), candidate)
+        displayed = list(groups.values())[:12]
+        selected = {id(row) for row in displayed}
+        displayed.extend([row for row in candidates if id(row) not in selected][:12 - len(displayed)])
+        displayed.sort(key=rank)
+    else:
+        groups = {(0, len(pivots) - 1): None} if candidates else {}
+        displayed = candidates[:12]
+
+    def label(index):
+        return bars[pivots[index].index]["date"]
+
+    covered_ranges = [
+        {"end": label(end), "completed_starts": [label(i) for i in visit["completed_starts"]],
+         "partial_start": label(visit["partial_start"]) if visit["partial_start"] is not None else None}
+        for end, visit in coverage.items()
+    ]
     return {"profile":PROFILE,"pivot_radius":1,"pivot_count":len(pivots),
             "search_bounded":bounded or exhausted or beam_pruned,"partitions_examined":examined,
             "combinations_examined":combinations,"beam_width":beam_width,"beam_pruned":beam_pruned,
             "budget_exhausted":exhausted,
             "primary":None,"root_role":"unknown","leaf_policy":"geometry_only_at_finest_pivot_grain",
-            "candidates":candidates[:12],
+            "candidates": displayed, "covered_ranges": covered_ranges, "distinct_intervals": len(groups),
             "candidate_count":len(candidates),
             "selection":"ranked_conditional_candidates_at_declared_leaf_grain"}

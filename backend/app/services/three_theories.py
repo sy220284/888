@@ -171,10 +171,10 @@ def _gann(
     # the subsequent range up to the latest quote.
     if anchor is not None:
         kind = "high" if high else "low"
-        anchor_prices = {kind: {"index": index, "price": price, "known_index": len(bars)-1}}
+        anchor_prices = {kind: {"index": index, "price": price, "known_index": index}}
         opposite = next((p for p in reversed(anchor_inputs) if p.high != high), None)
         if opposite is not None:
-            anchor_prices["low" if high else "high"] = {"index": opposite.index, "price": opposite.price, "known_index": len(bars)-1}
+            anchor_prices["low" if high else "high"] = {"index": opposite.index, "price": opposite.price, "known_index": opposite.confirmed_at}
     else:
         anchor_prices = {}
         for p in reversed(anchor_inputs):
@@ -277,7 +277,7 @@ def analyze_three_theories(
     # The exchange calendar only affects period closing and session projections.
     # Interpret its publication times at the replay cutoff.
     calendar_now = min(now, datetime.combine(end, CLOSE_READY, tzinfo=now.tzinfo)) if as_of else now
-    sessions = visible_sessions(symbol, end - timedelta(days=480), calendar_now)
+    sessions = visible_sessions(symbol, min(start, end - timedelta(days=1100)), calendar_now)
     # Read once across the longest horizon, then preserve each period's
     # previous input bounds for independent candidates and shared context.
     history_start = start if period == "minute" else (end - timedelta(days=9000)).replace(day=1)
@@ -337,7 +337,7 @@ def analyze_three_theories(
     }
     # Price-structure calculations and the reference MACD are independent of volume.
     payload["chan"] = {**chan, "bi_standard": bi_standard, "signal_mode": "笔级候选"}
-    payload["elliott"] = wave_analysis(bars)
+    payload["elliott"] = wave_analysis(bars, intraday=period == "minute")
     payload["elliott_grammar"] = parse_wave_grammar(bars)
     if period == "minute":
         payload["gann"] = _gann(bars, None, None, unit, [], period)

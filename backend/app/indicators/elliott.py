@@ -233,7 +233,9 @@ def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, dia
             if j in reachable[remaining - 1]:
                 yield from paths(j, remaining - 1, (*path, j))
 
-    for path in paths(0, count, (0,)):
+    for attempt, path in enumerate(paths(0, count, (0,))):
+        if attempt == 2048:
+            return None, None, len(interval) + 1, True
         shape = _child_pattern(path, count, diagonal)
         if shape is not None:
             return path, shape, len(interval) + 1, False
@@ -290,7 +292,7 @@ def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], b
     return evidence
 
 
-def wave_analysis(bars: Sequence[dict]) -> list[dict]:
+def wave_analysis(bars: Sequence[dict], *, intraday: bool = False) -> list[dict]:
     from app.indicators.elliott_market_guidelines import market_guidelines, momentum_series, scenario_zones
 
     rsi = momentum_series([bar['close'] for bar in bars])
@@ -361,7 +363,6 @@ def wave_analysis(bars: Sequence[dict]) -> list[dict]:
         if record["subdivision"] and all(row["status"] == "细分符合" for row in record["subdivision"]):
             record["status"] = "价格结构与直接细分符合"
         dates = [datetime.fromisoformat(point["date"]) for point in record["points"]]
-        intraday = len(record["points"][0]["date"]) > 10
         days = [int((day-dates[0]).total_seconds()//60) if intraday else (day-dates[0]).days for day in dates]
         record["guidelines"] = guideline_score(
             record["pattern"], [point["price"] for point in record["points"]], days,

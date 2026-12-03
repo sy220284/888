@@ -41,6 +41,11 @@ function WaveTree({ rows }: { rows: WaveSubdivision[] }) {
 }
 
 const familyNames: Record<string, string> = { I: '推动', L: '领先倾斜', E: '终结倾斜', Z: '锯齿', F: '平台', T: '三角', MZ: '多重锯齿', CMB: '横向组合' }
+const windowStatuses: Record<string, string> = {
+  cancelled: '已取消', pre_confirmation: '确认前', same_bar_order_unknown: '同根待证',
+  elapsed: '已过', pending: '待到期', target_unavailable: '无日期', calendar_uncovered: '锚点日历缺失',
+  beyond_calendar: '超出已公布日历',
+}
 const grammarNames: Record<string, string> = { recursive_pass: '可观测递归语法通过', leaf_grain: '最细粒度价格结构', review_only: '研究待核' }
 function GrammarTree({ node }: { node: GrammarWave }) {
   return <details className="ml-1 border-l border-border pl-2 text-xs">
@@ -173,6 +178,9 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
         {result.isError && <div role="alert" className="flex gap-3 text-sm text-muted">
           {result.error.message}{options.anchor && <button className={buttonClass} onClick={() => changeWindow(options.period, options.as_of ?? '')}>清除锚点</button>}<button className={buttonClass} onClick={() => result.refetch()}>重试</button>
         </div>}
+        {data?.minute_coverage?.status === 'previous_complete_block' && <p role="status" className="text-xs text-muted">
+          最新交易日分钟数据不完整，当前展示截至 {data.minute_coverage.effective_date} 的连续完整行情。
+        </p>}
         {data?.minute_coverage && <details className="text-xs space-y-1"><summary>分钟覆盖 · 连续完整 {data.minute_coverage.used} / {data.minute_coverage.requested} 日 · 最多420根</summary><p>{data.minute_coverage.reason}</p>{data.minute_coverage.rows.map(row => <p key={row.date}>{row.date} · {row.status === "complete" ? (row.closing_auction_folded ? "完整，含收盘集合竞价" : "完整") : row.status === "missing_daily_bar" ? "缺少当日日 K" : row.status} · {row.source_minutes} 根</p>)}</details>}
         {!!data?.daily_coverage?.missing_count && <p role="status" className="text-xs text-muted">
           缺少 {data.daily_coverage.missing_count} 个已知交易日的日 K，仅分析最近缺口之后的完整行情。
@@ -259,8 +267,15 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
           {tab === 'elliott' && <div className="space-y-3 text-sm">
             {data.elliott_cross_period && <details className="space-y-2 text-xs rounded-md border border-border/60 p-3" open><summary>粗周期 → 原始日线精确端点复核</summary>{data.elliott_cross_period.alternatives && <p>已比较 {data.elliott_cross_period.alternatives.length} 个父浪候选 · 选中第 {(data.elliott_cross_period.candidate_index ?? 0)+1} 个 · 搜索 {data.elliott_cross_period.search_evaluations}/{data.elliott_cross_period.search_budget}</p>}<p>{data.elliott_cross_period.status === "exact_direct_children" ? "直接子浪语法及日线端点吻合" : "直接子浪证据待确认"} · {data.elliott_cross_period.bounded ? "搜索范围受限" : "已检查当前候选"}</p>{data.elliott_cross_period.endpoints.map((point,i) => <p key={i}>{point.period_date} → {point.date ?? "实际转折日未唯一确定"} · {formatPrice(point.price)}</p>)}{data.elliott_cross_period.legs.map((leg,i) => <div key={i}><p>{leg.start.date}—{leg.end.date} · {leg.recursive_count} 个递归候选</p>{leg.chosen && <GrammarTree node={leg.chosen} />}</div>)}</details>}
             {data.elliott_grammar && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
-              <summary className="cursor-pointer font-medium">原著规则递归浪树</summary>
-              <p className="text-muted">候选 {data.elliott_grammar.candidate_count} · 已检查分割 {data.elliott_grammar.partitions_examined} / 组合 {data.elliott_grammar.combinations_examined ?? 0} · {data.elliott_grammar.search_bounded ? '限定范围搜索' : '当前范围搜索'} · {data.elliott_grammar.primary ? '主数已确认' : '父位待证，保留备选'}</p>
+              <summary className="cursor-pointer font-medium">有界局部递归浪树</summary>
+              <p className="text-muted">候选 {data.elliott_grammar.candidate_count} · 不同区间 {data.elliott_grammar.distinct_intervals ?? "—"} · 已检查分割 {data.elliott_grammar.partitions_examined} / 组合 {data.elliott_grammar.combinations_examined ?? 0} · {data.elliott_grammar.search_bounded ? '限定范围搜索' : '当前范围搜索'} · {data.elliott_grammar.primary ? '主数已确认' : '父位待证，保留备选'}</p>
+              {!!data.elliott_grammar.covered_ranges?.length && <details>
+                <summary>查看实际搜索范围</summary>
+                {data.elliott_grammar.covered_ranges.map(row => <p key={row.end}>
+                  终点 {row.end} · 已检查起点 {row.completed_starts.join('、') || '无'}
+                  {row.partial_start && ` · 预算截断于起点 ${row.partial_start}`}
+                </p>)}
+              </details>}
               {data.elliott_grammar.candidates.map((node, i) => <GrammarTree node={node} key={i} />)}
             </details>}
             {data.elliott_top_down && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
@@ -380,7 +395,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 <table className="w-full text-left text-xs">
                   <caption className="mb-1 text-left text-sm font-medium">时间窗口</caption>
                   <thead><tr><th>步长</th><th>自然日</th><th>交易日</th><th>第 N 根</th></tr></thead>
-                  <tbody>{gann.time_windows.map(row => <tr key={row.count}><td>{row.count}</td><td>{row.calendar_date ?? "—"}</td><td>{row.session_date ?? '—'}</td><td>{row.bar_date ?? '—'}</td></tr>)}</tbody>
+                  <tbody>{gann.time_windows.map(row => <tr key={row.count}><td>{row.count}</td><td>{row.calendar_date ?? "—"}</td><td>{row.session_date ?? windowStatuses[row.session_status ?? ''] ?? '—'}</td><td>{row.bar_date ?? '—'}</td></tr>)}</tbody>
                 </table>
               </div>
               {!!gann.original_squares?.length && <details className="space-y-2 text-xs">
@@ -393,8 +408,8 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                       {square.period === 'day' && <><th>自然日</th><th>交易日</th></>}
                     </tr></thead>
                     <tbody>{square.windows.map(w => <tr key={w.multiple}>
-                      <td>{w.multiple}</td><td>{formatPrice(w.exact_periods)}</td><td>{w.date ?? `第 ${w.whole_periods} 根`} {({cancelled:"已取消",pre_confirmation:"确认前",same_bar_order_unknown:"同根待证",elapsed:"已过",pending:"待到期",target_unavailable:"无日期"} as Record<string,string>)[w.axis_status?.date ?? ""]}</td>
-                      {square.period === 'day' && <><td>{w.calendar_date ?? '—'} {({cancelled:"已取消",pre_confirmation:"确认前",same_bar_order_unknown:"同根待证",elapsed:"已过",pending:"待到期",target_unavailable:"无日期"} as Record<string,string>)[w.axis_status?.calendar_date ?? ""]}</td><td>{w.session_date ?? '—'} {({cancelled:"已取消",pre_confirmation:"确认前",same_bar_order_unknown:"同根待证",elapsed:"已过",pending:"待到期",target_unavailable:"无日期"} as Record<string,string>)[w.axis_status?.session_date ?? ""]}</td></>}
+                      <td>{w.multiple}</td><td>{formatPrice(w.exact_periods)}</td><td>{w.date ?? `第 ${w.whole_periods} 根`} {windowStatuses[w.axis_status?.date ?? ""]}</td>
+                      {square.period === 'day' && <><td>{w.calendar_date ?? '—'} {windowStatuses[w.axis_status?.calendar_date ?? ""]}</td><td>{w.session_date ?? '—'} {windowStatuses[w.axis_status?.session_date ?? ""]}</td></>}
                     </tr>)}</tbody>
                   </table>
                 </div>)}
