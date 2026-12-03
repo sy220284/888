@@ -133,3 +133,26 @@ it('exposes the original-course decomposition, extension and square evidence', a
     host.remove()
   }
 })
+
+
+it('shows independent current forecast and alternative evidence',async()=>{
+  const row={source:'elliott' as const,method:'active_3',direction:'up' as const,anchor_date:date,evidence_known_at:date,
+    observed_at:date,origin_close:11,targets:[15],invalidation:9,scope:'active_conditional',duration_reference:null,pattern:'进行中第三浪'}
+  const expanded: TheoryResult={...response,forecast:{version:'forward-evidence-v1',status:'available',observed_at:date,
+    origin_date:date,origin_close:11,period:'day',chan:[],elliott:[row],gann:[],gann_geometry:[],gann_time:[],
+    selected:{chan:null,elliott:row,gann:null},agreement:{directions:{elliott:'up'},status:'insufficient'}}}
+  fetchTheories.mockResolvedValue(expanded)
+  const client=new QueryClient()
+  client.setQueryData(QK.stockTheories('600000.SH',{period:'day'}),expanded)
+  const host=document.body.appendChild(document.createElement('div'))
+  const root=createRoot(host)
+  try{
+    await act(async()=>root.render(<QueryClientProvider client={client}><ThreeTheories symbol="600000.SH"/></QueryClientProvider>))
+    const button=[...host.querySelectorAll('button')].find(el=>el.textContent==='波浪理论')!
+    await act(async()=>button.click())
+    expect(host.textContent).toContain('当前走势条件研判')
+    expect(host.textContent).toContain('进行中第三浪')
+    expect(host.textContent).toContain('目标 15')
+    expect(host.textContent).toContain('失效/重数边界 9')
+  }finally{await act(async()=>root.unmount());client.clear();host.remove()}
+})

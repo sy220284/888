@@ -363,7 +363,41 @@ interface TheoryCrossPeriod {
   }
 }
 
+export interface TheoryForecastCandidate {
+  source: 'chan' | 'elliott' | 'gann'
+  method: string
+  direction: 'up' | 'down'
+  anchor_date: string
+  evidence_known_at: string
+  observed_at: string
+  origin_close: number
+  targets: number[]
+  invalidation: number | null
+  scope: string
+  duration_reference: { basis: string; elapsed_closed_bars: number; min_remaining_bars: number; max_remaining_bars: number } | null
+  pattern?: string
+  radius?: number
+  structural_boundary?: number | null
+  anchor_profile?: string
+}
+export interface TheoryForecast {
+  version: string
+  status: 'available' | 'unavailable'
+  reason?: string
+  observed_at: string
+  origin_date: string
+  origin_close: number
+  period: TheoryPeriod
+  chan: TheoryForecastCandidate[]
+  elliott: TheoryForecastCandidate[]
+  gann: TheoryForecastCandidate[]
+  gann_geometry: TheoryForecastCandidate[]
+  gann_time: {method:string; axis:string; date:string; anchor_date:string; evidence_known_at:string; observed_at:string; anchor_profile?:string}[]
+  selected: Record<'chan' | 'elliott' | 'gann', TheoryForecastCandidate | null>
+  agreement: { directions: Partial<Record<'chan' | 'elliott' | 'gann', 'up' | 'down'>>; status: string }
+}
 export interface TheoryResult {
+  forecast?: TheoryForecast
   provenance?: { input_bars_sha256: string; raw_daily_sha256: string; visible_sessions_sha256: string
     observed_rows: number; source_daily_rows: number; first_bar: string | null; last_bar: string | null }
   daily_coverage?: { status: string; calendar_start: string | null; missing_count: number; missing_dates: string[] }

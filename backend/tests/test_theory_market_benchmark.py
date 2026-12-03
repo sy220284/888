@@ -139,3 +139,34 @@ def test_sample150_contains_original_core_and_is_qfq_profile():
     assert small.issubset(large)
     assert all(sum(s.startswith(venue) for s in large)==50 for venue in ("SH","SZ","BJ"))
     assert all(sum(s.startswith(venue) and int(s[2:])<20 for s in large)>=12 for venue in ("SH","SZ","BJ"))
+
+
+def test_active_wave_targets_exclude_touched_and_structurally_invalid():
+    from app.indicators.elliott_active import active_projection
+    bars=[{"date":f"2024-01-{i+1:02}","open":v,"high":v,"low":v,"close":v} for i,v in enumerate([10,15,12,13,14])]
+    record={"developing":True,"active_leg":"3","points":[{"date":bars[i]["date"],"price":bars[i]["close"]} for i in range(3)],
+            "targets":[{"price":13},{"price":18}],"pattern":"推动浪进行中"}
+    got=active_projection(record,bars)
+    assert got["forecast_direction"]=="up" and got["invalidation"]==12
+    assert [r["price"] for r in got["targets"]]==[18]
+    assert active_projection(record,bars,[{"date":"2024-01-06","open":11,"high":14,"low":11,"close":13}]) is None
+    record["targets"]=[{"price":13}]
+    assert active_projection(record,bars) is None
+
+
+def test_fourth_wave_direction_and_overlap_guard():
+    from app.indicators.elliott_active import active_projection
+    bars=[{"date":f"2024-01-{i+1:02}","open":v,"high":v,"low":v,"close":v} for i,v in enumerate([10,15,12,22,20])]
+    record={"developing":True,"active_leg":"4","points":[{"date":bars[i]["date"],"price":bars[i]["close"]} for i in range(4)],
+            "targets":[{"price":18},{"price":14}],"pattern":"推动浪进行中"}
+    got=active_projection(record,bars)
+    assert got["forecast_direction"]=="down" and got["invalidation"]==22
+    assert got["structural_boundary"]==15 and [r["price"] for r in got["targets"]]==[18]
+    assert active_projection(record,bars,[{"date":"2024-01-06","open":16,"high":18,"low":14,"close":16}]) is None
+
+
+def test_forecast_missing_cutoff_does_not_vote():
+    from app.indicators.theory_forecasts import build_forecast
+    p={"period":"day","cutoff":"2024-01-02","bars":[{"date":"2024-01-01","close":10}]}
+    assert build_forecast(p,{},None,[])["status"]=="unavailable"
+    assert all(v is None for v in build_forecast(p,{},None,[])["selected"].values())

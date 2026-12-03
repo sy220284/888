@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { SeriesMarker, Time, UTCTimestamp } from 'lightweight-charts'
 import { FinancialPlot } from '@/components/charts/FinancialPlot'
-import { api, type TheoryPeriod, type TheoryResult, type TheoryRequest, type WaveSubdivision, type GrammarWave } from '@/lib/api'
+import { api, type TheoryPeriod, type TheoryResult, type TheoryRequest, type WaveSubdivision, type GrammarWave, type TheoryForecast, type TheoryForecastCandidate } from '@/lib/api'
 import type { PlotSeries } from '@/lib/lightweight-model'
 import { QK } from '@/lib/queryKeys'
 import { StrictChanEvidence } from './StrictChanEvidence'
@@ -18,6 +18,50 @@ const formatPrice = (price: number | null) => price == null ? '—' : price.toLo
 const labelClass = 'flex items-center gap-1.5 text-xs text-muted'
 const inputClass = 'rounded-md border border-border bg-surface px-2 py-1.5 text-xs text-foreground'
 const buttonClass = 'rounded-md border border-border px-2.5 py-1.5 text-xs'
+
+const forecastMethods: Record<string,string> = {
+  f1_first_points:'递归一类点候选', f1_second_points:'递归二类点候选', f1_third_points:'递归三类点候选',
+  pen_continuation:'笔方向延续参考', active_3:'进行中第三浪', active_4:'进行中第四浪', active_5:'进行中第五浪', active_C:'进行中C浪',
+  main_structural_break_direction:'主趋势结构突破', main_direction:'主摆动方向', minor_structural_break_direction:'次趋势结构突破', minor_direction:'次摆动方向',
+  fixed_cycle:'固定周期', price_time_high:'高点方正', price_time_low:'低点方正', price_time_range:'价差方正',
+  anniversary_calendar_years:'周年', anniversary_calendar_months:'月周年', anniversary_calendar_days:'日周年',
+}
+function methodName(method: string) {
+  return forecastMethods[method] ?? (method.startsWith('pen_point_') ? '笔级买卖点 '+method.slice(10) : method)
+}
+function geometryName(method:string) {
+  const labels: [string,string][] = [['square_of_nine','现代九方价位'],['range_eighths','八分位'],['original_divisions','原著价位分割'],['frozen_fan_levels','观察日冻结角线']]
+  const match=labels.find(([key])=>method.endsWith(key))
+  const prefix=match ? method.slice(0,-match[0].length-1) : method
+  const anchors: Record<string,string>={pivot:'自动拐点',manual:'手选锚点',main_top:'主趋势顶',main_bottom:'主趋势底',minor_top:'次趋势顶',minor_bottom:'次趋势底'}
+  return (anchors[prefix]??prefix)+' · '+(match?.[1]??'几何参考')
+}
+function ForecastRow({row}: {row:TheoryForecastCandidate}) {
+  return <div className="rounded-md border border-border/60 p-2 space-y-1">
+    <p className="font-medium">{row.pattern ?? methodName(row.method)} · {row.direction==='up'?'向上':'向下'}</p>
+    <p className="text-muted">锚点 {row.anchor_date} · 证据确认 {row.evidence_known_at}</p>
+    <p>目标 {row.targets.length?row.targets.slice(0,4).map(formatPrice).join(' / '):'未给出价格目标'} · 失效/重数边界 {formatPrice(row.invalidation)}</p>
+    {row.structural_boundary!=null && <p>结构限制 {formatPrice(row.structural_boundary)}</p>}
+    {row.duration_reference && <p>时长参考：剩余 {row.duration_reference.min_remaining_bars}–{row.duration_reference.max_remaining_bars} 根（浪间比例指引）</p>}
+    {row.scope==='continuation_proxy' && <p className="text-muted">仅方向延续参考</p>}
+  </div>
+}
+function ForecastPanel({forecast,tab}:{forecast:TheoryForecast;tab:Tab}) {
+  if(forecast.status==='unavailable') return <p role="status" className="text-xs text-muted">观察日或连续行情缺失，暂不生成预测。</p>
+  const status:Record<string,string>={unanimous:'三方方向一致',partial_agreement:'部分方向一致',conflict:'方向有冲突',insufficient:'共同证据不足'}
+  return <section className="space-y-2 rounded-md border border-border/60 p-3 text-xs" aria-label="当前走势条件研判">
+    <header className="flex flex-wrap items-center justify-between gap-1"><h3 className="font-medium text-sm">当前走势条件研判</h3><span className="text-muted">{status[forecast.agreement.status]??'待证'}</span></header>
+    <p className="text-muted">观察 {forecast.origin_date} · 现价 {formatPrice(forecast.origin_close)} · 历史形态与当前候选独立；规则得分未经概率校准。</p>
+    <dl className="grid grid-cols-3 gap-2">{(Object.keys(tabs) as Tab[]).map(key=><div key={key}><dt className="text-muted">{tabs[key]}</dt><dd>{forecast.selected[key]?forecast.selected[key]!.direction==='up'?'向上':'向下':'证据不足'}</dd></div>)}</dl>
+    {forecast.selected[tab] ? <ForecastRow row={forecast.selected[tab]!}/> : <p className="text-muted">当前周期无符合条件的预测候选。</p>}
+    {forecast[tab].length>1 && <details className="space-y-2"><summary>备选证据（{forecast[tab].length-1}）</summary>{forecast[tab].slice(1).map((row,i)=><ForecastRow key={row.method+row.anchor_date+i} row={row}/>)}</details>}
+    {tab==='gann' && <>
+      {forecast.gann_geometry.length>0 && <details className="space-y-1"><summary>各锚点独立价格参考（{forecast.gann_geometry.length}）</summary>{forecast.gann_geometry.map((row,i)=><p key={row.method+i}>{geometryName(row.method)} · {row.direction==='up'?'上方':'下方'} {row.targets.slice(0,3).map(formatPrice).join(' / ')}</p>)}</details>}
+      {forecast.gann_time.length>0 && <details className="space-y-1"><summary>未来时间窗口（{forecast.gann_time.length}）</summary>{forecast.gann_time.map((row,i)=><p key={row.method+row.date+i}>{methodName(row.method)} · {row.axis==='calendar_date'?'自然日':'交易日'} {row.date} · 锚点 {row.anchor_date}</p>)}</details>}
+      <p className="text-muted">几何价位为独立参考；不把触位等同于趋势预测成功。</p>
+    </>}
+  </section>
+}
 
 function chartTime(value: string, intraday: boolean): Time {
   return intraday ? Math.floor(Date.parse(value.replace(' ', 'T') + '+08:00') / 1000) as UTCTimestamp : value.slice(0, 10)
@@ -281,6 +325,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 : gann ? `锚点 ${gann.anchor.date} · ${formatPrice(gann.anchor.price)}` : '窗口证据待补'}
             </dd></div>
           </dl>
+          {data.forecast && <ForecastPanel forecast={data.forecast} tab={tab}/>}
           {data.provenance && <details className="space-y-1 break-all text-xs text-muted">
             <summary>复算所用行情</summary>
             <p>分析 K 线 {data.provenance.observed_rows} 根 · {data.provenance.first_bar} 至 {data.provenance.last_bar}</p>
