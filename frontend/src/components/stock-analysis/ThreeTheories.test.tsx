@@ -80,6 +80,10 @@ it('exposes the original-course decomposition, extension and square evidence', a
     elliott_cross_period: {
       period: 'week', family: 'Z', status: 'partial_direct_children', reason: 'no_complete_direct_child_proof',
       bounded: false, confirmed_at: date, endpoints: [], legs: [],
+      adjacent_period: {
+        candidate_index: 0, family: 'Z', status: 'unresolved', reason: 'weekly_extreme_mismatch',
+        bounded: false, confirmed_at: null, verified_legs: 0, tested_parents: 2, endpoints: [], legs: [],
+      },
     },
     provenance: {
       input_bars_sha256: 'analysis', raw_daily_sha256: 'raw', visible_sessions_sha256: 'calendar',
@@ -117,6 +121,7 @@ it('exposes the original-course decomposition, extension and square evidence', a
     expect(host.textContent).toContain('分析 K 线 SHA-256 analysis')
     await click('波浪理论')
     expect(host.textContent).toContain('部分子浪已有证据，整组待确认')
+    expect(host.textContent).toContain('月线端点与该周真实极值不一致')
     expect(host.textContent).toContain('第 3 浪符合延长幅度指引')
     await click('江恩理论')
     expect(host.textContent).toContain('次日开盘模拟 · 收益 1.00%')

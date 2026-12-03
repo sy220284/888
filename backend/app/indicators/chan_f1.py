@@ -4,14 +4,25 @@ Uses chan-lun-core 1.2.6's traced recursive partition, never promotes an
 individual stroke/segment. Confirmation is the first observed complete prefix.
 The window's initial segment premise is conditional on supplied history.
 """
+import json
 from collections.abc import Iterable
 from hashlib import sha256
-import json
 
 from chan import (
-    BAR_KEYS, ConfirmedMoveType, analyze_point_chain, confirm_level_up, find_xds, validate_bars,
-    scan_strict_divergence, strict_completion_cascade, strict_nested_chain,
-    track_center_lineage, travel_force,
+    BAR_KEYS,
+    ConfirmedMoveType,
+    analyze_point_chain,
+    confirm_level_up,
+    find_fxs,
+    find_xds,
+    remove_includes,
+    scan_strict_divergence,
+    sma_series,
+    strict_completion_cascade,
+    strict_nested_chain,
+    track_center_lineage,
+    travel_force,
+    validate_bars,
 )
 from chan.recurse import _level_up_traced
 
@@ -177,6 +188,34 @@ def analyze_movement_levels(base, inputs, max_levels=8):
     return levels
 
 
+def _structure_prefixes(raw, standard):
+    """Update the unstable tail using the pinned upstream inclusion and fractal rules."""
+    groups, fractals, aligned_ma = [], [], []
+    averages = sma_series([bar["close"] for bar in raw], 5) if standard == "106" else None
+    for index, bar in enumerate(raw):
+        # Only the last group may merge. Its preceding group supplies direction.
+        suffix = groups[-2:]
+        tail = remove_includes([*(group.to_dict() for group in suffix), bar])
+        sources = [*(group.elements for group in suffix), [index]]
+        for group in tail:
+            group.elements = [source for pos in group.elements for source in sources[pos]]
+        changed_from = len(groups) - len(suffix)
+        groups[changed_from:] = tail
+        # The penultimate group is the only previously visible fractal
+        # centre whose right-hand K-line may have changed.
+        unstable_from = max(1, len(groups) - (3 if len(tail) > len(suffix) else 2))
+        while fractals and fractals[-1].bar_index >= unstable_from:
+            fractals.pop()
+        offset = unstable_from - 1
+        for fx in find_fxs(groups[offset:]):
+            fx.bar_index += offset
+            fractals.append(fx)
+        if averages is not None:
+            aligned_ma[changed_from:] = [averages[group.elements[-1]] for group in tail]
+        yield stroke_structure(raw, standard, groups=groups, fractals=fractals,
+                               ma5=aligned_ma if averages is not None else None)[2]
+
+
 def analyze_f1(inputs, bi_standard="81", final_segments=None):
     """Daily/weekly/minute bar labels define the close-observation model.
 
@@ -188,19 +227,21 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None):
     validate_bars(inputs)
     raw = [{key: (bar[key] if key == "dt" else float(bar[key])) for key in BAR_KEYS} for bar in inputs]
 
-    def completed_prefix(stop):
-        # Only inclusion, fractals, strokes and segments can affect F1.
-        # The full analyzer also recalculates oscillators and point candidates.
-        _, _, strokes = stroke_structure(raw[:stop], standard=bi_standard)
-        return [segment for segment in find_xds(strokes[:-1]) if segment.complete]
-
     def batches():
-        for stop in range(1, len(inputs) + 1):
-            if stop == len(inputs) and final_segments is not None:
+        previous = ()
+        segments = []
+        for i, strokes in enumerate(_structure_prefixes(raw, bi_standard)):
+            visible = strokes[:-1]
+            # XD only reads these stroke coordinates and range. A changed
+            # unconfirmed tail cannot alter an earlier output or its date.
+            signature = tuple((b.direction, b.start_index, b.end_index, b.start_dt, b.end_dt,
+                               b.start_value, b.end_value, b.low, b.high) for b in visible)
+            if i == len(inputs) - 1 and final_segments is not None:
                 segments = final_segments
-            else:
-                segments = completed_prefix(stop)
-            yield inputs[stop - 1]["dt"], segments
+            elif signature != previous:
+                segments = [segment for segment in find_xds(visible) if segment.complete]
+            previous = signature
+            yield inputs[i]["dt"], segments
     base, segments, status = freeze_f1(batches())
     levels = analyze_movement_levels(base, inputs)
     return {"status": status, "origin": "window_start_unknown",

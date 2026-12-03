@@ -125,3 +125,32 @@ def test_september_new_stroke_counts_original_lines_and_disjoint_merged_triples(
     assert not analyze_chan_profile(rows(ranges[:-1]), "2007-09-18").bis
     assert not analyze_chan_profile(rows(ranges), "81").bis
     assert not analyze_chan_profile(rows(ranges[:3] + ranges[5:]), "2007-09-18").bis
+
+
+def test_incremental_inclusion_matches_all_three_profiles_on_every_prefix():
+    from random import Random
+
+    from chan import find_xds
+
+    from app.indicators.chan_f1 import _structure_prefixes, analyze_f1
+    from app.indicators.chan_strokes import stroke_structure
+
+    random = Random(982)
+    start = datetime(2024, 1, 1)
+    bar_ranges = [(130, 70), (125, 75), (126, 74), (127, 74)]
+    for i in range(420):
+        mid = 100 + 12 * ((i // 8) % 2) + random.randrange(-12, 13)
+        bar_ranges.append((mid + random.randrange(2, 8), mid - random.randrange(2, 8)))
+    bars = [{"dt": start + timedelta(days=i), "open": (hi + lo) / 2, "close": (hi + lo) / 2,
+             "high": float(hi), "low": float(lo), "volume": 100.0}
+            for i, (hi, lo) in enumerate(bar_ranges)]
+    for standard in ("81", "106", "2007-09-18"):
+        snapshots = []
+        for stop, incremental in enumerate(_structure_prefixes(bars, standard), 1):
+            full = stroke_structure(bars[:stop], standard)[2]
+            assert [stroke.to_dict() for stroke in incremental] == [stroke.to_dict() for stroke in full]
+            snapshots.append((bars[stop - 1]["dt"], [xd for xd in find_xds(full[:-1]) if xd.complete]))
+        _, evidence, status = freeze_f1(snapshots)
+        actual = analyze_f1(bars, standard)
+        assert actual["segments"] == evidence
+        assert actual["status"] == status

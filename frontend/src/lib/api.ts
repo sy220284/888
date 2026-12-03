@@ -314,6 +314,55 @@ interface ChanExtremeCoordinate {
   group_date: string
   right_group_date: string
 }
+interface TheorySourceEndpoint {
+  period_date: string
+  date: string | null
+  price: number
+  status: string
+  source_date?: string | null
+  period_confirmed_at?: string
+}
+
+interface TheoryCrossPeriodLeg {
+  start: { date: string; price: number }
+  end: { date: string; price: number }
+  candidate_count: number
+  recursive_count: number
+  leaf_count?: number
+  endpoint_status?: string | null
+  search_bounded?: boolean
+  chosen: GrammarWave | null
+  finer_proof?: { status: string; reason: string; confirmed_at: string; endpoints: TheorySourceEndpoint[] }
+}
+
+interface TheoryCrossPeriod {
+  candidate_index?: number
+  alternatives?: { candidate_index: number; family: string; status: string; reason?: string; joint_score: number }[]
+  search_evaluations?: number
+  search_budget?: number
+  period: TheoryPeriod
+  family: string
+  status: string
+  reason: string
+  bounded: boolean
+  confirmed_at: string
+  endpoints: TheorySourceEndpoint[]
+  legs: TheoryCrossPeriodLeg[]
+  daily_axis?: { start: string | null; end: string | null; status: string; missing_count: number }
+  adjacent_period?: {
+    candidate_index: number
+    family: string
+    status: string
+    reason: string
+    bounded: boolean
+    confirmed_at: string | null
+    verified_legs: number
+    tested_parents: number
+    endpoints: TheorySourceEndpoint[]
+    legs: TheoryCrossPeriodLeg[]
+  }
+}
+
 export interface TheoryResult {
   provenance?: { input_bars_sha256: string; raw_daily_sha256: string; visible_sessions_sha256: string
     observed_rows: number; source_daily_rows: number; first_bar: string | null; last_bar: string | null }
@@ -352,7 +401,7 @@ export interface TheoryResult {
       macd_below_zero: boolean | null
       bollinger?: { band: [number, number, number] | null; state: string | null; events: { index: number; kind: string }[]; first_point_hints: { index: number; kind: string }[] }
     }
-    f1?: { observed_bars?: number; first_observed_at?: string; status: string; origin: string; confirmation_basis: string; source_version: string;
+    f1?: { observed_bars?: number; first_observed_at?: string; last_observed_at?: string; origin_limit?: string; status: string; origin: string; confirmation_basis: string; source_version: string;
       segments: { id: string; confirmed_dt: string }[];
       levels: { level: string; movements: { move_id: string; kind: string; start_dt: string; end_dt: string; confirmed_dt: string; centers: [number, number][] }[]; automatic_chains?: { divergence_id: string; nested: { depth: number; complete: boolean; levels: { level: string; status: string }[] } | null; completion: { depth: number; complete: boolean } }[]; next_level_scan: { results: { kind: string; status: string; reason: string }[] } | null; next_level_lineage?: { centers: unknown[]; events: unknown[] } | null; next_level_points?: { first_points: { kind: string; dt: string; price: number }[]; second_points: { kind: string; dt: string; price: number }[]; third_points: { kind: string; dt: string; price: number }[]; formations: unknown[] } | null }[] }
     fractal_formation?: { status: string; range: { kind: string; low: number; high: number; confirmed_dt: string } | null; state: { phase: string; end_dt: string | null } | null } | null
@@ -375,7 +424,7 @@ export interface TheoryResult {
     channels?: { kind: string; origin: string; slope: number; baseline: number; parallel: number; target_date: string | null; target_low: number | null; target_high: number | null }[]
   }[]
   elliott_grammar?: { profile: string; search_bounded: boolean; partitions_examined: number; combinations_examined?: number; beam_width?: number; beam_pruned?: boolean; budget_exhausted?: boolean; distinct_intervals?: number; covered_ranges?: { end: string; completed_starts: string[]; partial_start: string | null }[]; primary: GrammarWave | null; root_role: string; candidates: GrammarWave[]; candidate_count: number } | null
-  elliott_cross_period?: { candidate_index?: number; alternatives?: { candidate_index: number; family: string; status: string; joint_score: number }[]; search_evaluations?: number; search_budget?: number; period: TheoryPeriod; family: string; status: string; reason: string; bounded: boolean; confirmed_at: string; endpoints: { period_date: string; date: string | null; price: number; status: string }[]; legs: { start: { date: string; price: number }; end: { date: string; price: number }; candidate_count: number; recursive_count: number; leaf_count?: number; endpoint_status?: string | null; chosen: GrammarWave | null }[] } | null
+  elliott_cross_period?: TheoryCrossPeriod | null
   elliott_top_down?: {
     counts: { period: TheoryPeriod; candidate_index: number | null; pattern: string | null; direction: string | null; status: string; points: TheoryPoint[] }[]
     links: { parent: TheoryPeriod; child: TheoryPeriod; verdict: string; reason: string; survivors: number; context: { parent_leg: string; direction: string; expected_class: string; window_low: number; window_high: number; earliest_start: string } }[]
@@ -405,6 +454,11 @@ export interface TheoryResult {
     unique_target_dates: number
     unavailable_pairs: number
     baseline_shift_units: number
+    target_only_hit?: number
+    baseline_only_hit?: number
+    hit_rate_delta?: number | null
+    eligible_rate?: number | null
+    exclusions?: { unpublished_calendar: number; missing_market_bar: number; unsettled: number; pre_confirmation: number; same_target: number }
     windows: { target: string; baseline: string; count: number; hit: boolean; baseline_hit: boolean }[]
   }> | null
   gann_timing_replay?: {

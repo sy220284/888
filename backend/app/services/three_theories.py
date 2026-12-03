@@ -1,44 +1,62 @@
 """Produce inspectable analysis from a closed, unadjusted daily-bar prefix."""
 
+import json
 from datetime import date, datetime, timedelta
 from hashlib import sha256
-import json
 from itertools import groupby, pairwise
 from math import isfinite
 from statistics import median
 from typing import Literal
 
 from chan import (
-    alignment_series, avg_strength_state, boll_bands, boll_bs1_hints, boll_events, boll_state,
-    classify_fx, classify_gap, decompose_levels,
-    ma_break_state, ma_strength_class,
-    find_gaps, find_kisses, find_ma_bc, find_ma_points, find_xds, macd_below_zero, ma_point_state,
-    same_level_decompose, sma_series,
+    alignment_series,
+    avg_strength_state,
+    boll_bands,
+    boll_bs1_hints,
+    boll_events,
+    boll_state,
+    classify_fx,
+    classify_gap,
+    decompose_levels,
+    find_gaps,
+    find_kisses,
+    find_ma_bc,
+    find_ma_points,
+    find_xds,
+    ma_break_state,
+    ma_point_state,
+    ma_strength_class,
+    macd_below_zero,
+    same_level_decompose,
+    sma_series,
 )
 
 from app.indicators.chan_context import compare_chart_states, latest_fractal_formation, tail_state
 from app.indicators.chan_f1 import analyze_f1
 from app.indicators.chan_strokes import BiStandard, analyze_chan_profile
 from app.indicators.elliott import confirmed_pivots, wave_analysis
+from app.indicators.elliott_cross_period import reconcile_candidates, reconcile_month_through_weeks
 from app.indicators.elliott_grammar import parse_wave_grammar
-from app.indicators.elliott_cross_period import reconcile_candidates
 from app.indicators.elliott_top_down import top_down_analysis
 from app.indicators.gann import (
-    gann_calendar_replay, gann_geometry, gann_swing_indicator, gann_timing_replay, price_time_squares,
+    gann_calendar_replay,
+    gann_geometry,
+    gann_swing_indicator,
+    gann_timing_replay,
+    price_time_squares,
 )
 from app.indicators.gann_angle_study import angle_holdout
 from app.indicators.gann_hilo_study import hilo_holdout
-from app.indicators.gann_original import original_analysis, reverse_swing_observation
 from app.indicators.gann_intraday import intraday_evidence
+from app.indicators.gann_original import original_analysis, reverse_swing_observation
+from app.services.theory_minute import read_minutes
 from app.services.theory_price_basis import project_prices
 from app.services.today_research import CLOSE_READY, VENUES, calendar_days, closed_through
-
-from app.services.theory_minute import read_minutes
 
 Period = Literal["day", "week", "month", "minute"]
 OHLC = ("open", "high", "low", "close")
 PRICE_BASIS = "原始日 K（不复权）"
-MAX_DAILY_F1_BARS = 600
+MAX_DAILY_F1_BARS = 2520
 
 
 def _period_key(day: date, period: Period) -> tuple[int, int]:
@@ -291,10 +309,10 @@ def analyze_three_theories(
     # The exchange calendar only affects period closing and session projections.
     # Interpret its publication times at the replay cutoff.
     calendar_now = min(now, datetime.combine(end, CLOSE_READY, tzinfo=now.tzinfo)) if as_of else now
-    sessions = visible_sessions(symbol, min(start, end - timedelta(days=1100)), calendar_now)
     # Read once across the longest horizon, then preserve each period's
     # previous input bounds for independent candidates and shared context.
     history_start = start if period == "minute" else (end - timedelta(days=9000)).replace(day=1)
+    sessions = visible_sessions(symbol, history_start, calendar_now)
     raw_history = _read_bars(repo, symbol, history_start, end)
     history = raw_history
     basis_meta = {"mode": "raw", "availability": "current_archive_closed_prefix"}
@@ -363,12 +381,21 @@ def analyze_three_theories(
     chan["auxiliary"] = chan_auxiliary(inputs, chan_result)
     chan["fractal_formation"] = latest_fractal_formation(inputs, chan_result, period)
     chan["tail_state"] = tail_state(chan_result)
-    # Use contiguous warmup history for completed movements without extending
-    # the chart or promoting an unknown starting structure to confirmed.
-    f1_inputs = _chan_inputs(input_rows[-MAX_DAILY_F1_BARS:]) if period == "day" and len(input_rows) > len(rows) else inputs
-    chan["f1"] = analyze_f1(f1_inputs, bi_standard, confirmed_segments if f1_inputs is inputs else None)
-    chan["f1"]["observed_bars"] = len(f1_inputs)
-    chan["f1"]["first_observed_at"] = f1_inputs[0]["dt"].isoformat()
+    # Daily F1 can use a longer contiguous source prefix than the display.
+    # Never join across a missing session or give the first segment a proven origin.
+    f1_rows, f1_coverage = _complete_input(history, "day", end, sessions) if period == "day" else (rows, daily_coverage)
+    f1_inputs = _chan_inputs(f1_rows[-MAX_DAILY_F1_BARS:]) if period == "day" else inputs
+    f1 = analyze_f1(f1_inputs, bi_standard, confirmed_segments if f1_inputs is inputs else None)
+    if len(f1_rows) > len(f1_inputs) or (period != "day" and len(rows) == 420):
+        origin_limit = "lookback_limit"
+    elif period == "minute":
+        origin_limit = "minute_session"
+    else:
+        origin_limit = "missing_session" if f1_coverage["missing_count"] else "archive_start"
+    chan["f1"] = {**f1, "observed_bars": len(f1_inputs),
+                  "first_observed_at": f1_inputs[0]["dt"].isoformat(),
+                  "last_observed_at": f1_inputs[-1]["dt"].isoformat(),
+                  "origin_limit": origin_limit}
     chan["segment_decomposition"] = {
         "basis": "已完成线段",
         "same_level": [move.to_dict() for move in same_level_decompose(confirmed_segments)],
@@ -407,10 +434,18 @@ def analyze_three_theories(
         for higher, lower in (("month", "week"), ("week", "day"))]}
     payload["elliott_top_down"] = top_down_analysis(period_counts)
     if period != "day" and payload["elliott_grammar"]["candidates"]:
-        daily_axis = [{**row, "date": row["date"].isoformat()} for row in input_rows]
-        payload["elliott_cross_period"] = reconcile_candidates(
-            payload["elliott_grammar"]["candidates"], period, daily_axis,
-        )
+        daily_rows, axis_coverage = _complete_input(history, "day", end, sessions)
+        daily_axis = [{**row, "date": row["date"].isoformat()} for row in daily_rows]
+        candidates = payload["elliott_grammar"]["candidates"]
+        cross = reconcile_candidates(candidates, period, daily_axis)
+        cross["price_basis"] = price_basis
+        cross["daily_axis"] = {**axis_coverage, "start": daily_axis[0]["date"] if daily_axis else None,
+                               "end": daily_axis[-1]["date"] if daily_axis else None}
+        if period == "month":
+            weekly = _aggregate(daily_rows, "week", end, sessions)
+            weekly_axis = [{**row, "date": row["date"].isoformat()} for row in weekly]
+            cross["adjacent_period"] = reconcile_month_through_weeks(candidates, daily_axis, weekly_axis)
+        payload["elliott_cross_period"] = cross
     payload["gann"] = _gann(bars, anchor, side, unit, sessions, period)
     payload["gann_timing_replay"] = gann_timing_replay(bars)
     if period == "day":

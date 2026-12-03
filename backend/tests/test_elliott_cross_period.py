@@ -79,3 +79,53 @@ def test_cross_period_exposes_leaf_geometry_separate_from_recursive_proof(monkey
     assert result["status"] == "exact_endpoints_leaf_geometry"
     assert result["confirmed_at"] == "2025-01-07"
     assert all(leg["leaf_count"] == 1 and leg["recursive_count"] == 0 for leg in result["legs"])
+
+
+def test_month_week_day_uses_same_daily_extreme_and_latest_confirmation(monkeypatch):
+    from app.indicators import elliott_cross_period as module
+
+    points = [{"date": date, "price": price} for date, price in zip(
+        ("2025-01-31", "2025-02-28", "2025-03-28", "2025-04-30"),
+        (10, 20, 15, 25), strict=True)]
+    parent = {"family": "Z", "confirmed_at": "2025-05-30", "endpoints": points, "score": .8}
+    daily = [
+        {"date": "2025-01-27", "low": 10, "high": 11}, {"date": "2025-02-24", "low": 18, "high": 20},
+        {"date": "2025-03-24", "low": 15, "high": 16}, {"date": "2025-04-28", "low": 24, "high": 25},
+    ]
+    weekly = [{**bar, "date": date} for bar, date in zip(
+        daily, ("2025-01-31", "2025-02-28", "2025-03-28", "2025-05-02"), strict=True)]
+    observed = []
+
+    def parser(bars, **query):
+        a, b = query["endpoint_query"]
+        observed.append((bars is weekly, a["date"], b["date"]))
+        family = query["families"][0]
+        return {"endpoint_status": "exact", "search_bounded": False, "partitions_examined": 1,
+                "combinations_examined": 0, "candidates": [{
+                    "family": family, "status": "recursive_pass", "score": .7,
+                    "confirmed_at": "2025-06-04" if bars is daily else "2025-05-16",
+                    "endpoints": [a, b],
+                }]}
+
+    original = module.reconcile_period
+
+    def reconcile(parent, period, bars, *args, **kwargs):
+        if period == "week":
+            return {"status": "exact_direct_children", "reason": "shared_daily_endpoints_and_parent_grammar",
+                    "confirmed_at": "2025-06-04", "bounded": False, "endpoints": parent["endpoints"]}
+        return original(parent, period, bars, *args, **kwargs)
+
+    monkeypatch.setattr(module, "parse_wave_grammar", parser)
+    monkeypatch.setattr(module, "reconcile_period", reconcile)
+    result = module.reconcile_month_through_weeks([parent], daily, weekly)
+    assert result["status"] == "exact_month_week_day"
+    assert result["confirmed_at"] == "2025-06-04"
+    assert observed[2] == (True, "2025-03-28", "2025-05-02")
+    assert result["endpoints"][-1]["source_date"] == "2025-04-28"
+
+    # A subsequent extreme in the same weekly bar breaks its monthly link.
+    weekly[-1]["high"] = 26
+    mismatch = module.reconcile_month_through_weeks([parent], daily, weekly)
+    assert mismatch["status"] == "unresolved"
+    assert mismatch["reason"] == "weekly_extreme_mismatch"
+    assert mismatch["confirmed_at"] is None
