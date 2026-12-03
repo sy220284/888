@@ -7,6 +7,7 @@ from hashlib import sha256
 from itertools import groupby
 import json
 from pathlib import Path
+from random import Random
 from zoneinfo import ZoneInfo
 
 from app.services.theory_archive import Archive, ReplayRepo, archive_symbol
@@ -171,6 +172,7 @@ def run(args):
         raise ValueError("no observation dates in requested range")
     groups=defaultdict(counters)
     coverage=Counter()
+    clusters=defaultdict(counters)
     errors=[]
     for source in assigned:
         symbol=archive_symbol(source)
@@ -185,6 +187,7 @@ def run(args):
         by_day={r["date"]:r for r in rows}
         coverage["symbols_loaded"]+=1
         seen_windows=defaultdict(set)
+        last_forecasts={}
         for cutoff in dates:
             pos=bisect_left(rowdates,cutoff)
             if pos>=len(rows) or rowdates[pos]!=cutoff or pos<120:
@@ -226,14 +229,28 @@ def run(args):
                         timing_daily=[]
                         if period=="day":
                             timing_daily=[{**b,"date":date.fromisoformat(b["date"][:10])} for b in payload["bars"]]+path[:72]
+                        forecast=payload.get("forecast") or {}
+                        if forecast:
+                            for theory,item in forecast["selected"].items():
+                                life_key=(basis,period,theory)
+                                previous=last_forecasts.get(life_key)
+                                identity=(item["method"],item["direction"],item["anchor_date"],item["invalidation"]) if item else None
+                                if previous is not None or identity is not None:
+                                    state="first_observed" if previous is None else "withdrawn" if identity is None else "unchanged" if identity==previous else "replaced"
+                                    coverage["lifecycle_"+theory+"_"+state]+=1
+                                last_forecasts[life_key]=identity
                         for horizon in HORIZONS:
                             key=f"{split(cutoff)}|{period}|{basis}|{horizon}|{source[:2]}|{regime}"
-                            metrics=groups[key]
+                            metrics=counters()
                             outcome=future[:horizon] if len(future)>=horizon else []
                             target_path=[r for r in path if r["date"]<=outcome[-1]["date"]] if outcome else []
                             evaluate(payload,outcome,timing_daily,metrics,
                                      labels.get((symbol,period,cutoff)),origin_close=origin_close,target_path=target_path)
                             evaluate_forward(payload,outcome,target_path,timing_daily,metrics,origin_close,seen_windows[(basis,horizon)])
+                            for name,m in metrics.items():
+                                groups[key][name].update(m)
+                                if split(cutoff)=="retrospective_holdout" and period=="day" and basis=="qfq" and horizon==5 and name.startswith("forecast_"):
+                                    clusters[source][name].update(m)
                             coverage["evaluated"]+=1
                             if not outcome:
                                 coverage["outcome_unavailable"]+=1
@@ -252,7 +269,7 @@ def run(args):
     result={"schema":4,"profile":args.profile,"start_year":args.start_year,"end_year":args.end_year,"shard":args.shard,"shards":args.shards,"archive_sha256":args.archive_sha,
             "commit":args.commit,"coverage":dict(coverage),"assigned_symbols":len(assigned),"sample_symbols":assigned,
             "label_records":len(labels),"label_sha256":label_sha,"market_regime_reference":market_symbol,"metrics":{k:{name:dict(m) for name,m in v.items()} for k,v in groups.items()},
-            "errors":errors[:100],"scope":"retrospective current archive; no historical publication vintages; no intraday"}
+            "clusters":{s:{k:dict(m) for k,m in values.items()} for s,values in clusters.items()},"errors":errors[:100],"scope":"retrospective current archive; no historical publication vintages; no intraday"}
     Path(args.output).write_text(json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2)+"\n")
     print(json.dumps({"shard":args.shard,"coverage":dict(coverage),"assigned_symbols":len(assigned),"errors":errors[:10]},ensure_ascii=False))
     if coverage["load_error"] or coverage["analysis_error"] or not coverage["successful"]:
@@ -270,7 +287,12 @@ def merge(args):
         raise ValueError("missing, duplicate, or inconsistent shards")
     coverage=Counter()
     groups=defaultdict(counters)
+    clusters={}
     for r in reports:
+        for symbol,values in r.get("clusters",{}).items():
+            if symbol in clusters:
+                raise ValueError("duplicate symbol cluster")
+            clusters[symbol]=values
         coverage.update(r["coverage"])
         for key,value in r["metrics"].items():
             for name,m in value.items():
@@ -292,7 +314,21 @@ def merge(args):
                     if period=="day":
                         overall[name].update(m)
                         by_regime[regime][name].update(m)
-    out={**{k:first[k] for k in identity},"coverage":dict(coverage),
+    def cluster_interval(name,denominator,positive,negative):
+        pairs=[(m.get(denominator,0),m.get(positive,0)-m.get(negative,0)) for v in clusters.values() if (m:=v.get(name,{})).get(denominator,0)]
+        if len(pairs)<10:
+            return {"symbols":len(pairs),"delta":None,"interval_95":None}
+        rng=Random(20261203)
+        draws=[]
+        for _ in range(1000):
+            sample=rng.choices(pairs,k=len(pairs))
+            draws.append(sum(b for a,b in sample)/sum(a for a,b in sample))
+        draws.sort()
+        return {"symbols":len(pairs),"delta":sum(b for a,b in pairs)/sum(a for a,b in pairs),"interval_95":[draws[25],draws[974]]}
+    intervals={name:{"vs_momentum":cluster_interval(name,"direction_n","direction_correct","momentum_correct"),
+                     "vs_legacy_paired":cluster_interval(name,"legacy_paired_n","legacy_paired_new_correct","legacy_paired_old_correct")}
+               for name in ("forecast_chan","forecast_elliott","forecast_gann")}
+    out={**{k:first[k] for k in identity},"symbol_cluster_diagnostics":intervals,"coverage":dict(coverage),
          "assigned_symbols":sum(r["assigned_symbols"] for r in reports),
          "primary_holdout_daily_qfq_h5":{k:rates(v) for k,v in overall.items()},"strata":summary,
          "holdout_qfq_by_period_h5":{k:{name:rates(v) for name,v in g.items()} for k,g in sorted(by_period.items())},
@@ -301,7 +337,7 @@ def merge(args):
          "sample_symbols":sorted(s for r in reports for s in r.get("sample_symbols",[])),
          "manual_shape_labels":first["label_records"],"errors":[e for r in reports for e in r["errors"]][:100]}
     Path(args.output).write_text(json.dumps(out,ensure_ascii=False,allow_nan=False,indent=2)+"\n")
-    print(json.dumps({"coverage":out["coverage"],"assigned_symbols":out["assigned_symbols"],"primary_holdout_daily_qfq_h5":out["primary_holdout_daily_qfq_h5"]},ensure_ascii=False))
+    print(json.dumps({"coverage":out["coverage"],"assigned_symbols":out["assigned_symbols"],"market_regime_reference":out["market_regime_reference"],"symbol_cluster_diagnostics":intervals,"primary_holdout_daily_qfq_h5":{k:v for k,v in out["primary_holdout_daily_qfq_h5"].items() if k in ("chan","elliott","gann","consensus","forecast_chan","forecast_elliott","forecast_gann","forecast_joint","joint_price_time")}},ensure_ascii=False))
     # Compact diagnostics in logs allow inspection even without downloading ZIP.
     keys=("observations","point_predicted","point_reference","point_matched","point_precision","point_recall",
           "mean_point_time_error_bars","mean_confirm_delay_bars","mean_cycle_interval_error_bars",
@@ -310,7 +346,7 @@ def merge(args):
           "mean_target_relative_error","mean_atr_target_relative_error","calendar_date_n","calendar_hit_rate",
           "calendar_baseline_rate","session_date_n","session_hit_rate","session_baseline_rate",
           "paired_n","majority_accuracy","paired_chan_accuracy","paired_elliott_accuracy","paired_gann_accuracy","paired_momentum_accuracy",
-          "equal_distance_baseline_n","equal_distance_baseline_rate","equal_distance_forecast_rate","time_n","time_hit_rate","time_baseline_rate","time_forecast_only","time_baseline_only","mean_time_lead_bars","unanimous_n","unanimous_accuracy")
+          "legacy_paired_n","legacy_paired_new_accuracy","legacy_paired_old_accuracy","equal_distance_baseline_n","equal_distance_baseline_rate","equal_distance_forecast_rate","time_n","time_hit_rate","time_baseline_rate","time_forecast_only","time_baseline_only","mean_time_lead_bars","unanimous_n","unanimous_accuracy")
     for section in ("holdout_qfq_by_period_h5","holdout_qfq_by_regime_day_h5","holdout_qfq_by_horizon"):
         for group,values in out[section].items():
             print(json.dumps({"diagnostic":section,"group":group,"scores":{name:{f:m[f] for f in keys if f in m and m[f] is not None} for name,m in values.items()}},ensure_ascii=False))
@@ -321,25 +357,35 @@ def merge(args):
 def compare(args):
     old=json.loads(Path(args.baseline).read_text())
     new=json.loads(Path(args.current).read_text())
-    for key in ("schema","profile","archive_sha256","label_sha256","shards","assigned_symbols","start_year","end_year","market_regime_reference","sample_symbols"):
-        if old[key]!=new[key]:
+    for key in ("profile","archive_sha256","label_sha256","assigned_symbols","start_year","end_year","sample_symbols"):
+        if old.get(key)!=new.get(key):
             raise ValueError(f"incomparable benchmark: {key}")
+    legacy_cross_schema=old["schema"]==3 and new["schema"]==4
+    if old["schema"]!=new["schema"] and not legacy_cross_schema:
+        raise ValueError("incomparable evaluation schema")
     fields=("point_precision","point_recall","mean_point_time_error_bars","mean_point_price_relative_error",
             "direction_accuracy","direction_coverage","target_hit_rate","mean_target_relative_error",
             "calendar_hit_rate","session_hit_rate","majority_accuracy","shape_accuracy")
+    old_groups=old["holdout_qfq_by_horizon"] if legacy_cross_schema else old["strata"]
+    new_groups=new["holdout_qfq_by_horizon"] if legacy_cross_schema else new["strata"]
+    if not legacy_cross_schema and old.get("market_regime_reference")!=new.get("market_regime_reference"):
+        raise ValueError("incomparable market regime reference")
     result={}
-    for key in sorted(set(old["strata"])|set(new["strata"])):
-        before=old["strata"].get(key,{})
-        after=new["strata"].get(key,{})
+    for key in sorted(set(old_groups)|set(new_groups)):
+        before=old_groups.get(key,{})
+        after=new_groups.get(key,{})
         result[key]={}
         for name in sorted(set(before)|set(after)):
+            if legacy_cross_schema and name not in ("chan","elliott","gann","consensus"):
+                continue
             a,b=before.get(name,{}),after.get(name,{})
             result[key][name]={"metric_delta":{f:b[f]-a[f] if a.get(f) is not None and b.get(f) is not None else None for f in fields},
                                "denominators_before":{k:a.get(k,0) for k in ("observations","point_reference","direction_n","target_n","shape_label_n","paired_n")},
                                "denominators_after":{k:b.get(k,0) for k in ("observations","point_reference","direction_n","target_n","shape_label_n","paired_n")}}
     Path(args.output).write_text(json.dumps({"baseline_commit":old["commit"],"current_commit":new["commit"],
-        "coverage_before":old["coverage"],"coverage_after":new["coverage"],"strata":result,
-        "note":"aggregate matched scope; changing signal denominators are explicit; not a paired statistical significance test"},ensure_ascii=False,indent=2)+"\n")
+        "coverage_before":old["coverage"],"coverage_after":new["coverage"],"scope":"legacy_period_horizon_only" if legacy_cross_schema else "same_schema_strata",
+        "strata":result,"current_cluster_diagnostics":new.get("symbol_cluster_diagnostics"),
+        "note":"same fixed universe and date grid; changed signal counts explicit; new forecast vs legacy paired evidence reported separately"},ensure_ascii=False,indent=2)+"\n")
 
 
 def main():

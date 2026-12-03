@@ -41,12 +41,14 @@ jobs:
       shards: ${{ steps.plan.outputs.shards }}
       start_year: ${{ steps.plan.outputs.start_year }}
       end_year: ${{ steps.plan.outputs.end_year }}
+      baseline_run_id: ${{ steps.plan.outputs.baseline_run_id }}
     steps:
       - id: plan
         env:
           PROFILE: ${{ inputs.profile || (contains(github.event.head_commit.message, '[market-sample150]') && 'sample150' || (contains(github.event.head_commit.message, '[market-sample]') && 'sample' || 'quick')) }}
           START_YEAR: ${{ inputs.start_year || '2000' }}
           END_YEAR: ${{ inputs.end_year || '2026' }}
+          BASELINE_RUN_ID: ${{ inputs.baseline_run_id || (contains(github.event.head_commit.message, '[compare-150-baseline]') && '47084210999' || '') }}
         run: |
           set -euo pipefail
           case "$PROFILE" in
@@ -61,6 +63,8 @@ jobs:
           (( START_YEAR >= 2000 && START_YEAR <= END_YEAR && END_YEAR <= 2026 ))
           echo "start_year=$START_YEAR" >> "$GITHUB_OUTPUT"
           echo "end_year=$END_YEAR" >> "$GITHUB_OUTPUT"
+          if [[ -n "$BASELINE_RUN_ID" ]]; then [[ "$BASELINE_RUN_ID" =~ ^[0-9]+$ ]]; fi
+          echo "baseline_run_id=$BASELINE_RUN_ID" >> "$GITHUB_OUTPUT"
           echo "profile=$PROFILE" >> "$GITHUB_OUTPUT"
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
           echo "matrix=$(jq -nc --argjson n "$shards" '{shard:[range(0;$n)]}')" >> "$GITHUB_OUTPUT"
@@ -155,15 +159,15 @@ jobs:
           uv sync --extra dev --frozen
           uv run --frozen python -m app.services.theory_market_benchmark merge --reports ../reports --output ../benchmark-summary.json
       - name: 下载旧版同口径汇总
-        if: inputs.baseline_run_id != '' && github.event_name == 'workflow_dispatch'
+        if: needs.plan.outputs.baseline_run_id != ''
         uses: actions/download-artifact@v4
         with:
           name: theory-market-summary
           path: baseline
-          run-id: ${{ inputs.baseline_run_id }}
+          run-id: ${{ needs.plan.outputs.baseline_run_id }}
           github-token: ${{ github.token }}
       - name: 对比版本差异
-        if: inputs.baseline_run_id != '' && github.event_name == 'workflow_dispatch'
+        if: needs.plan.outputs.baseline_run_id != ''
         working-directory: backend
         run: uv run --frozen python -m app.services.theory_market_benchmark compare --baseline ../baseline/benchmark-summary.json --current ../benchmark-summary.json --output ../comparison.json
       - name: 汇总关键指标
@@ -188,3 +192,32 @@ jobs:
             comparison.json
           if-no-files-found: error
           retention-days: 30
+
+  quality_backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - name: 后端理论专项与契约验证
+        working-directory: backend
+        run: |
+          uv sync --extra dev --frozen
+          uv run --frozen pytest tests/test_three_theories.py tests/test_three_theories_depth.py tests/test_three_theories_regressions.py tests/test_theory_upstream_ports.py tests/test_gann_original_profiles.py tests/test_chan_f1.py tests/test_elliott_grammar.py tests/test_elliott_cross_period.py tests/test_theory_price_basis.py tests/test_theory_minute.py tests/test_theory_market_benchmark.py tests/test_tsp_cli_contract.py tests/test_assistant_auto_approve.py -q
+  quality_frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run
+      - run: pnpm build
