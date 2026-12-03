@@ -19,6 +19,7 @@ from app.indicators.gann import (
     gann_calendar_replay, gann_geometry, gann_swing_indicator, gann_timing_replay, price_time_squares,
 )
 from app.indicators.gann_angle_study import angle_holdout
+from app.indicators.gann_original import original_analysis
 from app.services.today_research import VENUES, calendar_days, closed_through
 
 Period = Literal["day", "week", "month"]
@@ -145,6 +146,7 @@ def _gann(
         for p in reversed(anchor_inputs):
             anchor_prices.setdefault("high" if p.high else "low", {"index": p.index, "price": p.price})
     result["original_squares"] = price_time_squares(bars, anchor_prices, sessions, period)
+    result["original_tools"] = original_analysis(bars, result)
     return result
 
 

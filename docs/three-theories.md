@@ -95,3 +95,7 @@ tsp --session stock theories 002358.SZ --query anchor=2026-11-25 --query anchor_
 
 - 缺口回补要求实际价格区间完整覆盖，反向跳空越过缺口不算回补；fill_dt 在输出边界显式 ISO 序列化。手选江恩锚点的自动斜率只消费锚点时已经确认的拐点。
 - 直接调用 chan-lun-core 的 classify_fx、ma_break_state、ma_strength_class。分型力度为包含处理后三K线近似；反弹均线类别从已固定下跌笔端点计算，属于笔级辅助。严格证据增加同坐标 OHLCV 与可用时间，接入 scan_first_points、analyze_point_chain、track_rounds、zhongyin_health 和 classify_bc_turn。严格转折只消费确认背驰、其确认时刻前的中枢谱系版本与其后已确认回抽；一类MACD辅助候选不提升为严格背驰证明。
+
+## 与原著资料分支的固定对照
+
+采用 PR #8 提交 a9b82b00ed70e5a8d6a467609bae2daee9bb8c0e 的 [江恩框架](https://github.com/sy220284/888/blob/a9b82b00ed70e5a8d6a467609bae2daee9bb8c0e/docs/research/three-theories/gann/framework.md) 第 3–12 节。新增 m402 中心螺旋（1–361）、m400/m403/m405 列式格位、六角环末、独立年/月/日周年、低起/高回/绝对高分割、m123/m125 两种同名角、触价/跳空/突破/回试事件、明确顺序的点数摆动与模拟风险预算算子。旧根式投影标现代版本；当前收盘价点数摆动是明确适配版，不能当作历史九点高低价图。日线仍不能补造日内顺序。1941 首版与未核外围环保持 source_unverified。

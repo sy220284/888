@@ -60,6 +60,7 @@ def gann_geometry(
     return {
         "anchor": {"date": anchor.isoformat(), "price": price, "direction": direction},
         "scale": scale, "elapsed_bars": elapsed, "square_of_nine": wheel, "fan": line_values,
+        "square_of_nine_profile": "modern-root-projection",
         "time_windows": windows, "range_divisions": divisions,
         "box": {"start": anchor.isoformat(), "end": latest.isoformat(), "low": swing_low, "high": swing_high,
                 "time_divisions": [
@@ -258,7 +259,13 @@ def gann_swing_indicator(bars: Sequence[dict], reversal_days: int) -> dict:
             direction, extreme = None, None
             run_direction, run_length = None, 0
             continue
-        move = "up" if higher else "down" if lower else None
+        # W Chapter VII: establish three-day rise with both higher highs
+        # and higher lows; once established, reversals use opposite extremes.
+        if reversal_days == 3 and direction is None:
+            move = ("up" if higher and row["low"] > prev["low"] else
+                    "down" if lower and row["high"] < prev["high"] else None)
+        else:
+            move = "up" if higher else "down" if lower else None
         if move is None:
             run_direction, run_length = None, 0
             continue

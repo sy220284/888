@@ -324,6 +324,18 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                   </table>
                 </div>)}
               </details>}
+              {gann.original_tools && <details className="space-y-2 text-xs">
+                <summary className="cursor-pointer font-medium">原著版本化工具</summary>
+                {gann.original_tools.divisions && <><p>区间中点 {formatPrice(gann.original_tools.divisions.midpoint)} · 极高折半 {formatPrice(gann.original_tools.divisions.absolute_half_high)}</p>
+                  <div className="max-h-36 overflow-auto">{gann.original_tools.divisions.levels.map(row => <p key={row.ratio}>{row.ratio} · 低起 {formatPrice(row.from_low)} · 高回 {formatPrice(row.from_high)} · 极高分割 {formatPrice(row.absolute_high)}</p>)}</div></>}
+                <p>历史主图表格位（不与现代根式混用）</p>
+                {gann.original_tools.chart_landmarks.map(row => <p key={row.profile_id + row.value}>{row.source} · {row.value} → ({row.x}, {row.y})</p>)}
+                <p>六角环末 {gann.original_tools.hex_ring_ends.join(' · ')}</p>
+                <p>适配版收盘价点数摆动 · {formatPrice(gann.original_tools.point_swing.reversal_points ?? null)} 点 · {moveNames[gann.original_tools.point_swing.direction ?? 'incomplete'] ?? '待确认'}</p>
+                {gann.original_tools.anchor_events.slice(-5).map((event, i) => <p key={i}>{event.date} · {event.level} · {({touch: '触价', gap_over: '跳空跨越', break_up: '收盘上破', break_down: '收盘下破', retest_held: '回试守位', retest_failed: '回试失效'} as Record<string, string>)[event.kind]}</p>)}
+                <div className="max-h-28 overflow-auto">{gann.original_tools.anniversaries.map(row => <p key={row.basis + row.count}>{row.count} {({calendar_years: '日历年', calendar_months: '日历月', calendar_days: '自然日'} as Record<string, string>)[row.basis]} · {row.date}</p>)}</div>
+                <p className="text-muted">1941 首版商品专法与未校定外围刻度保持资料待核状态。</p>
+              </details>}
               <p className="text-xs text-muted">区间八分位 {gann.range_divisions.map(row => formatPrice(row.price)).join(' · ')}</p>
             </> : <p className="text-muted">暂无可确认的锚点或自动尺度，可手选锚点并填写 1×1 尺度。</p>}
           </div>}
