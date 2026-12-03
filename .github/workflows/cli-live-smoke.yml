@@ -1,0 +1,29 @@
+name: CLI real service smoke
+on:
+  push:
+    branches: [test/cli-live-smoke]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      PYTHONUTF8: '1'
+      DATA_DIR: ${{ runner.temp }}/tsp-cli-smoke
+      TICKFLOW_API_KEY: ''
+      AI_API_KEY: ''
+      AUTH_PASSWORD: ''
+      WATCHDOG_ENABLED: 'false'
+      BACKTEST_MATRIX_CACHE_PREWARM: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv sync --frozen --extra dev
+        working-directory: backend
+      - name: Real HTTP and CLI smoke
+        run: uv run --no-sync python cli_live_smoke.py
+        working-directory: backend
