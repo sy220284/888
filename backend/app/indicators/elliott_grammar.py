@@ -55,14 +55,19 @@ def valid_children(kind, children, final=True):
 def allowed_parent(kind, role):
     if role is None:
         return None
-    parent, slot = role.split(".")
+    parts = role.split(".")
+    if len(parts) != 2:
+        return False
+    parent, slot = parts
     if parent == "I":
+        if slot not in ("1", "2", "3", "4", "5"):
+            return False
         index = int(slot)-1
         return 0 <= index < 5 and kind in child_templates("I",5)[0][index]
     if parent in ("Z","F"):
-        return slot in "ABC" and kind in child_templates(parent,3)[0]["ABC".index(slot)]
+        return slot in ("A", "B", "C") and kind in child_templates(parent,3)[0]["ABC".index(slot)]
     if parent == "T":
-        return slot in "ABCDE" and (kind in ("Z","MZ") or slot == "E" and kind == "T")
+        return slot in ("A", "B", "C", "D", "E") and (kind in ("Z","MZ") or slot == "E" and kind == "T")
     if parent in ("L","E"):
         return slot in ("1","2","3","4","5") and any(
             kind in tpl[int(slot)-1] for tpl in child_templates(parent,5))
@@ -203,10 +208,13 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000):
     def node(kind, indices, result, children):
         points=[pivots[i] for i in indices]
         return {"family":kind,"status":result["status"],"subtype":result["subtype"],
+                "degree": {"first_index":points[0].index,"last_index":points[-1].index,"pivot_span":indices[-1]-indices[0]},
+                "confirmed_at":bars[max(x.confirmed_at for x in points)]["date"],
                 "direction":result["direction"],
                 "endpoints":[{"date":bars[x.index]["date"],"price":x.price,
                               "confirmed_at":bars[x.confirmed_at]["date"]} for x in points],
-                "children":children}
+                "children":children,
+                "compatible_parent_roles":[role for role in ("I.1","I.2","I.3","I.4","I.5","Z.A","Z.B","Z.C","F.A","F.B","F.C","MZ.Xfinal","CMB.final") if allowed_parent(kind,role)]}
     @lru_cache(None)
     def interval(a,b):
         x,y=pivots[a],pivots[b]
@@ -244,7 +252,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000):
                 if b-a==count:
                     if kind in ("MZ","CMB"):
                         continue
-                    candidate=node(kind,indices,{**result,"status":"leaf_grain"},[])
+                    candidate=node(kind,indices,{**result,"status":"review_only" if result["status"]=="review_only" else "leaf_grain"},[])
                     if best is None:
                         best=candidate
                     continue
@@ -294,7 +302,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000):
                                   c["status"]=="review_only"))
     return {"profile":PROFILE,"pivot_radius":1,"pivot_count":len(pivots),
             "search_bounded":bounded or exhausted,"partitions_examined":min(examined,budget),
-            "primary":None,"root_role":"unknown",
+            "primary":None,"root_role":"unknown","leaf_policy":"geometry_only_at_finest_pivot_grain",
             "candidates":candidates[:12],
             "candidate_count":len(candidates),
             "selection":"conditional_candidates_at_declared_leaf_grain"}

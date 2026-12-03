@@ -276,6 +276,11 @@ export interface WaveSubdivision {
   points?: TheoryPoint[]
   children?: WaveSubdivision[]
 }
+export interface GrammarWave {
+  family: string; status: string; subtype: string | null; direction: string; confirmed_at: string
+  endpoints: { date: string; price: number; confirmed_at: string }[]
+  compatible_parent_roles: string[]; children: GrammarWave[]
+}
 export interface StrictChanResult {
   symbol: string
   price_basis: string
@@ -318,6 +323,7 @@ export interface TheoryResult {
     auxiliary?: {
       fractal_power?: { kind: string; formed_on: string; power: Record<string, unknown>; ma_break: Record<string, unknown> } | null
       rebound_strength?: { class_no: number | null; unconquered_period: number | null; start_date: string } | null
+      volume_evidence?: string
       ma_periods: number[]
       alignment: string | null
       kisses: { kind: string; direction: string; start_idx: number; end_idx: number; open: boolean }[]
@@ -328,6 +334,9 @@ export interface TheoryResult {
       macd_below_zero: boolean | null
       bollinger?: { band: [number, number, number] | null; state: string | null; events: { index: number; kind: string }[]; first_point_hints: { index: number; kind: string }[] }
     }
+    f1?: { status: string; origin: string; confirmation_basis: string; source_version: string;
+      segments: { id: string; confirmed_dt: string }[];
+      levels: { level: string; movements: { move_id: string; kind: string; start_dt: string; end_dt: string; confirmed_dt: string; centers: [number, number][] }[]; next_level_scan: { results: { kind: string; status: string; reason: string }[] } | null }[] }
     segment_decomposition?: {
       same_level: ChanDecompositionMove[]
       recursive_levels: { level: number; count: number; moves: ChanDecompositionMove[] }[]
@@ -342,6 +351,7 @@ export interface TheoryResult {
     guidelines?: { score?: number; components?: Record<string, number> }
     channels?: { kind: string; origin: string; slope: number; baseline: number; parallel: number; target_date: string | null; target_low: number | null; target_high: number | null }[]
   }[]
+  elliott_grammar?: { profile: string; search_bounded: boolean; partitions_examined: number; primary: GrammarWave | null; root_role: string; candidates: GrammarWave[]; candidate_count: number } | null
   elliott_top_down?: {
     counts: { period: TheoryPeriod; candidate_index: number | null; pattern: string | null; direction: string | null; status: string; points: TheoryPoint[] }[]
     links: { parent: TheoryPeriod; child: TheoryPeriod; verdict: string; reason: string; survivors: number; context: { parent_leg: string; direction: string; expected_class: string; window_low: number; window_high: number; earliest_start: string } }[]

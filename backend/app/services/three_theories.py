@@ -72,27 +72,25 @@ def _aggregate(rows: list[dict], period: Period, cutoff: date, sessions: list[da
         result.append({
             "date": batch[-1]["date"], "open": batch[0]["open"], "close": batch[-1]["close"],
             "high": max(row["high"] for row in batch), "low": min(row["low"] for row in batch),
+            "volume": sum(row["volume"] for row in batch) if all(row.get("volume") is not None for row in batch) else None,
         })
     return result
 
 
 def _read_bars(repo, symbol: str, start: date, end: date) -> list[dict]:
     asset = repo.resolve_asset_type(symbol)
-    if asset == "stock":
-        try:
-            df = repo.get_backtest_raw_daily([symbol], start, end)
-        except ValueError as exc:
-            if str(exc) in {"回测区间没有本地原始日 K，请先同步行情", "所选标的没有本地原始日 K，请先同步行情"}:
-                return []
-            raise
-        df = df.rename({f"raw_{name}": name for name in OHLC})
-    elif asset == "index":
-        df = repo.get_daily_asset(asset, symbol, start, end, ["date", *OHLC])
-    else:
-        raise ValueError("三理论分析支持股票与指数")
+    if asset not in ("stock", "etf", "index"):
+        raise ValueError("三理论分析支持股票、ETF 与指数")
+    try:
+        df = repo.get_backtest_raw_daily([symbol], start, end, asset_type=asset, include_volume=True)
+    except ValueError as exc:
+        if str(exc) in {"回测区间没有本地原始日 K，请先同步行情", "所选标的没有本地原始日 K，请先同步行情"}:
+            return []
+        raise
+    df = df.rename({f"raw_{name}": name for name in (*OHLC, "volume")})
     if df.is_empty():
         return []
-    rows = df.select("date", *OHLC).filter((df["date"] >= start) & (df["date"] <= end)).sort("date")
+    rows = df.select("date", *OHLC, "volume").filter((df["date"] >= start) & (df["date"] <= end)).sort("date")
     result = rows.to_dicts()
     if len(set(rows["date"])) != rows.height:
         raise ValueError("本地日 K 含重复交易日，请先修复数据")
@@ -102,6 +100,8 @@ def _read_bars(repo, symbol: str, start: date, end: date) -> list[dict]:
             or not (row["low"] <= min(row["open"], row["close"]) <= max(row["open"], row["close"]) <= row["high"])
         ):
             raise ValueError(f"{row['date']} 日 K 价格无效，请先修复数据")
+        if row["volume"] is not None and (not isfinite(row["volume"]) or row["volume"] < 0):
+            raise ValueError(f"{row['date']} 日 K 成交量无效，请先修复数据")
     return result
 
 
@@ -162,6 +162,7 @@ def _gap_snapshot(gap, inputs: list[dict]) -> dict:
 def chan_auxiliary(inputs: list[dict], chan_result) -> dict:
     """Original-lesson auxiliary rules; all observations use the same closed prefix."""
     closes = [row["close"] for row in inputs]
+    volumes = [row["volume"] for row in inputs] if all(row.get("volume_known", True) for row in inputs) else None
     short, long = sma_series(closes, 5), sma_series(closes, 10)
     state = avg_strength_state(short, long)
     bands = boll_bands(closes)
@@ -190,7 +191,8 @@ def chan_auxiliary(inputs: list[dict], chan_result) -> dict:
                       "first_point_hints": [{"index": i, "kind": kind} for i, kind in boll_bs1_hints(closes)]},
         "ma_periods": [5, 10],
         "alignment": alignment_series(short, long)[-1] if closes else None,
-        "kisses": [item.to_dict() for item in find_kisses(short, long)],
+        "volume_evidence": "available" if volumes is not None else "insufficient_data",
+        "kisses": [item.to_dict() for item in find_kisses(short, long, volumes)],
         "ma_divergence_candidates": find_ma_bc(short, long),
         "ma_average_divergence_candidates": find_ma_bc(short, long, use_avg=True),
         "ma_strength": state.to_dict() if state else None,
@@ -225,14 +227,15 @@ def analyze_three_theories(
     bars = [{**row, "date": row["date"].isoformat()} for row in rows]
     payload = {"symbol": symbol, "period": period, "cutoff": end.isoformat(), "price_basis": PRICE_BASIS,
                "latest_bar": bars[-1]["date"] if bars else None, "bars": bars,
-               "chan": None, "elliott": [], "elliott_top_down": None, "gann": None, "gann_timing_replay": None,
+               "chan": None, "elliott": [], "elliott_grammar": None, "elliott_top_down": None, "gann": None, "gann_timing_replay": None,
                "gann_calendar_replay": None, "gann_trend_indicators": None, "gann_angle_holdout": None}
     if not rows:
         if anchor is not None:
             raise ValueError("当前周期没有可供选取的江恩锚点")
         return payload
     inputs = [{**{col: row[col] for col in OHLC}, "dt": datetime.combine(row["date"], datetime.min.time()),
-               "volume": 0.0} for row in rows]
+               "volume": row["volume"] if row["volume"] is not None else 0.0,
+               "volume_known": row["volume"] is not None} for row in rows]
     chan_result = analyze_bars(inputs, bi_standard=bi_standard)
     confirmed_segments = [segment for segment in find_xds(chan_result.bis[:-1]) if segment.complete]
     chan = chan_result.to_dict()

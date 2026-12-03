@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { SeriesMarker, Time } from 'lightweight-charts'
 import { FinancialPlot } from '@/components/charts/FinancialPlot'
-import { api, type TheoryPeriod, type TheoryRequest, type WaveSubdivision } from '@/lib/api'
+import { api, type TheoryPeriod, type TheoryRequest, type WaveSubdivision, type GrammarWave } from '@/lib/api'
 import type { PlotSeries } from '@/lib/lightweight-model'
 import { QK } from '@/lib/queryKeys'
 import { StrictChanEvidence } from './StrictChanEvidence'
@@ -37,6 +37,16 @@ function WaveTree({ rows }: { rows: WaveSubdivision[] }) {
   </ul>
 }
 
+const familyNames: Record<string, string> = { I: '推动', L: '领先倾斜', E: '终结倾斜', Z: '锯齿', F: '平台', T: '三角', MZ: '多重锯齿', CMB: '横向组合' }
+const grammarNames: Record<string, string> = { recursive_pass: '可观测递归语法通过', leaf_grain: '最细粒度价格结构', review_only: '研究待核' }
+function GrammarTree({ node }: { node: GrammarWave }) {
+  return <details className="ml-1 border-l border-border pl-2 text-xs">
+    <summary className="cursor-pointer">{familyNames[node.family] ?? node.family} · {node.subtype ?? '未分型'} · {grammarNames[node.status] ?? node.status} · {node.endpoints[0]?.date}—{node.endpoints.at(-1)?.date}</summary>
+    <p className="text-muted">证据就绪 {node.confirmed_at} · 可用父位 {node.compatible_parent_roles.join(' / ')}</p>
+    <p>{node.endpoints.map(p => `${p.date} ${formatPrice(p.price)}`).join(' → ')}</p>
+    {node.children.map((child, i) => <GrammarTree key={i} node={child} />)}
+  </details>
+}
 export function ThreeTheories({ symbol }: { symbol: string }) {
   const [tab, setTab] = useState<Tab>('chan')
   const [options, setOptions] = useState<TheoryRequest>({ period: 'day' })
@@ -181,6 +191,15 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               <p>缺口 {chan.auxiliary.gaps.length} 个（原始 K 线，含可能的除权跳变）</p>
               {chan.auxiliary.gaps.slice(-6).map(row => <p key={row.dt_b}>{row.dt_b.slice(0, 10)} · {formatPrice(row.lower)}—{formatPrice(row.upper)} · {({ unfilled: '未回补', filled_new_extreme: '回补后创新极值', filled_no_new_extreme: '回补后暂未创新极值' } as Record<string, string>)[row.status] ?? row.status}</p>)}
             </details>}
+            {chan.f1 && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
+              <summary className="cursor-pointer font-medium">自动完整走势与级别递归</summary>
+              <p className="text-muted">已完成线段 {chan.f1.segments.length} · {({conditional_on_window_origin: '按行情窗口起点条件确认', insufficient_complete_structure: '当前完整走势证据不足', confirmed_segment_revision: '线段证据修订待核', completed_movement_revision: '走势证据修订待核', segment_discontinuity: '走势连续性待核'} as Record<string, string>)[chan.f1.status] ?? chan.f1.status}</p>
+              {chan.f1.levels.map(level => <details key={level.level} open>
+                <summary>{level.level} · 完整走势 {level.movements.length}</summary>
+                {level.movements.map(move => <p key={move.move_id}>{moveNames[move.kind] ?? move.kind} · {move.start_dt.slice(0,10)}—{move.end_dt.slice(0,10)} · 确认 {move.confirmed_dt.slice(0,10)} · 中枢 {move.centers.map(c => c.map(formatPrice).join('—')).join(' / ')}</p>)}
+                {level.next_level_scan && <p>上一级严格背驰证据 {level.next_level_scan.results.filter(r => r.status === 'confirmed').length} 项</p>}
+              </details>)}
+            </details>}
             {chan.segment_decomposition && <details className="space-y-2 text-xs text-muted">
               <summary className="cursor-pointer font-medium">同级别分解与逐级上推</summary>
               <p>以已完成线段为输入。分解中的级别随走势结构递归，和日线、周线选项各自计算。</p>
@@ -200,6 +219,11 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
             <p className="text-xs text-muted">蓝线为笔，橙线为线段，橙色虚线为未完成线段，紫色上下沿为中枢。</p>
           </div>}
           {tab === 'elliott' && <div className="space-y-3 text-sm">
+            {data.elliott_grammar && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
+              <summary className="cursor-pointer font-medium">原著规则递归浪树</summary>
+              <p className="text-muted">候选 {data.elliott_grammar.candidate_count} · 已检查分割 {data.elliott_grammar.partitions_examined} · {data.elliott_grammar.search_bounded ? '限定范围搜索' : '当前范围搜索'} · {data.elliott_grammar.primary ? '主数已确认' : '父位待证，保留备选'}</p>
+              {data.elliott_grammar.candidates.map((node, i) => <GrammarTree node={node} key={i} />)}
+            </details>}
             {data.elliott_top_down && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
               <summary className="cursor-pointer font-medium">月线 → 周线 → 日线联立分析</summary>
               <p className="text-muted">按父浪方向、浪型类别和价格窗口复核细级候选；不把周期对应关系当作已确认的精确子浪。</p>

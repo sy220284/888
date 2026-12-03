@@ -443,6 +443,10 @@ def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         result["chan"]["auxiliary"]["bollinger"] = {
             **boll, "events": boll["events"][-4:], "first_point_hints": boll["first_point_hints"][-4:],
         }
+        f1 = structures["f1"]
+        result["chan"]["f1"] = {**f1, "segments": f1["segments"][-4:], "levels": [
+            {**level, "movements": level["movements"][-3:]} for level in f1["levels"]
+        ]}
         decomposition = structures["segment_decomposition"]
         result["chan"]["segment_decomposition"] = {
             "basis": decomposition["basis"], "same_level": decomposition["same_level"][-3:],
@@ -452,6 +456,12 @@ def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
             ],
         }
     result["elliott"] = result["elliott"][:3]
+    if result.get("elliott_grammar"):
+        result["elliott_grammar"]["candidates"] = result["elliott_grammar"]["candidates"][:3]
+    if result.get("gann") and result["gann"].get("original_tools"):
+        original = result["gann"]["original_tools"]
+        original["anchor_events"] = original["anchor_events"][-4:]
+        original["point_swing"]["turns"] = original["point_swing"]["turns"][-4:]
     if result.get("gann_trend_indicators"):
         for indicator in result["gann_trend_indicators"].values():
             indicator["ambiguous_count"] = len(indicator["ambiguous_dates"])

@@ -34,10 +34,11 @@ class Repo:
     def resolve_asset_type(self, symbol):
         return "stock"
 
-    def get_backtest_raw_daily(self, symbols, start, end):
+    def get_backtest_raw_daily(self, symbols, start, end, *, asset_type="stock", include_volume=False):
         return pl.DataFrame([
             {"date": date.fromisoformat(row["date"]),
-             **{f"raw_{key}": row[key] for key in ("open", "close", "high", "low")}}
+             **{f"raw_{key}": row[key] for key in ("open", "close", "high", "low")},
+             **({"raw_volume": 1000.0} if include_volume else {})}
             for row in self.rows
         ])
 
@@ -84,6 +85,9 @@ def test_pivot_confirmation_and_snapshot_no_future_data():
     repo.rows = [row for row in repo.rows if row["date"] <= cutoff.isoformat()]
     assert prefix == analyze_three_theories(repo, "600000.SH", "day", NOW, cutoff)
     assert prefix["chan"]["bis"] and prefix["chan"]["bi_zss"]
+    assert prefix["chan"]["auxiliary"]["volume_evidence"] == "available"
+    assert prefix["bars"][-1]["volume"] == 1000.0
+    assert prefix["elliott_grammar"]["profile"] == "ew-888-cash-v1"
     assert prefix["elliott"]
     assert all(point["confirmed_at"] <= cutoff.isoformat()
                for wave in prefix["elliott"] for point in wave["points"])
@@ -181,5 +185,27 @@ def test_panel_session_and_persisted_stock_prices(tmp_path, monkeypatch):
         assert result["latest_bar"] == "2026-11-06"
         assert result["price_basis"] == "原始日 K（不复权）"
         assert result["bars"][-1]["close"] == source[date(2026, 11, 6)]["close"]
+    finally:
+        repo.db.close()
+
+
+@pytest.mark.parametrize("asset", ["stock", "index", "etf"])
+def test_theories_use_raw_asset_volume(tmp_path, asset):
+    from app.repository import DataStore, KlineRepository
+    from app.services.three_theories import _read_bars
+
+    repo = KlineRepository(DataStore(tmp_path))
+    try:
+        symbol = {"stock": "600000.SH", "index": "000001.SH", "etf": "510300.SH"}[asset]
+        repo.append_daily_asset(asset, pl.DataFrame([{
+            "symbol": symbol, "date": NOW.date(), "open": 10., "high": 12.,
+            "low": 9., "close": 11., "volume": 1234., "amount": 13574.,
+        }]))
+        frame = repo.get_backtest_raw_daily([symbol], NOW.date(), NOW.date(),
+                                            asset_type=asset, include_volume=True)
+        assert frame["raw_volume"].to_list() == [1234.]
+        from unittest.mock import patch
+        with patch.object(repo, "resolve_asset_type", return_value=asset):
+            assert _read_bars(repo, symbol, NOW.date(), NOW.date())[0]["volume"] == 1234.
     finally:
         repo.db.close()

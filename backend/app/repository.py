@@ -1709,12 +1709,14 @@ class KlineRepository:
         # 回退 scan_parquet
         return self._scan_daily_batch(symbols, start, end, columns)
 
-    def get_backtest_raw_daily(self, symbols, start: date, end: date) -> pl.DataFrame:
-        """Read original OHLC from the date partitions, never from enriched prices."""
+    def get_backtest_raw_daily(self, symbols, start: date, end: date, *,
+                               asset_type: str = "stock", include_volume: bool = False) -> pl.DataFrame:
+        """Read original prices from the date partitions, never from enriched prices."""
         from tivelo_contracts.errors import TiveloError
         from tivelo_data.legacy.repository_files import date_partition_files
 
-        table = self.store.data_dir / daily_dirname("stock")
+        table = self.store.data_dir / daily_dirname(asset_type)
+        fields = ("open", "high", "low", "close") + (("volume",) if include_volume else ())
         try:
             files = date_partition_files(table, start, end)
             if not files:
@@ -1722,7 +1724,7 @@ class KlineRepository:
             query = pl.scan_parquet(
                 sorted(files), glob=False, hive_partitioning=True, extra_columns="ignore",
                 schema={"symbol": pl.String, "date": pl.Date,
-                        **dict.fromkeys(("open", "high", "low", "close"), pl.Float64)},
+                        **dict.fromkeys(fields, pl.Float64)},
                 cast_options=pl.ScanCastOptions(float_cast="upcast", integer_cast="allow-float"),
             )
             if symbols:
@@ -1730,7 +1732,7 @@ class KlineRepository:
             prices = guarded_collect(query.select(
                 "symbol", pl.col("date").cast(pl.Date),
                 *(pl.col(name).cast(pl.Float64).alias(f"raw_{name}")
-                  for name in ("open", "high", "low", "close")),
+                  for name in fields),
             ))
             if files != date_partition_files(table, start, end):
                 raise ValueError("回测期间原始日 K 已更新，请重新运行")
