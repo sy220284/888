@@ -20,7 +20,7 @@
 
 **推荐电子版：[《江恩股市操盘术（专业解读版）》](https://www.dedao.cn/ebook/detail?id=xGM6Evn5byxq2PnXBz71AjZaol6R8WJrPr9WOKpGkd4gmMLEJrYNQe9VvD8P4jLk)**，人民邮电出版社。对照平台电子书目录与英文卷：从看盘和入市准备，到交易、股票走势、商品期货，共四篇 32 章；末尾另有选择经纪商，与英文原卷末节对应。核对的是目录覆盖，未逐页比对译文与图表。此版本可在得到阅读或试读；仓库保存入口与版本说明。
 
-**另一简体译本：[《江恩股市定律》清华大学出版社版](https://www.tup.tsinghua.edu.cn/booksCenter/book_01941501.html)**，ISBN 9787302115533。另有[《江恩股市定律（批注版）》馆藏书目](https://www.sanmin.com.tw/product/index/002602222)，ISBN 9787302264750。两者版次分开引用。查规则或图时用章号和英文本印刷页对照，不混用中英页码。
+**另一简体译本：[《江恩股市定律》清华大学出版社版](https://www.tup.tsinghua.edu.cn/booksCenter/book_01941501.html)**，ISBN 9787302115533。另有[《江恩股市定律（批注版）》书目](https://www.sanmin.com.tw/product/index/002602222)，ISBN 9787302264750。两者版次分开引用。查规则或图时用章号和英文本印刷页对照，不混用中英页码。
 
 **容易混淆：**《江恩华尔街45年》另有原作（1949），与本书（1923）分开归档。[《江恩时空理论：股市投资大师课》出版社书目](https://www.tup.com.cn/booksCenter/book_11190501.html)对应讲义合集，适合另查角度线与时价预测，不作为 1923 年书的译本。
 
