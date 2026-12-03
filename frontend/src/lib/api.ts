@@ -2865,7 +2865,48 @@ export interface LabReport {
 }
 
 // ===== API surface =====
+export interface ResearchCandidate {
+  symbol: string
+  note: string | null
+  close: number | null
+  previous_close: number | null
+  change_pct: number | null
+}
+
+export interface ResearchObservationInput {
+  symbol: string
+  as_of: string
+  direction: 'above' | 'below'
+  threshold: number
+  note: string
+}
+
+interface ResearchObservation extends ResearchObservationInput {
+  id: string
+  due: string
+  anchor_close: number
+  status: 'pending' | 'missing' | 'hit' | 'miss'
+  observed_close: number | null
+}
+
+interface TodayResearch {
+  as_of: string | null
+  expected_as_of: string | null
+  previous: string | null
+  data_basis: string
+  candidate_total: number
+  market: { breadth: OverviewMarket['breadth']; amount: number; leading: OverviewMarket['industry_rank']['leading'] } | null
+  candidates: ResearchCandidate[]
+  observations: ResearchObservation[]
+}
+
 export const api = {
+  todayResearch: () => request<TodayResearch>('/api/today-research', { quiet: true }),
+  createResearchObservation: (input: ResearchObservationInput) =>
+    request<Omit<ResearchObservation, 'status' | 'observed_close'>>('/api/today-research/observations', { method: 'POST', body: JSON.stringify(input), quiet: true }),
+  deleteResearchObservation: (id: string) =>
+    request<{ ok: boolean }>(`/api/today-research/observations/${encodeURIComponent(id)}`, { method: 'DELETE', quiet: true }),
+
   health: () => request<{ status: string; version: string; mode: string }>('/health'),
 
   engineJobSchema: () => request<Record<string, unknown>>('/api/engine-jobs/schema'),
