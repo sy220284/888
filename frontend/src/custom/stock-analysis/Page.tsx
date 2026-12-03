@@ -7,6 +7,7 @@ import { StockFinancialSearch } from '@/components/financials/StockFinancialSear
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import { LastStockChip } from '@/components/LastStockChip'
 import { AnalysisKChart, type PriceLevel, type LevelType } from '@/components/stock-analysis/AnalysisKChart'
+import { ThreeTheories } from '@/components/stock-analysis/ThreeTheories'
 import { PriceAlertDialog } from '@/components/stock-analysis/PriceAlertDialog'
 import { api } from '@/lib/api'
 import { useLastStock } from '@/lib/useLastStock'
@@ -32,6 +33,7 @@ export function StockAnalysis() {
   const [confirmReport, setConfirmReport] = useState<{ id: string; created_at: string; focus: string } | null>(null)
   const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
   const [showPriceAlerts, setShowPriceAlerts] = useState(false)
+  const [researchView, setResearchView] = useState<'levels' | 'theories'>('levels')
   const { last: lastStock, remember: rememberStock } = useLastStock('stock-analysis')
 
   // 进入页面立即加载历史报告(供右侧常驻列表)。store 内部有 historyLoaded 去重, 重复调用安全。
@@ -136,7 +138,17 @@ export function StockAnalysis() {
                 hint="搜索代码或名称,查看日 K 与关键价位,并可让 AI 进行技术面 / 基本面 / 财务面 / 消息面四维综合分析。"
               />
             ) : (
-              <StockAnalysisBoard symbol={symbol} />
+              <div className="space-y-4">
+                <div className="flex flex-wrap gap-2" aria-label="个股分析视图">
+                  {([['levels', '关键价位'], ['theories', '三理论分析']] as const).map(([view, label]) => (
+                    <button key={view} aria-pressed={researchView === view} onClick={() => setResearchView(view)}
+                      className={`rounded-md border border-border px-3 py-1.5 text-xs ${researchView === view ? 'bg-sky-400/15 text-sky-300' : 'text-muted'}`}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {researchView === 'theories' ? <ThreeTheories key={symbol} symbol={symbol} /> : <StockAnalysisBoard symbol={symbol} />}
+              </div>
             )}
           </div>
           <HistorySidebar />

@@ -1,0 +1,158 @@
+"""Produce inspectable analysis from a closed, unadjusted daily-bar prefix."""
+
+from datetime import date, datetime, timedelta
+from itertools import groupby, pairwise
+from math import isfinite
+from statistics import median
+from typing import Literal
+
+from chan import analyze_bars
+
+from app.indicators.elliott import confirmed_pivots, wave_analysis
+from app.indicators.gann import gann_geometry
+from app.services.today_research import VENUES, calendar_days, closed_through
+
+Period = Literal["day", "week", "month"]
+OHLC = ("open", "high", "low", "close")
+PRICE_BASIS = "原始日 K（不复权）"
+
+
+def _period_key(day: date, period: Period) -> tuple[int, int]:
+    if period == "month":
+        return day.year, day.month
+    week = day.isocalendar()
+    return week.year, week.week
+
+
+def visible_sessions(symbol: str, start: date, now: datetime) -> list[date]:
+    venue = VENUES[symbol.rsplit(".", 1)[-1]]
+    sessions = []
+    for year in range(start.year, max(start.year, now.year + 1) + 1):
+        records = calendar_days(venue, year)
+        if not records:
+            if not sessions and year < now.year:
+                continue
+            break
+        for record in records:
+            if record.trading_date < start:
+                continue
+            if record.available_at > now:
+                return sessions
+            if record.is_open:
+                sessions.append(record.trading_date)
+    return sessions
+
+
+def _aggregate(rows: list[dict], period: Period, cutoff: date, sessions: list[date]) -> list[dict]:
+    if period == "day":
+        return rows
+    next_session = next((day for day in sessions if day > cutoff), None)
+    unfinished = (
+        _period_key(cutoff, period)
+        if next_session is None or _period_key(next_session, period) == _period_key(cutoff, period)
+        else None
+    )
+    result = []
+    for key, group in groupby(rows, key=lambda row: _period_key(row["date"], period)):
+        if key == unfinished:
+            continue
+        batch = list(group)
+        result.append({
+            "date": batch[-1]["date"], "open": batch[0]["open"], "close": batch[-1]["close"],
+            "high": max(row["high"] for row in batch), "low": min(row["low"] for row in batch),
+        })
+    return result
+
+
+def _read_bars(repo, symbol: str, start: date, end: date) -> list[dict]:
+    asset = repo.resolve_asset_type(symbol)
+    if asset == "stock":
+        try:
+            df = repo.get_backtest_raw_daily([symbol], start, end)
+        except ValueError as exc:
+            if str(exc) in {"回测区间没有本地原始日 K，请先同步行情", "所选标的没有本地原始日 K，请先同步行情"}:
+                return []
+            raise
+        df = df.rename({f"raw_{name}": name for name in OHLC})
+    elif asset == "index":
+        df = repo.get_daily_asset(asset, symbol, start, end, ["date", *OHLC])
+    else:
+        raise ValueError("三理论分析支持股票与指数")
+    if df.is_empty():
+        return []
+    rows = df.select("date", *OHLC).filter((df["date"] >= start) & (df["date"] <= end)).sort("date")
+    result = rows.to_dicts()
+    if len(set(rows["date"])) != rows.height:
+        raise ValueError("本地日 K 含重复交易日，请先修复数据")
+    for row in result:
+        if (
+            any(row[col] is None or not isfinite(row[col]) or row[col] <= 0 for col in OHLC)
+            or not (row["low"] <= min(row["open"], row["close"]) <= max(row["open"], row["close"]) <= row["high"])
+        ):
+            raise ValueError(f"{row['date']} 日 K 价格无效，请先修复数据")
+    return result
+
+
+def _gann(bars: list[dict], anchor: date | None, side: str | None, unit: float | None, sessions: list[date]) -> dict | None:
+    pivots = confirmed_pivots(bars, 4)
+    if anchor is not None:
+        index = next((i for i, bar in enumerate(bars) if bar["date"] == anchor.isoformat()), None)
+        if index is None:
+            raise ValueError("江恩锚点必须是当前显示周期内已收盘的 K 线日期")
+        high = side == "high"
+        price = bars[index]["high" if high else "low"]
+        confirmed_at = None
+    elif pivots:
+        pivot = pivots[-1]
+        index, high, price = pivot.index, pivot.high, pivot.price
+        confirmed_at = bars[pivot.confirmed_at]["date"]
+    else:
+        return None
+    swings = [p for p in pivots if p.index <= index][-7:]
+    slopes = [
+        abs(b.price - a.price) / (b.index - a.index) for a, b in pairwise(swings)
+        if b.price != a.price
+    ]
+    if unit is None and not slopes:
+        return None
+    result = gann_geometry(bars, index, price, -1 if high else 1, unit or median(slopes), sessions)
+    result["anchor"].update({"confirmed_at": confirmed_at, "mode": "manual" if anchor else "confirmed_pivot"})
+    result["scale_mode"] = "manual" if unit is not None else "median_recent_swing"
+    return result
+
+
+def analyze_three_theories(
+    repo, symbol: str, period: Period, now: datetime, as_of: date | None = None,
+    anchor: date | None = None, side: str | None = None, unit: float | None = None,
+    bi_standard: str = "81",
+) -> dict:
+    cutoff = closed_through(now)
+    if as_of is not None and as_of > cutoff:
+        raise ValueError("分析日期必须在已收盘日期范围内")
+    end = as_of or cutoff
+    start = end - timedelta(days={"day": 1100, "week": 3000, "month": 9000}[period])
+    if period == "week":
+        start -= timedelta(days=start.weekday())
+    elif period == "month":
+        start = start.replace(day=1)
+    # The exchange calendar only affects period closing and session projections.
+    # Interpret its publication times at the replay cutoff.
+    calendar_now = datetime.combine(end, datetime.max.time(), tzinfo=now.tzinfo) if as_of and end < cutoff else now
+    sessions = visible_sessions(symbol, end - timedelta(days=480), calendar_now)
+    rows = _aggregate(_read_bars(repo, symbol, start, end), period, end, sessions)[-420:]
+    bars = [{**row, "date": row["date"].isoformat()} for row in rows]
+    payload = {"symbol": symbol, "period": period, "cutoff": end.isoformat(), "price_basis": PRICE_BASIS,
+               "latest_bar": bars[-1]["date"] if bars else None, "bars": bars,
+               "chan": None, "elliott": [], "gann": None}
+    if not rows:
+        if anchor is not None:
+            raise ValueError("当前周期没有可供选取的江恩锚点")
+        return payload
+    inputs = [{**{col: row[col] for col in OHLC}, "dt": datetime.combine(row["date"], datetime.min.time()),
+               "volume": 0.0} for row in rows]
+    chan = analyze_bars(inputs, bi_standard=bi_standard).to_dict()
+    # Price-structure calculations and the reference MACD are independent of volume.
+    payload["chan"] = {**chan, "bi_standard": bi_standard, "signal_mode": "笔级候选"}
+    payload["elliott"] = wave_analysis(bars)
+    payload["gann"] = _gann(bars, anchor, side, unit, sessions)
+    return payload

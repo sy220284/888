@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import logging
 import math
-from datetime import timedelta
+from datetime import date, timedelta
+from typing import Literal
 
 import polars as pl
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -21,10 +22,11 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from app.indicators.levels import compute_levels, summarize_levels
-from app.market_time import cn_today
+from app.market_time import cn_now, cn_today
 from app.services import stock_reports
 from app.services.ndjson_heartbeat import with_heartbeat
 from app.services.stock_analyzer import analyze_stock_stream
+from app.services.three_theories import Period, analyze_three_theories
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +147,28 @@ def get_levels(
         "dates": [str(d) for d in dates],
         "series": series,
     }
+
+
+@router.get("/theories")
+def get_theories(
+    request: Request,
+    symbol: str = Query(pattern=r"^[0-9]{6}\.(SH|SZ|BJ)$"),
+    period: Period = "day",
+    as_of: date | None = None,
+    anchor: date | None = None,
+    anchor_side: Literal["high", "low"] | None = None,
+    price_per_bar: float | None = Query(None, gt=0, le=1_000_000, allow_inf_nan=False),
+    bi_standard: Literal["81", "106"] = "81",
+):
+    if (anchor is None) != (anchor_side is None):
+        raise HTTPException(422, "锚点日期与高低点类型必须同时填写")
+    try:
+        return analyze_three_theories(
+            request.app.state.repo, symbol, period, cn_now(), as_of=as_of,
+            anchor=anchor, side=anchor_side, unit=price_per_bar, bi_standard=bi_standard,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 class AnalyzeRequest(BaseModel):

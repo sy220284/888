@@ -60,6 +60,7 @@ add("stock", "search", "GET", "/api/kline/instruments/search", "搜索标的", (
 add("stock", "daily", "GET", "/api/kline/daily", "日 K", ("symbol", "query"))
 add("stock", "minute", "GET", "/api/kline/minute", "分钟 K", ("symbol", "query"))
 add("stock", "levels", "GET", "/api/stock-analysis/levels", "关键点位", ("symbol", "query"))
+add("stock", "theories", "GET", "/api/stock-analysis/theories", "缠论、波浪与江恩分析", ("symbol", "query"))
 add("stock", "analyze", "POST", "/api/stock-analysis/analyze", "AI 个股分析", ("symbol", "body"), done=True)
 add("stock", "reports", "GET", "/api/stock-analysis/reports", "个股报告")
 add("stock", "report-save", "POST", "/api/stock-analysis/reports", "归档个股报告")

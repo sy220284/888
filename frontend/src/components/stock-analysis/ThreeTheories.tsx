@@ -1,0 +1,213 @@
+import { useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import type { SeriesMarker, Time } from 'lightweight-charts'
+import { FinancialPlot } from '@/components/charts/FinancialPlot'
+import { api, type TheoryPeriod, type TheoryRequest } from '@/lib/api'
+import type { PlotSeries } from '@/lib/lightweight-model'
+import { QK } from '@/lib/queryKeys'
+
+type Tab = 'chan' | 'elliott' | 'gann'
+type Point = { date: string; price: number }
+
+const tabs = { chan: '缠论', elliott: '波浪理论', gann: '江恩理论' }
+const periods = { day: '日线', week: '周线', month: '月线' }
+const formatPrice = (price: number | null) => price == null ? '—' : price.toLocaleString('zh-CN', { maximumFractionDigits: 4 })
+const labelClass = 'flex items-center gap-1.5 text-xs text-muted'
+const inputClass = 'rounded-md border border-border bg-surface px-2 py-1.5 text-xs text-foreground'
+const buttonClass = 'rounded-md border border-border px-2.5 py-1.5 text-xs'
+
+function line(id: string, points: Point[], color: string, lineStyle: 0 | 2 = 0): PlotSeries {
+  const positions = [...new Map(points.map(point => [point.date.slice(0, 10), point.price])).entries()]
+  positions.sort(([a], [b]) => a.localeCompare(b))
+  return { id, pane: 0, type: 'Line', color, lineStyle, data: positions.map(([time, value]) => ({ time, value })) }
+}
+
+export function ThreeTheories({ symbol }: { symbol: string }) {
+  const [tab, setTab] = useState<Tab>('chan')
+  const [options, setOptions] = useState<TheoryRequest>({ period: 'day' })
+  const [scenario, setScenario] = useState(0)
+  const [anchorDraft, setAnchorDraft] = useState('')
+  const [side, setSide] = useState<'low' | 'high'>('low')
+  const [unitDraft, setUnitDraft] = useState('')
+  const [anchorPicking, setAnchorPicking] = useState(false)
+  const result = useQuery({
+    queryKey: QK.stockTheories(symbol, options),
+    queryFn: () => api.stockTheories(symbol, options),
+    staleTime: 60_000,
+  })
+  const data = result.data
+  const wave = data?.elliott[scenario]
+  const gann = data?.gann
+  const chan = data?.chan
+  const chart = useMemo(() => {
+    const series: PlotSeries[] = [{
+      id: 'price', type: 'Candlestick', pane: 0,
+      data: (data?.bars ?? []).map(row => ({ time: row.date, open: row.open, high: row.high, low: row.low, close: row.close })),
+    }]
+    const markers: SeriesMarker<Time>[] = []
+    if (tab === 'chan' && data?.chan) {
+      const structures = data.chan
+      const strokes = structures.bis.flatMap(b => [{ date: b.start_dt, price: b.start }, { date: b.end_dt, price: b.end }])
+      series.push(line('strokes', strokes, '#60a5fa'))
+      structures.xds.forEach((segment, i) => series.push(line(
+        `segment-${i}`,
+        [{ date: segment.start[0], price: segment.start[1] }, { date: segment.end[0], price: segment.end[1] }],
+        '#f59e0b', segment.complete ? 0 : 2,
+      )))
+      for (const [kind, zones, color] of [
+        ['bi', structures.bi_zss, '#818cf8'], ['xd', structures.xd_zss, '#c084fc'],
+      ] as const) {
+        zones.slice(-12).forEach((z, i) => {
+          for (const bound of ['zg', 'zd'] as const) {
+            series.push(line(`${kind}-${i}-${bound}`, [
+              { date: z.start_dt, price: z[bound] }, { date: z.end_dt, price: z[bound] },
+            ], color, 2))
+          }
+        })
+      }
+      for (const [signals, buy] of [[structures.buy_points, true], [structures.sell_points, false]] as const) {
+        for (const signal of signals) markers.push({
+          time: signal.dt.slice(0, 10), color: buy ? '#34d399' : '#fb7185', text: `${signal.type}${buy ? '买' : '卖'}候选`,
+          position: buy ? 'belowBar' : 'aboveBar', shape: buy ? 'arrowUp' : 'arrowDown',
+        })
+      }
+    }
+    if (tab === 'elliott' && wave) {
+      series.push(line('waves', wave.points, '#a78bfa'))
+      for (const point of wave.points) markers.push({
+        time: point.date, color: '#a78bfa', text: point.label, position: 'aboveBar', shape: 'circle',
+      })
+    }
+    if (tab === 'gann' && data && gann) {
+      const last = data.bars[data.bars.length - 1]?.date
+      const range = {
+        min: Math.min(...data.bars.map(bar => bar.low)),
+        max: Math.max(...data.bars.map(bar => bar.high)),
+      }
+      if (last) for (const ray of gann.fan) {
+        series.push({ ...line(`fan-${ray.ratio}`, [
+          { date: gann.anchor.date, price: gann.anchor.price }, { date: last, price: ray.price },
+        ], ray.ratio === '1×1' ? '#f59e0b' : '#64748b', ray.ratio === '1×1' ? 0 : 2), range })
+      }
+    }
+    markers.sort((a, b) => String(a.time).localeCompare(String(b.time)))
+    return { series, markers }
+  }, [data, tab, wave, gann])
+
+  function changeWindow(period: TheoryPeriod, asOf: string) {
+    setScenario(0)
+    setAnchorDraft('')
+    setAnchorPicking(false)
+    setOptions(current => ({ period, as_of: asOf || undefined, bi_standard: current.bi_standard }))
+  }
+
+  return (
+    <section aria-label="三理论分析" className="overflow-hidden rounded-card border border-border/60 bg-surface/40">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 px-4 py-3">
+        <h2 className="text-sm font-semibold">三理论分析</h2>
+        <div className="flex flex-wrap gap-3">
+          <label className={labelClass}>周期
+            <select className={inputClass} value={options.period} onChange={e => changeWindow(e.target.value as TheoryPeriod, options.as_of ?? '')}>
+              {Object.entries(periods).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+            </select>
+          </label>
+          <label className={labelClass}>回放日期
+            <input className={inputClass} type="date" value={options.as_of ?? ''} onChange={e => changeWindow(options.period, e.target.value)} />
+          </label>
+          {options.as_of && <button className={buttonClass} onClick={() => changeWindow(options.period, '')}>回到最新</button>}
+        </div>
+      </div>
+      <div className="space-y-3 px-4 py-3">
+        <div className="flex flex-wrap gap-2" aria-label="选择理论">
+          {(Object.keys(tabs) as Tab[]).map(key => (
+            <button key={key} aria-pressed={key === tab} className={`${buttonClass} ${key === tab ? 'bg-sky-400/15 text-sky-300' : 'text-muted'}`}
+              onClick={() => { setTab(key); setAnchorPicking(false) }}>{tabs[key]}</button>
+          ))}
+        </div>
+        {result.isPending && <p role="status" className="py-10 text-sm text-muted">正在计算行情结构…</p>}
+        {result.isError && <div role="alert" className="flex gap-3 text-sm text-muted">
+          {result.error.message}{options.anchor && <button className={buttonClass} onClick={() => changeWindow(options.period, options.as_of ?? '')}>清除锚点</button>}<button className={buttonClass} onClick={() => result.refetch()}>重试</button>
+        </div>}
+        {data?.bars.length === 0 && <p className="py-8 text-sm text-muted">截止当日没有已收盘的行情，请同步日 K 或调整回放日期。</p>}
+        {data && data.bars.length > 0 && <>
+          <p className="text-xs text-muted">{data.price_basis} · 截至 {data.cutoff} · 最后 K 线 {data.latest_bar}</p>
+          <FinancialPlot scope={`${symbol}-${options.period}-${data.cutoff}-theories`} series={chart.series}
+            markers={chart.markers} height={390} paneHeights={[390]} mainTimeAxis visibleBars={105}
+            onSelect={anchorPicking && tab === 'gann' ? time => { setAnchorDraft(time); setAnchorPicking(false) } : undefined} />
+          {tab === 'chan' && chan && <div className="space-y-3 text-sm">
+            <label className={labelClass}>成笔标准
+              <select className={inputClass} value={options.bi_standard ?? '81'}
+                onChange={e => setOptions(old => ({ ...old, bi_standard: e.target.value as '81' | '106' }))}>
+                <option value="81">第 81 课</option><option value="106">第 106 课</option>
+              </select>
+            </label>
+            <p>分型 {chan.fxs.length} · 笔 {chan.bis.length} · 线段 {chan.xds.length} · 笔中枢 {chan.bi_zss.length} · 段中枢 {chan.xd_zss.length}</p>
+            <p>趋势背驰 {chan.trend_bc.length} · 盘整背驰 {chan.pan_bc.length} · 买卖点候选 {chan.buy_points.length + chan.sell_points.length}</p>
+            {([...chan.buy_points, ...chan.sell_points]).length > 0 && <details className="text-xs text-muted">
+              <summary>展开买卖点依据</summary>
+              {[...chan.buy_points.map(signal => ({ ...signal, side: '买' })), ...chan.sell_points.map(signal => ({ ...signal, side: '卖' }))]
+                .sort((a, b) => b.dt.localeCompare(a.dt)).slice(0, 12).map((signal, index) => <p key={index}>
+                  {signal.dt.slice(0, 10)} · {signal.type}{signal.side}候选 · {formatPrice(signal.price)} · {signal.basis}
+                </p>)}
+            </details>}
+            <p className="text-xs text-muted">蓝线为笔，橙线为线段，橙色虚线为未完成线段，紫色上下沿为中枢。</p>
+          </div>}
+          {tab === 'elliott' && <div className="space-y-3 text-sm">
+            {wave ? <>
+              <label className={labelClass}>浪型方案
+                <select className={inputClass} value={scenario} onChange={e => setScenario(Number(e.target.value))}>
+                  {data.elliott.map((item, i) => <option key={i} value={i}>
+                    {i === 0 ? '主方案' : `备选 ${i}`} · {item.pattern} · {item.direction} · {item.status}
+                  </option>)}
+                </select>
+              </label>
+              <p>{wave.active_leg && `当前推演 ${wave.active_leg} 浪 · `}拐点确认 {wave.as_of} · 跨 {wave.degree.bars} 根 K 线 · 失效边界 {formatPrice(wave.invalidation)}</p>
+              {wave.subdivision.length > 0 && <p className="text-xs text-muted">
+                子浪 {wave.subdivision.map(item => `${item.leg}：${item.visible}/${item.expected} 段，${item.status}`).join(' · ')}
+              </p>}
+              {wave.targets.length > 0 && <p>投影目标 {wave.targets.map(item => `${item.ratio} → ${formatPrice(item.price)}`).join(' · ')}</p>}
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+                {wave.points.map(point => <span key={point.date}>{point.label} · {point.date} · {formatPrice(point.price)} · {point.confirmed_at} 确认</span>)}
+              </div>
+            </> : <p className="text-muted">当前样本没有通过规则的候选浪型。</p>}
+          </div>}
+          {tab === 'gann' && <div className="space-y-3 text-sm">
+            <form className="flex flex-wrap items-end gap-2" onSubmit={e => {
+              e.preventDefault()
+              setOptions(old => ({ ...old, anchor: anchorDraft || undefined,
+                anchor_side: anchorDraft ? side : undefined, price_per_bar: unitDraft ? Number(unitDraft) : undefined }))
+            }}>
+              <label className={labelClass}>锚点日期<input className={inputClass} type="date" value={anchorDraft} onChange={e => setAnchorDraft(e.target.value)} /></label>
+              <button className={buttonClass} type="button" aria-pressed={anchorPicking} onClick={() => setAnchorPicking(v => !v)}>
+                {anchorPicking ? '点击一根 K 线…' : '从图上选点'}
+              </button>
+              <label className={labelClass}>锚点<select className={inputClass} value={side} onChange={e => setSide(e.target.value as 'low' | 'high')}>
+                <option value="low">最低价</option><option value="high">最高价</option>
+              </select></label>
+              <label className={labelClass}>1×1 每根价格变化<input className={`${inputClass} w-24`} type="number" min="0.000001"
+                max="1000000" step="any" placeholder="自动" value={unitDraft} onChange={e => setUnitDraft(e.target.value)} /></label>
+              <button className={buttonClass} type="submit">应用</button>
+            </form>
+            {gann ? <>
+              <p>锚点 {gann.anchor.date} / {formatPrice(gann.anchor.price)} · 1×1 {formatPrice(gann.scale)} / 根 · 时价共振 {gann.confluence.active ? '进入窗口' : '未重合'}</p>
+              <p>时价方正参考价 {formatPrice(gann.price_time_square.price)} · 已走 {gann.elapsed_bars} 根</p>
+              <div className="grid gap-4 xl:grid-cols-2">
+                <table className="w-full text-left text-xs">
+                  <caption className="mb-1 text-left text-sm font-medium">九方图</caption>
+                  <thead><tr><th>角度</th><th>下方</th><th>上方</th></tr></thead>
+                  <tbody>{gann.square_of_nine.map(row => <tr key={row.angle}><td>{row.angle}°</td><td>{formatPrice(row.lower)}</td><td>{formatPrice(row.upper)}</td></tr>)}</tbody>
+                </table>
+                <table className="w-full text-left text-xs">
+                  <caption className="mb-1 text-left text-sm font-medium">时间窗口</caption>
+                  <thead><tr><th>步长</th><th>自然日</th><th>交易日</th><th>第 N 根</th></tr></thead>
+                  <tbody>{gann.time_windows.map(row => <tr key={row.count}><td>{row.count}</td><td>{row.calendar_date}</td><td>{row.session_date ?? '—'}</td><td>{row.bar_date ?? '—'}</td></tr>)}</tbody>
+                </table>
+              </div>
+              <p className="text-xs text-muted">区间八分位 {gann.range_divisions.map(row => formatPrice(row.price)).join(' · ')}</p>
+            </> : <p className="text-muted">暂无可确认的锚点或自动尺度，可手选锚点并填写 1×1 尺度。</p>}
+          </div>}
+        </>}
+      </div>
+    </section>
+  )
+}

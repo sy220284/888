@@ -23,7 +23,7 @@ def closed_through(now: datetime) -> date:
 
 
 @lru_cache(maxsize=12)
-def _calendar(venue: str, year: int):
+def calendar_days(venue: str, year: int):
     for preset in installed_calendar_presets():
         if any(item.venue_id == venue and item.year == year for item in preset.contents.years):
             return compile_calendar(
@@ -37,7 +37,7 @@ def session_near(day: date, symbol: str, now: datetime, step: int) -> date | Non
     # Stop at an unknown date rather than assuming it is a holiday.
     for offset in range(1, 32):
         target = day + timedelta(days=step * offset)
-        days = _calendar(venue, target.year)
+        days = calendar_days(venue, target.year)
         if not days:
             return None
         entry = days[(target - date(target.year, 1, 1)).days]

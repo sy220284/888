@@ -250,6 +250,57 @@ export interface LevelSeries {
   atr?: { stop_loss: (number | null)[]; take_profit: (number | null)[] }
 }
 
+export type TheoryPeriod = 'day' | 'week' | 'month'
+export interface TheoryRequest {
+  period: TheoryPeriod
+  as_of?: string
+  anchor?: string
+  anchor_side?: 'high' | 'low'
+  price_per_bar?: number
+  bi_standard?: '81' | '106'
+}
+interface TheoryPoint {
+  date: string
+  price: number
+  label: string
+  confirmed_at: string
+}
+export interface TheoryResult {
+  symbol: string
+  period: TheoryPeriod
+  cutoff: string
+  price_basis: string
+  latest_bar: string | null
+  bars: KlineRow[]
+  chan: {
+    fxs: unknown[]
+    bis: { start_dt: string; end_dt: string; start: number; end: number }[]
+    xds: { start: [string, number]; end: [string, number]; complete: boolean }[]
+    bi_zss: { start_dt: string; end_dt: string; zg: number; zd: number }[]
+    xd_zss: { start_dt: string; end_dt: string; zg: number; zd: number }[]
+    buy_points: { dt: string; type: number; price: number; basis: string }[]
+    sell_points: { dt: string; type: number; price: number; basis: string }[]
+    trend_bc: unknown[]
+    pan_bc: unknown[]
+  } | null
+  elliott: {
+    pattern: string; direction: string; status: string; as_of: string
+    degree: { bars: number; pivot_radius: number }; points: TheoryPoint[]
+    invalidation: number | null; active_leg: string | null; targets: { ratio: number; price: number }[]
+    subdivision: { leg: string; expected: number; visible: number; status: string }[]
+  }[]
+  gann: {
+    anchor: { date: string; price: number }
+    scale: number; elapsed_bars: number
+    fan: { ratio: string; price: number }[]
+    square_of_nine: { angle: number; lower: number | null; upper: number }[]
+    time_windows: { count: number; calendar_date: string; session_date: string | null; bar_date: string | null }[]
+    range_divisions: { ratio: number; price: number }[]
+    price_time_square: { price: number }
+    confluence: { active: boolean }
+  } | null
+}
+
 export interface StockLevels {
   levels: Record<LevelType, PriceLevel[]>
   close: number | null
@@ -4809,6 +4860,13 @@ export const api = {
   },
 
   // ===== 个股分析 =====
+  stockTheories: (symbol: string, options: TheoryRequest) => {
+    const query = new URLSearchParams({ symbol })
+    for (const [key, value] of Object.entries(options)) {
+      if (value !== undefined) query.set(key, String(value))
+    }
+    return request<TheoryResult>(`/api/stock-analysis/theories?${query}`)
+  },
   stockAnalysisLevels: (symbol: string, days = 120) =>
     request<StockLevels>(`/api/stock-analysis/levels?symbol=${encodeURIComponent(symbol)}&days=${days}`),
 

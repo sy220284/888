@@ -1,0 +1,149 @@
+import json
+from datetime import date, datetime, timedelta
+from math import sin
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import polars as pl
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.api.stock_analysis import router
+from app.indicators.elliott import Pivot, _correction_chain, _shape, confirmed_pivots
+from app.indicators.gann import gann_geometry
+from app.services.three_theories import _aggregate, analyze_three_theories
+
+NOW = datetime(2026, 11, 13, 16, tzinfo=ZoneInfo("Asia/Shanghai"))
+
+
+def bars(count=280):
+    return [
+        {"date": (NOW.date() - timedelta(days=count - index - 1)).isoformat(),
+         "open": p, "high": p + .2, "low": p - .2, "close": p}
+        for index in range(count)
+        for p in [20 + 4 * sin(index / 4) + 3 * sin(index / 23) + index / 90]
+    ]
+
+
+class Repo:
+    def __init__(self):
+        self.rows = bars()
+
+    def resolve_asset_type(self, symbol):
+        return "stock"
+
+    def get_backtest_raw_daily(self, symbols, start, end):
+        return pl.DataFrame([
+            {"date": date.fromisoformat(row["date"]),
+             **{f"raw_{key}": row[key] for key in ("open", "close", "high", "low")}}
+            for row in self.rows
+        ])
+
+
+def points(prices):
+    return [Pivot(i, price, bool(i % 2), i + 2) for i, price in enumerate(prices)]
+
+
+@pytest.mark.parametrize(("prices", "expected"), [
+    ([10, 14, 12, 22, 16, 26], "五浪推动"),
+    ([10, 14, 12, 15, 14.5, 23], None),
+    ([10, 20, 13, 19, 16, 18], "收敛三角调整"),
+    ([10, 15, 13, 18, 11, 23], "扩张三角调整"),
+    ([10, 15, 12, 18], "锯齿调整"),
+    ([10, 15, 9, 17], "扩张平台"),
+    ([10, 18, 13, 19, 16, 21], "倾斜三角"),
+])
+def test_wave_shapes(prices, expected):
+    names = {shape.name for shape in _shape(points(prices))}
+    assert (expected in names) if expected else not names
+
+
+def test_downward_impulse_mirrors_upward_rules():
+    prices = [30, 26, 28, 18, 24, 14]
+    pivots = [Pivot(i, price, not bool(i % 2), i + 2) for i, price in enumerate(prices)]
+    result = _shape(pivots)
+    assert [(shape.name, shape.invalidation) for shape in result] == [("五浪推动", 30)]
+
+
+def test_combination_requires_each_component_to_pass():
+    assert _correction_chain(points([10, 15, 12, 18, 15, 21, 18, 25])).name == "双重组合调整"
+    assert _correction_chain(points([10, 15, 12, 18, 15, 16, 9, 8])) is None
+
+
+def test_pivot_confirmation_and_snapshot_no_future_data():
+    history = bars()
+    pivots = confirmed_pivots(history, 4)
+    assert pivots
+    assert all(p.confirmed_at == p.index + 4 for p in pivots)
+    assert all(p.confirmed_at < len(history) for p in pivots)
+    cutoff = NOW.date() - timedelta(days=30)
+    repo = Repo()
+    prefix = analyze_three_theories(repo, "600000.SH", "day", NOW, cutoff)
+    repo.rows = [row for row in repo.rows if row["date"] <= cutoff.isoformat()]
+    assert prefix == analyze_three_theories(repo, "600000.SH", "day", NOW, cutoff)
+    assert prefix["chan"]["bis"] and prefix["chan"]["bi_zss"]
+    assert prefix["elliott"]
+    assert all(point["confirmed_at"] <= cutoff.isoformat()
+               for wave in prefix["elliott"] for point in wave["points"])
+    json.dumps(prefix, allow_nan=False)
+
+
+def test_gann_fan_scale_time_and_square_of_nine():
+    history = bars(20)
+    sessions = [date.fromisoformat(row["date"]) for row in history[::2]]
+    earlier = gann_geometry(history, 0, 100, 1, 2, sessions)
+    later = gann_geometry(history[:-2], 0, 100, 1, 2, sessions)
+    one = next(ray for ray in earlier["fan"] if ray["ratio"] == "1×1")
+    assert one["price"] == 138
+    assert later["price_time_square"]["price"] == 134
+    assert earlier["square_of_nine"][0]["upper"] == pytest.approx((10.25)**2)
+    window = earlier["time_windows"][0]
+    assert window["session_date"] == history[14]["date"]
+    assert window["calendar_date"] == window["bar_date"] == history[7]["date"]
+    assert gann_geometry(history, 1, 100, 1, 2, sessions)["time_windows"][0]["session_date"] is None
+
+
+def test_week_and_month_discard_unfinished_candle():
+    raw = [{**row, "date": date.fromisoformat(row["date"])} for row in bars(35)]
+    friday = NOW.date()
+    thursday = friday - timedelta(days=1)
+    monday = friday + timedelta(days=3)
+    closed = _aggregate(raw, "week", friday, [monday])
+    assert closed[-1]["date"] == friday
+    assert closed[-1]["open"] == raw[-5]["open"]
+    open_week = _aggregate(raw[:-1], "week", thursday, [friday])
+    assert open_week[-1]["date"] < thursday
+    assert _aggregate(raw, "month", friday, [monday])[-1]["date"].month == 10
+
+
+def test_api_parameters_and_real_calculation(monkeypatch):
+    monkeypatch.setattr("app.api.stock_analysis.cn_now", lambda: NOW)
+    app = FastAPI()
+    app.state.repo = Repo()
+    app.include_router(router)
+    client = TestClient(app)
+    path = "/api/stock-analysis/theories"
+
+    response = client.get(path, params={"symbol": "600000.SH", "anchor": "2026-11-05",
+                                        "anchor_side": "low", "price_per_bar": 1.25, "bi_standard": "106"})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["gann"]["anchor"]["date"] == "2026-11-05"
+    assert data["gann"]["scale"] == 1.25
+    assert data["chan"]["bi_standard"] == "106"
+    for query in (
+        {"anchor": "2026-11-05"}, {"as_of": "2026-11-14"}, {"price_per_bar": "nan"},
+        {"anchor": "2000-01-01", "anchor_side": "high"}, {"period": "minutes"},
+    ):
+        assert client.get(path, params={"symbol": "600000.SH", **query}).status_code == 422
+
+
+def test_assistant_reads_same_bounded_result(monkeypatch):
+    from app.custom.assistant.tools import _get_stock_theories
+
+    monkeypatch.setattr("app.market_time.cn_now", lambda: NOW)
+    result = _get_stock_theories({"symbol": "600000.SH"}, SimpleNamespace(repo=Repo()))
+    assert len(result["elliott"]) <= 3
+    assert len(result["chan"]["bis"]) <= 4
+    assert "bars" not in result

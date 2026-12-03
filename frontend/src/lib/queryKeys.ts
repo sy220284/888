@@ -158,6 +158,7 @@ export const QK = {
   instrumentNames:      (symbols: readonly string[]) =>
                          ['instrument-names', [...new Set(symbols)].sort().join(',')] as const,
   klineLatest:          (symbol: string) => ['kline-latest', symbol] as const,
+  stockTheories: (symbol: string, options: object) => ['stock-theories', symbol, options] as const,
   stockLevels:          (symbol: string, days?: number) => ['stock-levels', symbol, days ?? 120] as const,
   klineMinute:          (symbol: string, date: string) =>
                              ['kline-minute', symbol, date] as const,

@@ -413,6 +413,28 @@ def _daily_kline_chart_payload(symbol: str, name: str, rows: list[dict[str, Any]
     return {"kind": "daily_kline", "symbol": symbol, "name": name, "points": points[-120:]}
 
 
+def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    from app.market_time import cn_now
+    from app.services.three_theories import analyze_three_theories
+
+    symbol = _validate_symbol(args.get("symbol"))
+    period = args.get("period", "day")
+    if period not in ("day", "week", "month"):
+        raise ValueError("周期须为 day、week、month")
+    as_of = date.fromisoformat(args["as_of"]) if args.get("as_of") else None
+    result = analyze_three_theories(_require_repo(ctx), symbol, period, cn_now(), as_of=as_of)
+    structures = result.pop("chan")
+    result.pop("bars")
+    result["chan"] = (
+        {name: structures[name][-4:] for name in (
+            "bis", "xds", "bi_zss", "xd_zss", "trend_bc", "pan_bc", "buy_points", "sell_points",
+        )}
+        if structures else None
+    )
+    result["elliott"] = result["elliott"][:3]
+    return result
+
+
 def _get_stock_daily(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     repo = _require_repo(ctx)
     symbol = _validate_symbol(args.get("symbol"))
@@ -1361,6 +1383,7 @@ async def _sync_data(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
 _LOCAL_TOOLS: dict[str, Callable[[dict[str, Any], ToolContext], Any]] = {
     "get_stock_quote": _get_stock_quote,
     "get_stock_daily": _get_stock_daily,
+    "get_stock_theories": _get_stock_theories,
     "get_stock_analysis": _get_stock_analysis,
     "get_financials": _get_financials,
     "get_watchlist": _get_watchlist,
@@ -1422,6 +1445,16 @@ def _local_tool_schemas() -> list[dict[str, Any]]:
             {
                 "symbol": {"type": "string", "description": "证券代码, 如 600519.SH"},
                 "days": {"type": "integer", "description": "返回最近 N 个交易日 (10-500, 默认 60)"},
+            },
+            ["symbol"],
+        ),
+        _schema(
+            "get_stock_theories",
+            "读取以已收盘日线、周线或月线计算的缠论、波浪与江恩证据。日周线比较分别查询，按候选与确认日期解释。",
+            {
+                "symbol": {"type": "string", "description": "证券代码"},
+                "period": {"type": "string", "enum": ["day", "week", "month"]},
+                "as_of": {"type": "string", "description": "可选历史观察日期 YYYY-MM-DD"},
             },
             ["symbol"],
         ),
