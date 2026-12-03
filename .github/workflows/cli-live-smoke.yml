@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 12
     env:
       PYTHONUTF8: '1'
-      DATA_DIR: ${{ runner.temp }}/tsp-cli-smoke
+      DATA_DIR: /tmp/tsp-cli-smoke
       TICKFLOW_API_KEY: ''
       AI_API_KEY: ''
       AUTH_PASSWORD: ''
