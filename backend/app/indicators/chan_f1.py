@@ -1,0 +1,138 @@
+"""Lesson 84: construct the lowest *complete movement* from confirmed segments.
+
+Uses chan-lun-core 1.2.6's traced recursive partition, never promotes an
+individual stroke/segment. Confirmation is the first observed complete prefix.
+The window's initial segment premise is conditional on supplied history.
+"""
+from collections.abc import Iterable
+from hashlib import sha256
+import json
+
+from chan import ConfirmedMoveType, analyze_bars, confirm_level_up, find_xds, scan_strict_divergence, travel_force
+from chan.recurse import _level_up_traced
+
+
+def _segment_id(segment):
+    return json.dumps(["XD", str(segment.start_dt), str(segment.end_dt),
+                       segment.start_value, segment.end_value], ensure_ascii=False, separators=(",", ":"))
+
+
+def _snapshot(segment):
+    return (_segment_id(segment), segment.direction, segment.low, segment.high,
+            segment.mode, str(segment.evidence_dt))
+
+
+def _peripheral_separated(segments, spans, kind):
+    """Lesson 20: core separation alone cannot establish a same-level trend."""
+    ranges = []
+    for start, _, end in spans:
+        group = segments[start:end + 1]
+        direction = group[0].direction
+        same = [unit for unit in group if unit.direction == direction]
+        ranges.append((min(unit.low for unit in same), max(unit.high for unit in same)))
+    if kind == "up":
+        return all(left[1] < right[0] for left, right in zip(ranges, ranges[1:]))
+    if kind == "down":
+        return all(right[1] < left[0] for left, right in zip(ranges, ranges[1:]))
+    return True
+
+
+def freeze_f1(batches: Iterable, level="L1"):
+    """Consume cumulative confirmed-segment snapshots with observation times."""
+    previous = ()
+    frozen = []
+    segment_times = {}
+    last_observed = None
+    last_segments = []
+    for observed, segments in batches:
+        if last_observed is not None and observed <= last_observed:
+            raise ValueError("F1 观察时间必须严格递增")
+        last_observed = observed
+        segments = list(segments)
+        signatures = tuple(_snapshot(s) for s in segments)
+        if signatures[:len(previous)] != previous:
+            return [], [], "confirmed_segment_revision"
+        if any(not s.complete or not s.start_dt < s.end_dt <= observed for s in segments):
+            raise ValueError("F1 输入必须是已完成且当前可见的线段")
+        if any(a.end_dt != b.start_dt or a.end_value != b.start_value
+               for a, b in zip(segments, segments[1:])):
+            return [], [], "segment_discontinuity"
+        for s in segments:
+            segment_times.setdefault(_segment_id(s), observed)
+        last_segments = segments
+        if signatures == previous:
+            continue
+        previous = signatures
+        moves, traces = _level_up_traced(segments)
+        current = []
+        for move, spans in zip(moves, traces, strict=True):
+            if not move.complete:
+                break
+            if not _peripheral_separated(segments, spans, move.kind):
+                # A higher-level expansion needs its own construction. Do not
+                # call the affected interval a strict same-level trend.
+                break
+            group = segments[move.seg_start:move.seg_end + 1]
+            identity = json.dumps([level, _segment_id(group[0])], ensure_ascii=False)
+            current.append(ConfirmedMoveType(
+                identity, level, move.kind, move.direction, move.start_dt, move.end_dt,
+                group[0].start_value, group[-1].end_value, move.low, move.high, observed,
+                tuple(_segment_id(s) for s in group), tuple(_segment_id(s) for s in segments),
+                tuple(move.centers),
+            ))
+        # Only confirmation time/evidence may differ when the prefix grows.
+        def body(u):
+            return u[:10] + (u.unit_ids, u.centers)
+        if len(current) < len(frozen) or any(body(a) != body(b) for a, b in zip(current, frozen)):
+            return [], [], "completed_movement_revision"
+        frozen.extend(current[len(frozen):])
+    evidence = [{**s.to_dict(), "id": _segment_id(s), "confirmed_dt": str(segment_times[_segment_id(s)])}
+                for s in last_segments]
+    return frozen, evidence, "conditional_on_window_origin" if frozen else "insufficient_complete_structure"
+
+
+def analyze_f1(inputs, bi_standard="81", final_segments=None):
+    """Daily/weekly/minute bar labels define the close-observation model.
+
+    No claim of actual data-vendor publication times; no unfinished segment
+    can enter f1. Only the visible prefix is hashed and consumed.
+    """
+    if not inputs:
+        return {"status": "insufficient_complete_structure", "levels": [], "segments": []}
+    if final_segments is None:
+        result = analyze_bars(inputs, bi_standard=bi_standard)
+        final_segments = [s for s in find_xds(result.bis[:-1]) if s.complete]
+    # Replay only when a completed movement could exist; keep segment evidence
+    # even in the short case so no fake end-time confirmation is reported.
+    def batches():
+        for stop in range(1, len(inputs) + 1):
+            if stop == len(inputs):
+                segments = final_segments
+            else:
+                result = analyze_bars(inputs[:stop], bi_standard=bi_standard)
+                segments = [s for s in find_xds(result.bis[:-1]) if s.complete]
+            yield inputs[stop - 1]["dt"], segments
+    base, segments, status = freeze_f1(batches())
+    as_of = inputs[-1]["dt"]
+    levels = []
+    units = base
+    for i in range(1, 9):
+        if not units:
+            break
+        level = f"L{i}"
+        row = {"level": level, "movements": [u.to_dict() for u in units],
+               "next_level_scan": None}
+        levels.append(row)
+        if len(units) < 3 or i == 8:
+            break
+        next_level = f"L{i+1}"
+        row["next_level_scan"] = scan_strict_divergence(
+            units, as_of, next_level,
+            force_fn=lambda a, b: (travel_force(a), travel_force(b)),
+            force_method="unit_travel",
+        ).to_dict()
+        units = confirm_level_up(units, as_of, next_level)
+    return {"status": status, "origin": "window_start_unknown",
+            "confirmation_basis": "closed_bar_prefix_model",
+            "source_version": sha256(json.dumps(inputs, default=str, sort_keys=True).encode()).hexdigest(),
+            "segments": segments, "levels": levels}

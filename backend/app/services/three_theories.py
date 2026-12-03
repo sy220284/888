@@ -13,6 +13,7 @@ from chan import (
     find_gaps, find_kisses, find_ma_bc, find_xds, macd_below_zero, same_level_decompose, sma_series,
 )
 
+from app.indicators.chan_f1 import analyze_f1
 from app.indicators.elliott import confirmed_pivots, wave_analysis
 from app.indicators.elliott_top_down import top_down_analysis
 from app.indicators.gann import (
@@ -235,6 +236,7 @@ def analyze_three_theories(
     confirmed_segments = [segment for segment in find_xds(chan_result.bis[:-1]) if segment.complete]
     chan = chan_result.to_dict()
     chan["auxiliary"] = chan_auxiliary(inputs, chan_result)
+    chan["f1"] = analyze_f1(inputs, bi_standard, confirmed_segments)
     chan["segment_decomposition"] = {
         "basis": "已完成线段",
         "same_level": [move.to_dict() for move in same_level_decompose(confirmed_segments)],
