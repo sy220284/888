@@ -44,7 +44,7 @@ def guideline_score(pattern: str, prices: list[float], days: list[int], child_ki
         k2, k4 = (child_kinds[1], child_kinds[3]) if len(child_kinds) >= 4 else (None, None)
         components["alternation"] = (1. if k2 != k4 else min(depth, .25)) if k2 and k4 else depth
         weights["alternation"] = .2
-    if pattern == "五浪推动":
+    if pattern in ("五浪推动", "失败五浪", "失败五浪候选"):
         x, y = days[1::2], p[1::2]
         dx, dy = [v-mean(x) for v in x], [v-mean(y) for v in y]
         vx, vy = sum(v*v for v in dx), sum(v*v for v in dy)

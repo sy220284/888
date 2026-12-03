@@ -332,11 +332,9 @@ def wave_analysis(bars: Sequence[dict]) -> list[dict]:
                         if not invalidated:
                             record["invalidation"] = b.price
                             record["active_leg"] = "C"
-                            record["targets"] = [
-                                {"ratio": ratio, "price": b.price + sign * ratio * length}
-                                for ratio in (0.618, 1., 1.618)
-                                if b.price + sign * ratio * length > 0
-                            ]
+                            projected = calculate(start.price, a.price, "projection", (0.618, 1., 1.618),
+                                                  b.price, "up" if sign > 0 else "down")
+                            record["targets"] = [item for item in projected["values"] if item["price"] > 0]
                             scenarios.append(record)
     unique: dict[tuple, dict] = {}
     for record in sorted(scenarios, key=lambda item: (-item["score"], item["radius"])):

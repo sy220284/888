@@ -65,6 +65,7 @@ def test_top_down_rejects_wrong_direction_and_penalizes_mismatch():
                 "status": "价格形态候选", "targets": [], "score": score}
 
     parent = candidate(100, 110, "推动浪进行中", 1)
+    parent["points"][-1]["date"] = "2025-01-31"
     parent.update(active_leg="3", targets=[{"price": 150}], invalidation=100)
     ctx = derive_context(parent, "month")
     assert ctx["expected_class"] == "motive"
