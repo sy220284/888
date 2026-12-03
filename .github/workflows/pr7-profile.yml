@@ -1,0 +1,37 @@
+name: 三理论真实日线热点剖析
+on:
+  push:
+    branches: [test/pr7-paired-aa851f2]
+    paths: ['.github/workflows/pr7-profile.yml']
+permissions:
+  contents: read
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ARCHIVE_SHA: c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - run: cd backend && uv sync --extra dev --frozen
+      - name: 下载并核对同一行情包
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/input"
+          cd "$RUNNER_TEMP/input"
+          base=https://github.com/chenditc/investment_data/releases/download/2026-12-02
+          curl --fail --location --retry 3 --connect-timeout 30 --max-time 480 -o qlib_bin.tar.gz "$base/qlib_bin.tar.gz"
+          curl --fail --location --retry 3 --connect-timeout 30 -o qlib_bin.manifest.json "$base/qlib_bin.manifest.json"
+          printf '%s  %s\n' "$ARCHIVE_SHA" qlib_bin.tar.gz e8be5856369eabce7b0dde0d394d63ec5b5ce7bfbeadee73594e7597ec5d928f qlib_bin.manifest.json | sha256sum --check
+          test "$(stat -c %s qlib_bin.tar.gz)" = 573855585
+          python - <<'PY'
+          import tarfile, pathlib
+          with tarfile.open("qlib_bin.tar.gz", "r:gz") as archive:
+              members=archive.getmembers()
+              if any(pathlib.PurePosixPath(m.name).is_absolute() or ".." in pathlib.PurePosixPath(m.name).parts or not (m.isfile() or m.isdir()) for m in members):
+                  raise SystemExit("unsafe archive")
+              archive.extractall(filter="data")
+          PY
+      - working-directory: backend
+        run: uv run --frozen python scripts/profile_theory_daily.py "$RUNNER_TEMP/input/qlib_bin"
