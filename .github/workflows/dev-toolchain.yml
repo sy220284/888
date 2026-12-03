@@ -1,0 +1,111 @@
+name: 888 开发工具链
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 3 1,20 * *'
+  push:
+    branches: [main]
+    paths:
+      - 'tools/dev/**'
+      - '.github/workflows/dev-toolchain.yml'
+      - 'backend/uv.lock'
+      - 'backend/pyproject.toml'
+      - 'frontend/pnpm-lock.yaml'
+      - 'frontend/package.json'
+      - 'mcp-server/uv.lock'
+      - 'mcp-server/pyproject.toml'
+      - 'packages/**/pyproject.toml'
+  pull_request:
+    paths:
+      - 'tools/dev/**'
+      - '.github/workflows/dev-toolchain.yml'
+      - 'backend/uv.lock'
+      - 'backend/pyproject.toml'
+      - 'frontend/pnpm-lock.yaml'
+      - 'frontend/package.json'
+      - 'mcp-server/uv.lock'
+      - 'mcp-server/pyproject.toml'
+      - 'packages/**/pyproject.toml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-toolchain-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Load pinned versions and verify the artifact scripts
+        id: pins
+        run: |
+          set -euo pipefail
+          cat tools/dev/toolchain-versions.env >> "$GITHUB_OUTPUT"
+          for script in tools/dev/*.sh; do bash -n "$script"; done
+          python3 tools/dev/test-toolchain.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.pins.outputs.NODE_VERSION }}
+      - uses: astral-sh/setup-uv@v3
+        with:
+          version: ${{ steps.pins.outputs.UV_VERSION }}
+      - name: Build Linux x64 runtime and dependency artifacts
+        run: bash tools/dev/prepare-artifacts.sh "$RUNNER_TEMP/tsp-stage" "$RUNNER_TEMP/tsp-artifacts"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 888-toolchain-backend-part-01-linux-x64
+          path: ${{ runner.temp }}/tsp-artifacts/888-toolchain-backend-part-01-linux-x64
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 888-toolchain-backend-part-02-linux-x64
+          path: ${{ runner.temp }}/tsp-artifacts/888-toolchain-backend-part-02-linux-x64
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 888-toolchain-frontend-linux-x64
+          path: ${{ runner.temp }}/tsp-artifacts/888-toolchain-frontend-linux-x64
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 888-toolchain-mcp-linux-x64
+          path: ${{ runner.temp }}/tsp-artifacts/888-toolchain-mcp-linux-x64
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+
+  verify-artifacts:
+    runs-on: ubuntu-24.04
+    needs: package
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Confirm fresh environment lists four missing artifacts
+        run: |
+          python3 tools/dev/toolchain.py plan --profile full | python3 -c 'import json,sys; assert len(json.load(sys.stdin)["missing_artifacts"]) == 4'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: 888-toolchain-*-linux-x64
+          path: ${{ runner.temp }}/tsp-artifacts
+          merge-multiple: false
+      - name: Install, synchronize and verify from artifacts
+        env:
+          DEV888_ARTIFACTS_DIR: ${{ runner.temp }}/tsp-artifacts
+          DEV888_STATE_DIR: ${{ runner.temp }}/tsp-tools
+        run: |
+          set -euo pipefail
+          bash tools/dev/ai-toolchain.sh bootstrap --profile full
+          bash tools/dev/ai-toolchain.sh sync --profile full
+          bash tools/dev/ai-toolchain.sh verify --profile full
+          bash tools/dev/ai-toolchain.sh plan --profile full | python3 -c 'import json,sys; assert not json.load(sys.stdin)["missing_artifacts"]'
