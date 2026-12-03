@@ -376,25 +376,9 @@ A PR must not be merged if any of the following applies:
 
 ## 14. Contribution Licensing and Provenance
 
-This project uses a combination of **DCO (Developer Certificate of Origin) + contribution relicense grant**: at commit time you declare provenance and grant the maintainer the relicensing rights needed to change the license.
+In this repository (`sy220284/888`), contributors must have the right to submit their contributions under the applicable license. Ordinary Git commits are sufficient; no commit sign-off trailer or separate sign-off CI check is required.
 
-### 14.1 Every Commit Must Be DCO-Signed
-
-All commits must carry a `Signed-off-by` trailer declaring that you created the contribution, or have the right to submit it under the project's terms, and that you agree to the contribution licensing terms in this section:
-
-```bash
-git commit -s -m "fix(scope): description"
-```
-
-`-s` automatically appends a line (the name and email must match your Git configuration):
-
-```
-Signed-off-by: Your Name <you@example.com>
-```
-
-The full DCO statement is at <https://developercertificate.org/>. PRs without the sign-off will not be merged; the CI DCO check will block them.
-
-### 14.2 Contribution Relicense Grant
+### 14.1 Contribution Relicense Grant
 
 By submitting a contribution, you grant the project maintainer a **perpetual, irrevocable, worldwide, non-exclusive, royalty-free** copyright license permitting the maintainer to:
 
@@ -404,18 +388,18 @@ By submitting a contribution, you grant the project maintainer a **perpetual, ir
 
 You retain the copyright and attribution rights to your own contribution. This clause does not change your attribution rights and does not affect your independent use of your own contribution.
 
-> Why this is needed: the project plans to adopt AGPL-3.0 in a future version and may offer a commercial license (AGPL + commercial dual licensing). Without an explicit relicense grant, the maintainer could only distribute third-party contributions under the existing license and could not complete the license switch or dual licensing. DCO alone is insufficient to support this right, so this clause applies together with DCO.
+> Why this is needed: the project plans to adopt AGPL-3.0 in a future version and may offer a commercial license (AGPL + commercial dual licensing). Without an explicit relicense grant, the maintainer could only distribute third-party contributions under the existing license and could not complete the license switch or dual licensing.
 
-### 14.3 Boundary for Historical Contributions
+### 14.2 Boundary for Historical Contributions
 
 This section's terms **apply only to commits made after the effective date**:
 
 - Contributions already merged before that date remain licensed under the MIT license in effect at the time of their submission. **Historical versions remain MIT permanently** and will not be retroactively changed;
 - The maintainer will separately contact major historical contributors to sign the relicense grant. Parts that are not re-signed continue to be governed by MIT and do not affect the project's continued distribution of existing code under MIT.
 
-### 14.4 Cases Requiring a Formal CLA
+### 14.3 Cases Requiring a Formal CLA
 
-The following cases require a written CLA (individual ICLA or corporate CCLA); a DCO trailer alone is not enough:
+The following cases require a written CLA (individual ICLA or corporate CCLA):
 
 - The contribution is made within the scope of your employment duties (the company must sign a CCLA);
 - The contribution involves patents held by you or your employer;
@@ -423,10 +407,9 @@ The following cases require a written CLA (individual ICLA or corporate CCLA); a
 
 When needed, the maintainer will raise this in the PR and provide the text. Signed records are archived separately outside the repository.
 
-### 14.5 Pre-Commit Self-Check
+### 14.4 Pre-Commit Self-Check
 
-- [ ] The commit is DCO-signed with `git commit -s`;
-- [ ] The `Signed-off-by` name and email are real and match the Git commit identity;
+- [ ] The contributor has the right to submit the contribution under the applicable license;
 - [ ] If the contribution is employed-work or involves patents, this is stated in the PR.
 
 The measure of following this guide is not how much documentation is written, but whether: change scope is smaller, financial semantics have evidence, plugin boundaries are not bypassed, tests genuinely reproduce problems, review conclusions are actionable, and the same issue does not repeatedly cause rework.
@@ -814,25 +797,9 @@ PR 描述必须包含：
 
 ## 14. 贡献许可与来源声明
 
-本项目采用 **DCO（Developer Certificate of Origin）+ 贡献再许可授权**的组合：提交时声明来源，并授予维护者更换协议所需的再许可权。
+本仓库（`sy220284/888`）要求贡献者有权依据适用许可提交其贡献。普通 Git 提交即可，无须额外签署提交尾注或通过专门的签署检查。
 
-### 14.1 每次提交必须签署 DCO
-
-所有提交必须带 `Signed-off-by` 尾注，声明你创作了该贡献、或有权按本项目条款提交，并同意本节的贡献许可条款：
-
-```bash
-git commit -s -m "fix(scope): 说明"
-```
-
-`-s` 会自动追加一行（姓名与邮箱须与 Git 配置一致）：
-
-```
-Signed-off-by: 你的名字 <you@example.com>
-```
-
-DCO 完整声明见 <https://developercertificate.org/>。未签署的 PR 不予合并，CI 的 DCO 检查会拦下。
-
-### 14.2 贡献再许可授权
+### 14.1 贡献再许可授权
 
 提交贡献即表示你授予本项目维护者一项**永久、不可撤销、全球范围、非独占、免版税**的版权许可，允许维护者：
 
@@ -842,18 +809,18 @@ DCO 完整声明见 <https://developercertificate.org/>。未签署的 PR 不予
 
 你保留自己贡献的版权与署名权，本条款不改变你的署名权，也不影响你对自己贡献的独立使用。
 
-> 为什么需要这一条：项目计划在未来版本引入 AGPL-3.0，并可能提供商业许可（AGPL + 商业双授权）。若没有明确的再许可授权，维护者只能在现有协议下分发第三方贡献，无法完成协议切换与双授权。仅有 DCO 不足以支撑这一权利，因此本条与 DCO 同时适用。
+> 为什么需要这一条：项目计划在未来版本引入 AGPL-3.0，并可能提供商业许可（AGPL + 商业双授权）。若没有明确的再许可授权，维护者只能在现有协议下分发第三方贡献，无法完成协议切换与双授权。
 
-### 14.3 历史贡献的边界
+### 14.2 历史贡献的边界
 
 本节条款**仅对生效日之后的提交生效**：
 
 - 此前已合入的贡献仍按其提交时生效的 MIT 协议授权，**历史版本永久保持 MIT**，不会被追溯变更；
 - 维护者会另行联系主要历史贡献者补签再许可授权；未补签的部分继续按 MIT 生效，不影响项目继续以 MIT 分发既有代码。
 
-### 14.4 需要签署正式 CLA 的情形
+### 14.3 需要签署正式 CLA 的情形
 
-以下情形需要签署书面 CLA（个人 ICLA 或公司 CCLA），仅靠 DCO 尾注不够：
+以下情形需要签署书面 CLA（个人 ICLA 或公司 CCLA）：
 
 - 贡献属于你在雇主职责范围内完成的工作（须公司签署 CCLA）；
 - 贡献涉及你或雇主持有的专利；
@@ -861,10 +828,9 @@ DCO 完整声明见 <https://developercertificate.org/>。未签署的 PR 不予
 
 需要时由维护者在 PR 中提出并提供文本，签署记录归档在仓库外单独保存。
 
-### 14.5 提交前自检
+### 14.4 提交前自检
 
-- [ ] 提交已用 `git commit -s` 签署 DCO；
-- [ ] `Signed-off-by` 的姓名邮箱真实且与 Git 提交身份一致；
+- [ ] 贡献者有权依据适用许可提交贡献；
 - [ ] 若贡献受雇于公司或涉及专利，已在 PR 中说明。
 
 遵循本指南的衡量标准不是文档写得多，而是：改动范围更小、金融口径有证据、插件边界不被绕过、测试能真实复现问题、复审结论可执行，且相同问题不再反复返工。
