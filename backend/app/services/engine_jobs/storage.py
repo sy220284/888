@@ -151,7 +151,7 @@ class JobStore:
             ).fetchone()[0]
             if count >= 128:
                 raise JobError("RESOURCE_LIMIT", "研究任务等待队列已满")
-            table = "pinned_jobs" if plan.plan_version == "1.5" else "jobs"
+            table = "pinned_jobs" if plan.plan_version in ("1.5", "1.6") else "jobs"
             connection.execute(
                 f"INSERT INTO {table} VALUES (?,?,?,?)",
                 (

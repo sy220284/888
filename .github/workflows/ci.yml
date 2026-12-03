@@ -98,6 +98,9 @@ jobs:
       - name: 三理论专项规则与集成快速验收
         run: uv run --frozen pytest tests/test_three_theories.py tests/test_three_theories_depth.py tests/test_three_theories_regressions.py tests/test_theory_upstream_ports.py tests/test_gann_original_profiles.py tests/test_chan_f1.py tests/test_elliott_grammar.py tests/test_elliott_cross_period.py tests/test_theory_price_basis.py tests/test_theory_minute.py tests/test_theory_compute.py -q
 
+      - name: 三理论原生研究任务验收
+        working-directory: backend
+        run: uv run --frozen pytest tests/test_engine_jobs.py -k native_theory_scan -q
       - name: 后端全量测试
         run: uv run pytest tests -q
 

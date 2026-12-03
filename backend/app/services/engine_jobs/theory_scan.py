@@ -3,87 +3,24 @@ from datetime import datetime, time, timedelta
 from decimal import Context, localcontext
 from hashlib import sha256
 from pathlib import Path
-from typing import Annotated, Literal, Self
 
 import polars as pl
-from pydantic import Field, model_validator
 from tivelo_backtest.snapshot import PortableSnapshotReader
 from tivelo_contracts.artifacts import ArchiveFile
-from tivelo_contracts.base import CalendarDate, Contract, Digest, Key, UTCDateTime, fingerprint
+from tivelo_contracts.base import fingerprint
 from tivelo_contracts.data import BarQuery, HistoryQuery
 
 from app.market_time import CN_TZ
 from app.services.fs_utils import atomic_write_text
 from app.services.today_research import CLOSE_READY
 from .storage import JobError
-
-
-class TheoryInstrument(Contract):
-    instrument_id: Key
-    symbol: Annotated[str, Field(pattern=r"^[0-9]{6}\.(SH|SZ|BJ)$")]
-    asset: Literal["stock","etf","index"] = "stock"
-
-
-class TheoryScan(Contract):
-    instruments: tuple[TheoryInstrument,...] = Field(min_length=1,max_length=2000)
-    cutoffs: tuple[CalendarDate,...] = Field(min_length=1,max_length=100)
-    periods: tuple[Literal["day","week","month"],...] = ("day",)
-    price_basis: Literal["raw","qfq","hfq"] = "raw"
-    bi_standard: Literal["81","106","2007-09-18"] = "81"
-    knowledge: Literal["historical_versions","latest_reconstruction"] = "historical_versions"
-    known_at: UTCDateTime | None = None
-
-    @model_validator(mode="after")
-    def valid(self) -> Self:
-        ids = [i.instrument_id for i in self.instruments]
-        symbols = [i.symbol for i in self.instruments]
-        if len(set(ids)) != len(ids) or len(set(symbols)) != len(symbols):
-            raise ValueError("重复证券")
-        if tuple(sorted(set(self.cutoffs))) != self.cutoffs or len(set(self.periods)) != len(self.periods) or not self.periods:
-            raise ValueError("截面必须严格递增且周期唯一")
-        if len(self.instruments)*len(self.cutoffs)*len(self.periods) > 6000:
-            raise ValueError("一次任务最多6000个分析截面")
-        if self.knowledge == "latest_reconstruction":
-            if self.known_at is None or self.known_at < datetime.combine(self.cutoffs[-1], CLOSE_READY, CN_TZ):
-                raise ValueError("回溯重建必须指定不早于末截面收盘的档案可知时间")
-        elif self.known_at is not None:
-            raise ValueError("历史版本模式固定使用每个截面的收盘可知时间")
-        return self
-
-
-class TheoryScanContents(Contract):
-    snapshot_id: Digest
-    bundle_id: Digest
-    algorithm_sha256: Digest
-    request: TheoryScan
-    files: tuple[ArchiveFile,...]
-    observations: int
-
-    @model_validator(mode="after")
-    def complete(self) -> Self:
-        total=len(self.request.instruments)*len(self.request.cutoffs)*len(self.request.periods)
-        expected={"summary.json",*(f"evidence/{i:06d}.json" for i in range(total))}
-        if self.observations != total or {f.path for f in self.files} != expected or len(self.files)!=len(expected):
-            raise ValueError("三理论制品不完整")
-        return self
-
-
-class TheoryScanArchive(Contract):
-    format: Literal["tsp-theory-scan-v1"] = "tsp-theory-scan-v1"
-    archive_id: Digest
-    contents: TheoryScanContents
-
-    @model_validator(mode="after")
-    def coherent(self) -> Self:
-        if self.archive_id != fingerprint(self.contents):
-            raise ValueError("三理论制品摘要不一致")
-        return self
+from .theory_scan_models import TheoryScanArchive, TheoryScanContents
 
 
 def algorithm_digest():
     app = Path(__file__).resolve().parents[2]
     paths = sorted((app/"indicators").glob("*.py")) + sorted((app/"services").glob("theory*.py"))
-    paths += [app/"services"/"three_theories.py", app/"services"/"today_research.py", Path(__file__)]
+    paths += [app/"services"/"three_theories.py", app/"services"/"today_research.py", Path(__file__), Path(__file__).with_name("theory_scan_models.py")]
     h = sha256()
     for p in paths:
         h.update(str(p.relative_to(app)).encode()+b"\0"+p.read_bytes()+b"\0")

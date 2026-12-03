@@ -229,6 +229,10 @@ def read_published_report(store, job_id, node_id):
     report = ResearchReport.model_validate_json(read_document(store.path(archive.path)))
     if fingerprint(report) != archive.identity:
         raise JobError("ARTIFACT_CORRUPT", "已发布的研究报告已改变")
+    if report.execution.kind == "theory_scan":
+        execution = verify_completed(store,plan,node_id+".execute")
+        if execution != report.execution:
+            raise JobError("ARTIFACT_CORRUPT","三理论报告与执行摘要不一致")
     return report
 
 
