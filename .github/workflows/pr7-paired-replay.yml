@@ -1,4 +1,4 @@
-name: PR7 同机150标的性能与结果一致性
+name: PR7 整数规则优化同机150标的一致性复验
 on:
   push:
     branches: [test/pr7-paired-3527c32]
