@@ -6,6 +6,7 @@ from itertools import pairwise, product
 from math import log
 from datetime import datetime
 
+from app.indicators.elliott_grammar import geometry
 from app.indicators.elliott_guidelines import guideline_score, project_channels
 from app.indicators.wavecycle_targets import calculate
 
@@ -51,67 +52,60 @@ class Shape:
     developing: bool = False
 
 
-def _shape(points: Sequence[Pivot]) -> list[Shape]:
-    """Check price geometry after orienting the first leg upwards."""
+def _shape(points: Sequence[Pivot], bars: Sequence[dict] | None = None) -> list[Shape]:
+    """Enumerate display candidates under the recursive parser's price rules."""
     if len(points) < 3 or any(a.high == b.high for a, b in pairwise(points)):
         return []
     direction = 1 if points[1].high else -1
-    prices = [p.price * direction for p in points]
-    legs = [abs(a - b) for a, b in pairwise(prices)]
-    if any(leg <= 0 for leg in legs):
+    prices = [p.price for p in points]
+    oriented = [price * direction for price in prices]
+    if any((right - left) * (-1 if i % 2 else 1) <= 0
+           for i, (left, right) in enumerate(pairwise(oriented))):
         return []
-    a, b, c = prices[:3]
-    if b <= a or c >= b:
-        return []
+    a, b, c, *tail = oriented
+    extrema = None
+    if bars is not None:
+        extrema = [
+            (min(left.price, right.price, *(row["low"] for row in bars[left.index + 1:right.index])),
+             max(left.price, right.price, *(row["high"] for row in bars[left.index + 1:right.index])))
+            for left, right in pairwise(points)
+        ]
+
+    def check(kind):
+        return geometry(kind, prices, [p.index for p in points], extrema)
+
+    labels = ("0", "1", "2", "3", "4", "5")
     if len(points) == 3:
-        return [Shape("推动浪进行中", ("0", "1", "2"), a * direction, True)] if c > a else []
-    d = prices[3]
-    if d <= c:
-        return []
+        return [Shape("推动浪进行中", labels[:3], prices[0], True)] if c > a else []
+    d = tail[0]
     if len(points) == 4:
         shapes = []
-        retracement = (b - c) / (b - a)
-        if 0 < retracement < 0.9 and d > b:
+        if check("Z")["status"] == "geometry_pass":
             shapes.append(Shape("锯齿调整", ("0", "A", "B", "C")))
-        if retracement >= 0.9:
-            if c < a and d > b:
-                kind = "扩张平台"
-            elif c < a and a < d < b:
-                kind = "顺势平台"
-            elif c >= a and abs(d - b) <= (b - a) * 0.25:
-                kind = "普通平台"
-            else:
-                kind = None
-            if kind:
-                shapes.append(Shape(kind, ("0", "A", "B", "C")))
+        flat = check("F")
+        name = {"expanded": "扩张平台", "running": "顺势平台", "regular": "普通平台"}.get(flat.get("subtype"))
+        if flat["status"] != "invalid" and name:
+            shapes.append(Shape(name, ("0", "A", "B", "C")))
         if c > a and d > b:
-            shapes.append(Shape("推动浪进行中", ("0", "1", "2", "3"), a * direction, True))
+            shapes.append(Shape("推动浪进行中", labels[:4], prices[0], True))
         return shapes
-    e = prices[4]
-    if e >= d:
-        return []
     if len(points) == 5:
-        return [Shape("推动浪进行中", ("0", "1", "2", "3", "4"), b * direction, True)] if c > a and d > b and e > b else []
-    f = prices[5]
-    if f <= e:
-        return []
+        return [Shape("推动浪进行中", labels[:5], prices[1], True)] if c > a and d > b and tail[1] > b else []
     shapes = []
-    first, third, fifth = legs[0], legs[2], legs[4]
-    if c > a and d > b and e > c and third >= min(first, fifth):
-        impulse = ("0", "1", "2", "3", "4", "5")
-        if e > b:
-            name = "五浪推动" if f > d else "失败五浪候选"
-            shapes.append(Shape(name, impulse, a * direction))
-        elif e < b and f > d and (first > third > fifth or first < third < fifth):
-            shapes.append(Shape("倾斜三角", impulse, a * direction))
-    if b > d > f and c < e and e < f:
-        shapes.append(Shape("收敛三角调整", ("0", "A", "B", "C", "D", "E")))
-    if b < d < f and c > e:
-        shapes.append(Shape("扩张三角调整", ("0", "A", "B", "C", "D", "E")))
+    impulse = check("I")
+    if impulse["status"] == "geometry_pass":
+        name = "五浪推动" if impulse["subtype"] == "regular" else "失败五浪候选"
+        shapes.append(Shape(name, labels, prices[0]))
+    if any(check(kind)["status"] == "geometry_pass" for kind in ("L", "E")):
+        shapes.append(Shape("倾斜三角", labels, prices[0]))
+    triangle = check("T")
+    if triangle["status"] == "geometry_pass":
+        name = "扩张三角调整" if triangle["subtype"] == "expanding" else "收敛三角调整"
+        shapes.append(Shape(name, ("0", "A", "B", "C", "D", "E")))
     return shapes
 
 
-def _correction_chain(points: Sequence[Pivot]) -> Shape | None:
+def _correction_chain(points: Sequence[Pivot], bars: Sequence[dict] | None = None) -> Shape | None:
     """Join three-leg corrections using explicit connector legs."""
     direction = points[1].high
     for count in (2, 3):
@@ -123,7 +117,7 @@ def _correction_chain(points: Sequence[Pivot]) -> Shape | None:
             for i, size in enumerate(sizes):
                 part = points[offset:offset + size]
                 correction = ("0", "A", "B", "C") if size == 4 else ("0", "A", "B", "C", "D", "E")
-                if part[1].high != direction or not any(s.labels == correction for s in _shape(part)):
+                if part[1].high != direction or not any(s.labels == correction for s in _shape(part, bars)):
                     break
                 name = ("W", "Y", "Z")[i]
                 labels.extend(f"{name}{letter.lower()}" for letter in correction[1:-1])
@@ -310,7 +304,7 @@ def wave_analysis(bars: Sequence[dict]) -> list[dict]:
                     continue
                 points = pivots[end - count:end]
                 # Developing counts represent the current end of this swing scale.
-                shapes = _shape(points) if count <= 6 else [_correction_chain(points)]
+                shapes = _shape(points, bars) if count <= 6 else [_correction_chain(points, bars)]
                 for shape in shapes:
                     if shape is None or (shape.developing and end != len(pivots)):
                         continue

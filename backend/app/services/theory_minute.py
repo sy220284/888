@@ -43,33 +43,37 @@ def aggregate_minutes(rows, size, ratio=1.0):
     return result
 
 
-def read_minutes(repo, symbol, raw_history, history, size, session_count):
+def read_minutes(repo, symbol, raw_history, history, size, session_count, expected_days):
     asset = repo.resolve_asset_type(symbol)
     if asset not in ("stock","etf"):
         raise ValueError("分钟三理论分析目前支持股票与 ETF")
     if size not in PERIODS or type(session_count) is not int or not 1 <= session_count <= 20:
         raise ValueError("分钟周期无效或交易日数超出 1–20")
-    daily = raw_history[-session_count:]
+    daily = {row["date"]: row for row in raw_history}
     ratios = {r["date"]:r["close"] for r in history}
-    coverage = {"requested":len(daily),"complete":0,"used":0,"rows":[],"period_minutes":size,
+    coverage = {"requested":len(expected_days),"complete":0,"used":0,"rows":[],"period_minutes":size,
                 "session_limit":session_count,"bar_limit":420,"timezone":"Asia/Shanghai"}
-    if not daily:
-        return [],coverage
-    try:
-        frame = repo.get_minute_for_backtest([symbol],[r["date"] for r in daily],asset_type=asset)
-    except MinutePriceBasisError as exc:
-        coverage.update(status="unverified_minute_basis",reason=str(exc))
+    if not expected_days:
         return [],coverage
     groups = defaultdict(list)
-    for row in frame.to_dicts():
-        groups[local_stamp(row["datetime"]).date()].append(row)
+    available_days = [day for day in expected_days if day in daily]
+    if available_days:
+        try:
+            frame = repo.get_minute_for_backtest([symbol], available_days, asset_type=asset)
+        except MinutePriceBasisError as exc:
+            coverage.update(status="unverified_minute_basis", reason=str(exc))
+            return [], coverage
+        for row in frame.to_dicts():
+            groups[local_stamp(row["datetime"]).date()].append(row)
     result = []
     used = 0
-    for d in daily:
-        day = d["date"]
+    for day in expected_days:
+        d = daily.get(day)
         rows = session_minutes(groups[day])
         status = "complete"
-        if rows is None:
+        if d is None:
+            status = "missing_daily_bar"
+        elif rows is None:
             status = "incomplete_session"
         elif any(any(r.get(k) is None or not isfinite(r[k]) or r[k]<=0 for k in OHLC)
                  or not r["low"]<=min(r["open"],r["close"])<=max(r["open"],r["close"])<=r["high"]

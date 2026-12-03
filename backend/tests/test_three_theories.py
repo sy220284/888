@@ -209,3 +209,41 @@ def test_theories_use_raw_asset_volume(tmp_path, asset):
             assert _read_bars(repo, symbol, NOW.date(), NOW.date())[0]["volume"] == 1234.
     finally:
         repo.db.close()
+
+
+def test_completed_waves_use_the_same_hard_rules_as_the_recursive_parser():
+    assert "五浪推动" not in {shape.name for shape in _shape(points([100, 120, 110, 130, 122, 145]))}
+    downward = [Pivot(i, price, i % 2 == 0, i + 2) for i, price in enumerate([100, 80, 99, 75])]
+    assert "锯齿调整" in {shape.name for shape in _shape(downward)}
+
+
+def test_weekly_analysis_does_not_bridge_missing_session():
+    from app.services.three_theories import _complete_input
+
+    start = date(2026, 11, 2)
+    sessions = [start + timedelta(days=i) for i in range(15) if (start + timedelta(days=i)).weekday() < 5]
+    raw = [{"date": day, "open": 10, "high": 11, "low": 9, "close": 10}
+           for day in sessions[:-1] if day != sessions[2]]
+    rows, coverage = _complete_input(raw, "week", sessions[-2], sessions)
+    assert coverage["missing_dates"] == [sessions[2].isoformat()]
+    assert [row["date"] for row in _aggregate(rows, "week", sessions[-2], sessions)] == [sessions[-2]]
+
+
+def test_chan_fractal_coordinates_keep_all_matching_original_extrema():
+    from types import SimpleNamespace
+
+    from app.services.three_theories import _fractal_coordinate
+
+    stamps = [NOW + timedelta(days=i) for i in range(4)]
+    inputs = [{"dt": day, "high": high} for day, high in zip(stamps, [10, 12, 11, 10], strict=True)]
+    groups = [SimpleNamespace(dt=stamps[0], elements=[0]),
+              SimpleNamespace(dt=stamps[2], elements=[1, 2]),
+              SimpleNamespace(dt=stamps[3], elements=[3])]
+    fractal = SimpleNamespace(kind="top", value=12, bar_index=1)
+    coordinate = _fractal_coordinate(inputs, groups, fractal)
+    assert coordinate["date"] == stamps[1].isoformat()
+    assert coordinate["group_date"] == stamps[2].isoformat()
+    inputs[2]["high"] = 12
+    coordinate = _fractal_coordinate(inputs, groups, fractal)
+    assert coordinate["date"] is None
+    assert coordinate["source_dates"] == [day.isoformat() for day in stamps[1:3]]

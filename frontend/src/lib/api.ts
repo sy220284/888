@@ -308,7 +308,14 @@ interface ChanDecompositionMove {
   end_dt: string
   centers: [number, number][]
 }
+interface ChanExtremeCoordinate {
+  date: string | null
+  source_dates: string[]
+  group_date: string
+  right_group_date: string
+}
 export interface TheoryResult {
+  daily_coverage?: { status: string; calendar_start: string | null; missing_count: number; missing_dates: string[] }
   minute_coverage?: { requested: number; complete: number; used: number; status?: string; reason?: string; period_minutes: number; rows: { date: string; status: string; source_minutes: number }[] }
   symbol: string
   period: TheoryPeriod
@@ -318,7 +325,8 @@ export interface TheoryResult {
   bars: KlineRow[]
   chan: {
     fxs: unknown[]
-    bis: { start_dt: string; end_dt: string; start: number; end: number }[]
+    bis: { start_dt: string; end_dt: string; start: number; end: number
+      start_coordinate?: ChanExtremeCoordinate; end_coordinate?: ChanExtremeCoordinate }[]
     xds: { start: [string, number]; end: [string, number]; complete: boolean }[]
     bi_zss: { start_dt: string; end_dt: string; zg: number; zd: number }[]
     xd_zss: { start_dt: string; end_dt: string; zg: number; zd: number }[]
@@ -385,6 +393,7 @@ export interface TheoryResult {
     turns: { date: string; price: number; kind: string; confirmed_at: string }[]
     breaks: { date: string; direction: string; level: number; price: number }[]
     ambiguous_dates: string[]
+    ordered_outside_dates?: string[]
     reverse_comparison?: { status: string; price_exceeded: boolean | null; time_exceeded: boolean | null; structure_broken: boolean | null }
   }> | null
   gann_calendar_replay?: Record<'calendar' | 'session', {

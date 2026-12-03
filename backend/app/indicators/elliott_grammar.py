@@ -8,7 +8,6 @@ from fractions import Fraction
 from functools import lru_cache
 from itertools import product, pairwise
 
-from app.indicators.elliott import confirmed_pivots
 from app.indicators.elliott_guidelines import guideline_score
 
 PROFILE = "ew-888-cash-v1"
@@ -201,6 +200,8 @@ def validate_pattern(kind, prices, children, parent_role=None, times=None, extre
 
 def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True, beam_width=4, confirmed_lattice=None):
     """Search coherent trees on a shared fine-pivot lattice, not independent labels."""
+    from app.indicators.elliott import confirmed_pivots
+
     if pivot_limit<4 or budget<1 or beam_width<1:
         # The precise endpoint query may intentionally declare a too-small bound.
         if pivot_limit<1 or budget<1 or beam_width<1:

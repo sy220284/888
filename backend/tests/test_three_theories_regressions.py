@@ -118,3 +118,16 @@ def test_lesson91_chart_state_and_lesson108_frozen_fractal():
     assert result["state"]["phase"] == "completed"
     prefix = bars[:3]
     assert latest_fractal_formation(prefix,analyze_bars(prefix),"day")["state"]["phase"] == "constructing"
+
+
+def test_gann_outside_order_changes_which_extreme_confirms_the_turn():
+    bars = [{"date": str(i), "high": high, "low": low}
+            for i, (high, low) in enumerate([(10, 9), (11, 10), (12, 8)])]
+    high_first = gann_swing_indicator(bars, 1, {"2": "high_then_low"})
+    low_first = gann_swing_indicator(bars, 1, {"2": "low_then_high"})
+    assert high_first["direction"] == "down"
+    assert high_first["turns"] == [{"date": "2", "price": 12, "kind": "top", "confirmed_at": "2"}]
+    assert low_first["direction"] == "up"
+    assert [turn["price"] for turn in low_first["turns"]] == [11, 8]
+    assert high_first["ambiguous_dates"] == []
+    assert high_first["ordered_outside_dates"] == ["2"]

@@ -80,3 +80,11 @@ def test_automatic_chain_matches_upstream_force_rejection():
     assert result[0]["nested"]["levels"][0]["status"] == "force_not_declining"
     assert result[0]["nested"]["break_depth"] == 1
     assert result[0]["completion"]["complete"] is False
+
+
+def test_f1_rejects_evidence_beyond_observation():
+    import pytest
+
+    items = segments([10, 20, 12, 18, 25, 22, 15])
+    with pytest.raises(ValueError, match="当前可见"):
+        freeze_f1([(items[-1].end_dt, items)])

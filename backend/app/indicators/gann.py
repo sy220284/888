@@ -251,7 +251,9 @@ def price_time_squares(
     return output
 
 
-def gann_swing_indicator(bars: Sequence[dict], reversal_days: int) -> dict:
+def gann_swing_indicator(
+    bars: Sequence[dict], reversal_days: int, outside_orders: dict[str, str] | None = None,
+) -> dict:
     """Gann high/low swing-line core, with separate swing and structural break states.
 
     The 1/3-day rules use daily extrema, never close. Outside bars require intraday
@@ -266,6 +268,7 @@ def gann_swing_indicator(bars: Sequence[dict], reversal_days: int) -> dict:
     turns = []
     ambiguous = []
     ambiguity_evidence = []
+    ordered_dates = []
     breaks = []
     structural = None
     run_direction = None
@@ -275,7 +278,9 @@ def gann_swing_indicator(bars: Sequence[dict], reversal_days: int) -> dict:
         prev, row = bars[i - 1], bars[i]
         higher = row["high"] > prev["high"]
         lower = row["low"] < prev["low"]
-        if higher and lower:
+        order = (outside_orders or {}).get(row["date"]) if higher and lower else None
+        phases = {"high_then_low": ("up", "down"), "low_then_high": ("down", "up")}.get(order)
+        if higher and lower and phases is None:
             ambiguous.append(row["date"])
             ambiguity_evidence.append({"date": row["date"], "status": "intrabar_order_unknown",
                                        "high": row["high"], "low": row["low"],
@@ -286,47 +291,54 @@ def gann_swing_indicator(bars: Sequence[dict], reversal_days: int) -> dict:
             direction, extreme = None, None
             run_direction, run_length = None, 0
             continue
-        # W Chapter VII: establish three-day rise with both higher highs
-        # and higher lows; once established, reversals use opposite extremes.
-        if reversal_days == 3 and direction is None:
-            move = ("up" if higher and row["low"] > prev["low"] else
-                    "down" if lower and row["high"] < prev["high"] else None)
+        if phases is not None:
+            ordered_dates.append(row["date"])
+            # An outside day cannot establish the direction from a flat state
+            # in the three-day chart: both extrema have to move together.
+            if reversal_days == 3 and direction is None:
+                phases = ()
         else:
-            move = "up" if higher else "down" if lower else None
-        if move is None:
+            if reversal_days == 3 and direction is None:
+                move = ("up" if higher and row["low"] > prev["low"] else
+                        "down" if lower and row["high"] < prev["high"] else None)
+            else:
+                move = "up" if higher else "down" if lower else None
+            phases = (move,) if move else ()
+        if not phases:
             run_direction, run_length = None, 0
             continue
-        if move == run_direction:
-            run_length += 1
-        else:
-            run_direction, run_length = move, 1
-        price = row["high" if move == "up" else "low"]
-        if last_top is not None and higher and price > last_top and structural != "up":
-            structural = "up"
-            breaks.append({"date": row["date"], "direction": "up", "level": last_top, "price": price})
-        if last_bottom is not None and lower and price < last_bottom and structural != "down":
-            structural = "down"
-            breaks.append({"date": row["date"], "direction": "down", "level": last_bottom, "price": price})
-        if direction == move:
-            if (move == "up" and price > extreme["price"]) or (move == "down" and price < extreme["price"]):
-                extreme = {"date": row["date"], "price": price}
-            continue
-        if run_length < reversal_days:
-            continue
-        if extreme is not None:
-            turns.append({**extreme, "kind": "top" if direction == "up" else "bottom",
-                          "confirmed_at": row["date"]})
-            if direction == "up":
-                last_top = extreme["price"]
+        prior_top, prior_bottom = last_top, last_bottom
+        for move in phases:
+            if move == run_direction:
+                run_length += 1
             else:
-                last_bottom = extreme["price"]
-        direction = move
-        extreme = {"date": row["date"], "price": price}
+                run_direction, run_length = move, 1
+            price = row["high" if move == "up" else "low"]
+            level = prior_top if move == "up" else prior_bottom
+            crossed = level is not None and (price > level if move == "up" else price < level)
+            if crossed and structural != move:
+                structural = move
+                breaks.append({"date": row["date"], "direction": move, "level": level, "price": price})
+            if direction == move:
+                if (move == "up" and price > extreme["price"]) or (move == "down" and price < extreme["price"]):
+                    extreme = {"date": row["date"], "price": price}
+                continue
+            if run_length < reversal_days:
+                continue
+            if extreme is not None:
+                turns.append({**extreme, "kind": "top" if direction == "up" else "bottom",
+                              "confirmed_at": row["date"]})
+                if direction == "up":
+                    last_top = extreme["price"]
+                else:
+                    last_bottom = extreme["price"]
+            direction = move
+            extreme = {"date": row["date"], "price": price}
     return {
         "reversal_days": reversal_days, "direction": direction, "structural_break_direction": structural,
         "active_extreme": extreme, "last_top": last_top, "last_bottom": last_bottom,
         "turns": turns, "breaks": breaks, "ambiguous_dates": ambiguous,
-        "ambiguity_evidence": ambiguity_evidence,
+        "ambiguity_evidence": ambiguity_evidence, "ordered_outside_dates": ordered_dates,
         "reversal_run": {"direction": run_direction, "days": run_length},
         "scope": "daily_high_low_core",
     }

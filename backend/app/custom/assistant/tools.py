@@ -480,12 +480,12 @@ def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
     if result.get("gann_trend_indicators"):
         for indicator in result["gann_trend_indicators"].values():
             indicator["ambiguous_count"] = len(indicator["ambiguous_dates"])
-            for key in ("turns", "breaks", "ambiguous_dates", "ambiguity_evidence"):
+            for key in ("turns", "breaks", "ambiguous_dates", "ambiguity_evidence", "ordered_outside_dates"):
                 indicator[key] = indicator[key][-4:]
     if result.get("gann_intraday_evidence"):
         result["gann_intraday_evidence"]["rows"] = result["gann_intraday_evidence"]["rows"][-4:]
     if result.get("gann_weekly_trend"):
-        for key in ("turns", "breaks", "ambiguous_dates", "ambiguity_evidence"):
+        for key in ("turns", "breaks", "ambiguous_dates", "ambiguity_evidence", "ordered_outside_dates"):
             result["gann_weekly_trend"][key] = result["gann_weekly_trend"][key][-4:]
     if result.get("gann_calendar_replay"):
         for axis in result["gann_calendar_replay"].values():

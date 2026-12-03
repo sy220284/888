@@ -76,8 +76,22 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
     const markers: SeriesMarker<Time>[] = []
     if (tab === 'chan' && data?.chan) {
       const structures = data.chan
-      const strokes = structures.bis.flatMap(b => [{ date: b.start_dt, price: b.start }, { date: b.end_dt, price: b.end }])
-      series.push(line('strokes', strokes, '#60a5fa', 0, intraday))
+      const strokes = structures.bis.map(b => ({
+        start: b.start_coordinate ? b.start_coordinate.date : b.start_dt,
+        end: b.end_coordinate ? b.end_coordinate.date : b.end_dt,
+        startPrice: b.start,
+        endPrice: b.end,
+      }))
+      let path: { date: string; price: number }[] = []
+      for (const stroke of strokes) {
+        if (!stroke.start || !stroke.end) {
+          if (path.length) series.push(line(`strokes-${series.length}`, path, '#60a5fa', 0, intraday))
+          path = []
+          continue
+        }
+        path.push({ date: stroke.start, price: stroke.startPrice }, { date: stroke.end, price: stroke.endPrice })
+      }
+      if (path.length) series.push(line('strokes', path, '#60a5fa', 0, intraday))
       structures.xds.forEach((segment, i) => series.push(line(
         `segment-${i}`,
         [{ date: segment.start[0], price: segment.start[1] }, { date: segment.end[0], price: segment.end[1] }],
@@ -159,7 +173,11 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
         {result.isError && <div role="alert" className="flex gap-3 text-sm text-muted">
           {result.error.message}{options.anchor && <button className={buttonClass} onClick={() => changeWindow(options.period, options.as_of ?? '')}>清除锚点</button>}<button className={buttonClass} onClick={() => result.refetch()}>重试</button>
         </div>}
-        {data?.minute_coverage && <details className="text-xs space-y-1"><summary>分钟覆盖 · 连续完整 {data.minute_coverage.used} / {data.minute_coverage.requested} 日 · 最多420根</summary><p>{data.minute_coverage.reason}</p>{data.minute_coverage.rows.map(row => <p key={row.date}>{row.date} · {row.status === "complete" ? "完整" : row.status} · {row.source_minutes} 根</p>)}</details>}
+        {data?.minute_coverage && <details className="text-xs space-y-1"><summary>分钟覆盖 · 连续完整 {data.minute_coverage.used} / {data.minute_coverage.requested} 日 · 最多420根</summary><p>{data.minute_coverage.reason}</p>{data.minute_coverage.rows.map(row => <p key={row.date}>{row.date} · {row.status === "complete" ? "完整" : row.status === "missing_daily_bar" ? "缺少当日日 K" : row.status} · {row.source_minutes} 根</p>)}</details>}
+        {!!data?.daily_coverage?.missing_count && <p role="status" className="text-xs text-muted">
+          缺少 {data.daily_coverage.missing_count} 个已知交易日的日 K，仅分析最近缺口之后的完整行情。
+          最近缺失日 {data.daily_coverage.missing_dates.at(-1)}
+        </p>}
         {data?.bars.length === 0 && <p className="py-8 text-sm text-muted">截止当日没有可用的完整已收盘行情，请同步对应周期数据或调整回放日期。</p>}
         {tab === 'chan' && <StrictChanEvidence key={symbol} symbol={symbol} />}
         {data && data.bars.length > 0 && <>
@@ -175,6 +193,12 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               </select>
             </label>
             <p>分型 {chan.fxs.length} · 笔 {chan.bis.length} · 线段 {chan.xds.length} · 笔中枢 {chan.bi_zss.length} · 段中枢 {chan.xd_zss.length}</p>
+            {chan.bis.some(b => b.start_coordinate?.date === null || b.end_coordinate?.date === null) && <details className="text-xs text-muted">
+              <summary>查看笔端日期歧义</summary>
+              {chan.bis.flatMap(b => [b.start_coordinate, b.end_coordinate]).filter(
+                (point, index, points) => point?.date === null && points.findIndex(p => p?.group_date === point.group_date) === index,
+              ).map(point => point && <p key={point.group_date}>合并组 {point.group_date} · 原 K {point.source_dates.join('、') || '坐标待核'}</p>)}
+            </details>}
             <p>趋势背驰 {chan.trend_bc.length} · 盘整背驰 {chan.pan_bc.length} · 买卖点候选 {chan.buy_points.length + chan.sell_points.length}</p>
             {([...chan.buy_points, ...chan.sell_points]).length > 0 && <details className="text-xs text-muted">
               <summary>展开买卖点依据</summary>
@@ -313,7 +337,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               </> : <p>历史不足或校准区间无价格变动。</p>}
             </details>}
             {options.period === "day" && <label className={labelClass}><input type="checkbox" checked={options.verify_intraday ?? false} onChange={e => setOptions(old => ({...old, verify_intraday:e.target.checked}))}/>用原始分钟 K 核验双极值顺序</label>}
-            {data.gann_intraday_evidence && <details className="text-xs space-y-1" open><summary>日内顺序证据 · {data.gann_intraday_evidence.ordered_count ?? 0}/{data.gann_intraday_evidence.requested_count ?? 0}</summary><p>{data.gann_intraday_evidence.reason ?? data.gann_intraday_evidence.status}</p>{data.gann_intraday_evidence.rows.map(row => <p key={row.date}>{row.date} · {row.order === "high_then_low" ? "先高后低" : row.order === "low_then_high" ? "先低后高" : "顺序未能唯一确定"} · {row.status}</p>)}</details>}
+            {data.gann_intraday_evidence && <details className="text-xs space-y-1" open><summary>参与摆动计算的日内顺序证据 · {data.gann_intraday_evidence.ordered_count ?? 0}/{data.gann_intraday_evidence.requested_count ?? 0}</summary><p>{data.gann_intraday_evidence.reason ?? data.gann_intraday_evidence.status}</p>{data.gann_intraday_evidence.rows.map(row => <p key={row.date}>{row.date} · {row.order === "high_then_low" ? "先高后低" : row.order === "low_then_high" ? "先低后高" : "顺序未能唯一确定"} · {row.status}</p>)}</details>}
             {data.gann_weekly_trend && <p className="text-xs">已收盘周线主趋势 · {data.gann_weekly_trend.direction ?? "待确认"} · 结构突破 {data.gann_weekly_trend.structural_break_direction ?? "未确认"}</p>}
             {data.gann?.original_tools?.volume_observation && <p className="text-xs">当前量 / 前 {data.gann.original_tools.volume_observation.lookback} 根均量 · {data.gann.original_tools.volume_observation.ratio?.toFixed(2) ?? "数据不足"} 倍</p>}
             {data.gann?.original_tools?.angle_observations && <details className="space-y-1 text-xs"><summary>各角线独立触位与突破</summary>{data.gann.original_tools.angle_observations.map(ray => <p key={ray.ratio}>{ray.ratio} · {ray.position} · {ray.events.map(event => `${event.date} ${event.kind}`).join("；") || "暂无已观测事件"}</p>)}</details>}

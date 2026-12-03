@@ -34,3 +34,15 @@ def test_minute_extreme_order_needs_separate_unique_order_and_complete_session()
     assert extreme_order(day,minutes[1:])["order"] is None
     minutes[200]["high"] = 110
     assert extreme_order(day,minutes)["status"] == "intrabar_order_unknown"
+
+
+def test_adjustment_requires_a_record_effective_by_the_cutoff():
+    day = date(2025, 1, 2)
+    rows = [{"date": day, "open": 10., "high": 10., "low": 10., "close": 10., "volume": 10}]
+    with pytest.raises(ValueError, match="没有复权因子记录"):
+        project_prices(rows, [], "600000.SH", day, "qfq")
+    with pytest.raises(ValueError, match="没有复权因子记录"):
+        project_prices(rows, [{"trade_date":day+timedelta(days=1),"ex_factor":2.}], "600000.SH", day, "hfq")
+    result, evidence = project_prices(rows, [{"trade_date": day, "ex_factor": 1.}], "600000.SH", day, "qfq")
+    assert result == rows
+    assert evidence["events"] == 1

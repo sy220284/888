@@ -56,7 +56,8 @@ def freeze_f1(batches: Iterable, level="L1"):
         signatures = tuple(_snapshot(s) for s in segments)
         if signatures[:len(previous)] != previous:
             return [], [], "confirmed_segment_revision"
-        if any(not s.complete or not s.start_dt < s.end_dt <= observed for s in segments):
+        if any(not s.complete or s.evidence_dt is None
+               or not s.start_dt < s.end_dt <= s.evidence_dt <= observed for s in segments):
             raise ValueError("F1 输入必须是已完成且当前可见的线段")
         if any(a.end_dt != b.start_dt or a.end_value != b.start_value
                for a, b in zip(segments, segments[1:])):

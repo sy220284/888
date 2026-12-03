@@ -28,7 +28,7 @@ from app.indicators.gann_hilo_study import hilo_holdout
 from app.indicators.gann_original import original_analysis, reverse_swing_observation
 from app.indicators.gann_intraday import intraday_evidence
 from app.services.theory_price_basis import project_prices
-from app.services.today_research import VENUES, calendar_days, closed_through
+from app.services.today_research import CLOSE_READY, VENUES, calendar_days, closed_through
 
 from app.services.theory_minute import read_minutes
 
@@ -83,6 +83,30 @@ def _aggregate(rows: list[dict], period: Period, cutoff: date, sessions: list[da
             "volume": sum(row["volume"] for row in batch) if all(row.get("volume") is not None for row in batch) else None,
         })
     return result
+
+
+def _complete_input(rows: list[dict], period: Period, cutoff: date, sessions: list[date]):
+    """Do not join two structures across an unexplained exchange-session gap."""
+    seen = {row["date"] for row in rows}
+    missing = [day for day in sessions if rows and rows[0]["date"] <= day <= cutoff and day not in seen]
+    if period in ("week", "month"):
+        # If the current period is open, a gap in it cannot invalidate older
+        # closed periods. It will be checked when the period becomes eligible.
+        next_session = next((day for day in sessions if day > cutoff), None)
+        current = _period_key(cutoff, period)
+        if next_session is None or _period_key(next_session, period) == current:
+            missing = [day for day in missing if _period_key(day, period) != current]
+        if missing:
+            edge = _period_key(missing[-1], period)
+            rows = [row for row in rows if _period_key(row["date"], period) > edge]
+    elif missing:
+        rows = [row for row in rows if row["date"] > missing[-1]]
+    return rows, {
+        "status": "truncated_at_missing_session" if missing else "checked" if seen.intersection(sessions) else "unverified",
+        "calendar_start": sessions[0].isoformat() if sessions else None,
+        "missing_count": len(missing),
+        "missing_dates": [day.isoformat() for day in missing[-20:]],
+    }
 
 
 def _read_bars(repo, symbol: str, start: date, end: date) -> list[dict]:
@@ -167,6 +191,19 @@ def _gap_snapshot(gap, inputs: list[dict]) -> dict:
     return {**gap.to_dict(), **classification}
 
 
+def _fractal_coordinate(inputs: list[dict], new_bars, fractal) -> dict:
+    group = new_bars[fractal.bar_index]
+    column = "high" if fractal.kind == "top" else "low"
+    matches = [inputs[i]["dt"].isoformat() for i in group.elements if inputs[i][column] == fractal.value]
+    right = new_bars[fractal.bar_index + 1]
+    return {
+        "group_date": group.dt.isoformat(),
+        "source_dates": matches,
+        "date": matches[0] if len(matches) == 1 else None,
+        "right_group_date": right.dt.isoformat(),
+    }
+
+
 def chan_auxiliary(inputs: list[dict], chan_result) -> dict:
     """Original-lesson auxiliary rules; all observations use the same closed prefix."""
     closes = [row["close"] for row in inputs]
@@ -239,7 +276,7 @@ def analyze_three_theories(
         start = start.replace(day=1)
     # The exchange calendar only affects period closing and session projections.
     # Interpret its publication times at the replay cutoff.
-    calendar_now = datetime.combine(end, datetime.max.time(), tzinfo=now.tzinfo) if as_of and end < cutoff else now
+    calendar_now = min(now, datetime.combine(end, CLOSE_READY, tzinfo=now.tzinfo)) if as_of else now
     sessions = visible_sessions(symbol, end - timedelta(days=480), calendar_now)
     # Read once across the longest horizon, then preserve each period's
     # previous input bounds for independent candidates and shared context.
@@ -254,14 +291,21 @@ def analyze_three_theories(
         history, basis_meta = project_prices(raw_history, factors, symbol, end, price_basis)
         basis_label = ("前复权" if price_basis == "qfq" else "后复权") + "（当前档案按截止日生效事件重算）"
     coverage = None
+    input_rows, daily_coverage = _complete_input(
+        [row for row in history if row["date"] >= start], period, end, sessions,
+    )
     if period == "minute":
-        rows, coverage = read_minutes(repo, symbol, raw_history, history, minutes, session_count)
+        # Keep the requested calendar slots even if an entire day has no daily bar.
+        expected = sorted({row["date"] for row in raw_history}.union(
+            day for day in sessions if raw_history and raw_history[0]["date"] <= day <= end
+        ))[-session_count:]
+        rows, coverage = read_minutes(repo, symbol, raw_history, history, minutes, session_count, expected)
         basis_label = basis_label.replace("原始日 K", "原始分钟 K")
     else:
-        rows = _aggregate([row for row in history if row["date"] >= start], period, end, sessions)[-420:]
+        rows = _aggregate(input_rows, period, end, sessions)[-420:]
     bars = [{**row, "date": row["date"].isoformat()} for row in rows]
     payload = {"symbol": symbol, "period": period, "cutoff": end.isoformat(), "price_basis": basis_label, "price_basis_evidence": basis_meta,
-               "latest_bar": bars[-1]["date"] if bars else None, "bars": bars,
+               "latest_bar": bars[-1]["date"] if bars else None, "bars": bars, "daily_coverage": daily_coverage,
                "chan": None, "elliott": [], "elliott_grammar": None, "elliott_cross_period": None, "elliott_top_down": None, "gann": None, "gann_timing_replay": None,
                "gann_calendar_replay": None, "gann_trend_indicators": None, "gann_weekly_trend": None, "gann_intraday_evidence": None, "gann_angle_holdout": None, "gann_hilo_holdout": None}
     if coverage is not None:
@@ -276,6 +320,12 @@ def analyze_three_theories(
     chan_result = analyze_bars(inputs, bi_standard=bi_standard)
     confirmed_segments = [segment for segment in find_xds(chan_result.bis[:-1]) if segment.complete]
     chan = chan_result.to_dict()
+    coordinates = {fx.bar_index: _fractal_coordinate(inputs, chan_result.new_bars, fx) for fx in chan_result.fxs}
+    for item, fx in zip(chan["fxs"], chan_result.fxs, strict=True):
+        item["coordinate"] = coordinates[fx.bar_index]
+    for item, stroke in zip(chan["bis"], chan_result.bis, strict=True):
+        item["start_coordinate"] = coordinates[stroke.start_index]
+        item["end_coordinate"] = coordinates[stroke.end_index]
     chan["auxiliary"] = chan_auxiliary(inputs, chan_result)
     chan["fractal_formation"] = latest_fractal_formation(inputs, chan_result, period)
     chan["tail_state"] = tail_state(chan_result)
@@ -304,7 +354,8 @@ def analyze_three_theories(
             boundary = boundary.replace(day=1)
         elif other == "week":
             boundary -= timedelta(days=boundary.weekday())
-        aggregate = _aggregate([row for row in history if row["date"] >= boundary], other, end, sessions)[-420:]
+        complete, _ = _complete_input([row for row in history if row["date"] >= boundary], other, end, sessions)
+        aggregate = _aggregate(complete, other, end, sessions)[-420:]
         other_bars = [{**row, "date": row["date"].isoformat()} for row in aggregate]
         period_counts[other] = wave_analysis(other_bars)
         period_bars[other] = other_bars
@@ -320,7 +371,7 @@ def analyze_three_theories(
         for higher, lower in (("month", "week"), ("week", "day"))]}
     payload["elliott_top_down"] = top_down_analysis(period_counts)
     if period != "day" and payload["elliott_grammar"]["candidates"]:
-        daily_axis = [{**row, "date": row["date"].isoformat()} for row in history]
+        daily_axis = [{**row, "date": row["date"].isoformat()} for row in input_rows]
         payload["elliott_cross_period"] = reconcile_candidates(
             payload["elliott_grammar"]["candidates"], period, daily_axis,
         )
@@ -329,20 +380,25 @@ def analyze_three_theories(
     if period == "day":
         payload["gann_angle_holdout"] = angle_holdout(bars)
         payload["gann_hilo_holdout"] = hilo_holdout(bars)
+        orders = {}
+        if verify_intraday:
+            dates = {row["date"] for previous, row in pairwise(bars)
+                     if row["high"] > previous["high"] and row["low"] < previous["low"]}
+            evidence = intraday_evidence(repo, symbol, raw_history, dates)
+            payload["gann_intraday_evidence"] = evidence
+            # Within a session, a positive adjustment factor preserves the order.
+            orders = {row["date"]: row["order"] for row in evidence["rows"] if row["status"] == "ordered"}
         payload["gann_trend_indicators"] = {
-            "minor": gann_swing_indicator(bars, 1), "main": gann_swing_indicator(bars, 3),
+            name: gann_swing_indicator(bars, days, orders) for name, days in (("minor", 1), ("main", 3))
         }
         for indicator in payload["gann_trend_indicators"].values():
             indicator["reverse_comparison"] = reverse_swing_observation(bars, indicator)
         # GN-T03: closed weekly chart retains an independent primary trend.
         payload["gann_weekly_trend"] = gann_swing_indicator(period_bars["week"], 1)
-        if verify_intraday:
-            dates = set().union(*(indicator["ambiguous_dates"] for indicator in payload["gann_trend_indicators"].values()))
-            payload["gann_intraday_evidence"] = intraday_evidence(repo, symbol, raw_history, dates)
         payload["gann_calendar_replay"] = gann_calendar_replay(
             bars,
             lambda anchor, confirmed: visible_sessions(
-                symbol, anchor, datetime.combine(confirmed, datetime.max.time(), tzinfo=now.tzinfo),
+                symbol, anchor, datetime.combine(confirmed, CLOSE_READY, tzinfo=now.tzinfo),
             ),
         )
     return payload

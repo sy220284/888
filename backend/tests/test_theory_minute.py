@@ -78,3 +78,41 @@ def test_minutes_all_three_engines_and_cutoff(monkeypatch):
     assert response.status_code==200,response.text
     assert len(response.json()["bars"])==16
     assert client.get("/api/stock-analysis/theories",params={"symbol":"600000.SH","period":"minute","minutes":7}).status_code==422
+
+
+def test_missing_whole_day_breaks_minute_suffix():
+    repo = Repo()
+    repo.days[0] -= timedelta(days=1)
+    repo.rows = [row for day in repo.days for row in minute_rows(day)]
+    result = analyze_three_theories(repo, "600000.SH", "minute", NOW, minutes=5, session_count=3)
+    assert [row["status"] for row in result["minute_coverage"]["rows"]] == [
+        "complete", "missing_daily_bar", "complete",
+    ]
+    assert result["minute_coverage"]["used"] == 1
+    assert all(bar["date"].startswith(DAY.isoformat()) for bar in result["bars"])
+
+
+def test_daily_service_feeds_verified_minute_order_to_gann_swing():
+    repo = Repo()
+    repo.days.insert(0, DAY - timedelta(days=2))
+    for day, high, low in zip(repo.days, [10., 11., 12.], [9., 10., 8.], strict=True):
+        center = (high + low) / 2
+        session = [{**row, "high": center, "low": center} for row in minute_rows(day)]
+        session[10]["high"] = high
+        session[200]["low"] = low
+        if day == DAY:
+            repo.rows = session
+
+    def daily(*args, **kwargs):
+        return pl.DataFrame({
+            "date": repo.days, "raw_open": [9.5, 10.5, 10.], "raw_close": [9.5, 10.5, 10.],
+            "raw_high": [10., 11., 12.], "raw_low": [9., 10., 8.], "raw_volume": [100., 100., 100.],
+        })
+
+    repo.get_backtest_raw_daily = daily
+    daily_only = analyze_three_theories(repo, "600000.SH", "day", NOW)
+    assert daily_only["gann_trend_indicators"]["minor"]["ambiguous_dates"] == [DAY.isoformat()]
+    verified = analyze_three_theories(repo, "600000.SH", "day", NOW, verify_intraday=True)
+    assert verified["gann_intraday_evidence"]["ordered_count"] == 1
+    assert verified["gann_trend_indicators"]["minor"]["direction"] == "down"
+    assert verified["gann_trend_indicators"]["minor"]["turns"][0]["price"] == 12

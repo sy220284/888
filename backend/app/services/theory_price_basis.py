@@ -30,8 +30,10 @@ def project_prices(rows, events, symbol, cutoff, mode):
     factor_version = sha256(json.dumps(records, default=str, sort_keys=True).encode()).hexdigest()
     meta = {"mode": mode, "anchor": cutoff.isoformat(), "events": len(records),
             "factor_version": factor_version, "availability": "effective_date_only_current_archive"}
-    if not rows or not records:
+    if not rows:
         return rows, meta
+    if not records:
+        raise ValueError("该标的在分析截止日之前没有复权因子记录，请先同步或选择不复权")
     total = prod(unique.values())
     if not isfinite(total) or total <= 0:
         raise ValueError("累计复权因子超出数值范围")
