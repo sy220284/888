@@ -1,0 +1,105 @@
+name: PR7 历史行情数据包归档
+on:
+  push:
+    branches: [feat/three-theory-analysis]
+    paths: ['.github/workflows/pr7-market-archive.yml']
+permissions:
+  contents: write
+concurrency:
+  group: pr7-market-archive-20261202
+  cancel-in-progress: false
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE_TAG: '2026-12-02'
+      ARCHIVE_TAG: 'pr7-market-data-20261202'
+      ARCHIVE_SHA: 'c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3'
+      MANIFEST_SHA: 'e8be5856369eabce7b0dde0d394d63ec5b5ce7bfbeadee73594e7597ec5d928f'
+    steps:
+      - name: 下载原始归档并核对发布摘要
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pr7-market-data"
+          cd "$RUNNER_TEMP/pr7-market-data"
+          base="https://github.com/chenditc/investment_data/releases/download/$SOURCE_TAG"
+          curl --fail --location --retry 3 --connect-timeout 30 --max-time 480 -o qlib_bin.tar.gz "$base/qlib_bin.tar.gz"
+          curl --fail --location --retry 3 --connect-timeout 30 -o qlib_bin.manifest.json "$base/qlib_bin.manifest.json"
+          printf '%s  %s\n' "$ARCHIVE_SHA" qlib_bin.tar.gz "$MANIFEST_SHA" qlib_bin.manifest.json | sha256sum --check
+          test "$(stat -c %s qlib_bin.tar.gz)" = 573855585
+          test "$(stat -c %s qlib_bin.manifest.json)" = 511
+          curl --fail --location --retry 3 --connect-timeout 30 -o validate_archive.py https://raw.githubusercontent.com/chenditc/investment_data/1114a57210c59cf0a13d69ec07465e1e73137cbc/qlib/validate_archive.py
+          python validate_archive.py --archive qlib_bin.tar.gz --manifest qlib_bin.manifest.json --expected-tag "$SOURCE_TAG" --require-publishable
+      - name: 实际归档覆盖范围审计
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pr7-market-data"
+          python - <<'PY'
+          import collections, json, tarfile, pathlib, os
+          counts = collections.Counter()
+          fields = collections.Counter()
+          symbols = set()
+          dates = []
+          intervals = []
+          with tarfile.open("qlib_bin.tar.gz", "r|gz") as archive:
+              for member in archive:
+                  parts = pathlib.PurePosixPath(member.name).parts
+                  if not member.isfile():
+                      continue
+                  if member.name == "qlib_bin/calendars/day.txt":
+                      dates = archive.extractfile(member).read().decode().splitlines()
+                  elif member.name == "qlib_bin/instruments/all.txt":
+                      intervals = [row.split() for row in archive.extractfile(member).read().decode().splitlines() if row.strip()]
+                  elif len(parts) == 4 and parts[:2] == ("qlib_bin", "features"):
+                      symbols.add(parts[2].upper())
+                      fields[parts[3]] += 1
+          if not dates or dates[-1] != os.environ["SOURCE_TAG"] or not intervals or not symbols:
+              raise SystemExit("归档缺少日历、证券名录或行情数据")
+          for symbol in symbols:
+              counts[symbol[:2]] += 1
+          report = {"source": "chenditc/investment_data", "release": os.environ["SOURCE_TAG"],
+                    "archive_sha256": os.environ["ARCHIVE_SHA"], "calendar_start": dates[0],
+                    "calendar_end": dates[-1], "calendar_days": len(dates),
+                    "feature_symbols": len(symbols), "exchange_prefix_counts": dict(counts),
+                    "instrument_intervals": len(intervals),
+                    "instrument_unique_symbols": len({row[0] for row in intervals}),
+                    "instrument_intervals_ending_before_target": sum(row[2] < dates[-1] for row in intervals),
+                    "feature_fields": dict(sorted(fields.items())),
+                    "note": "证券名录含指数等；早于截止日的区间不等同于退市。数据版权与公开再分发授权待确认。"}
+          pathlib.Path("coverage.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+          print(json.dumps(report, ensure_ascii=False, indent=2))
+          PY
+      - name: 保存原始文件至 PR7 关联的非公开草稿 Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/pr7-market-data"
+          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s --arg tag "$ARCHIVE_TAG" '[.[][] | select(.tag_name == $tag)]')
+          test "$(jq length <<< "$existing")" -le 1
+          if test "$(jq length <<< "$existing")" = 0; then
+            release=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$ARCHIVE_TAG" -f target_commitish="$GITHUB_SHA" -f name="PR7 A股历史行情归档 2026-12-02" -F draft=true -f body="关联 PR #7。上游 chenditc/investment_data Release 2026-12-02 原始归档及校验清单，另附实际覆盖范围审计。仅限仓库维护者研究访问；行情数据再分发授权待确认，保持草稿。")
+          else
+            release=$(jq '.[0]' <<< "$existing")
+          fi
+          test "$(jq -r .draft <<< "$release")" = true
+          rid=$(jq -r .id <<< "$release")
+          upload=$(jq -r .upload_url <<< "$release" | cut -d '{' -f1)
+          for file in qlib_bin.tar.gz qlib_bin.manifest.json coverage.json; do
+            digest="sha256:$(sha256sum "$file" | cut -d ' ' -f1)"
+            size=$(stat -c %s "$file")
+            assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/$rid/assets?per_page=100")
+            old=$(jq -c --arg name "$file" '.[] | select(.name == $name)' <<< "$assets")
+            if test -n "$old"; then
+              jq -e --arg digest "$digest" --argjson size "$size" '.state == "uploaded" and .size == $size and .digest == $digest' <<< "$old"
+            else
+              result=$(curl --fail-with-body --silent --show-error --connect-timeout 30 --max-time 600 -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" -H "Accept: application/vnd.github+json" --data-binary "@$file" "$upload?name=$file")
+              jq -e --arg digest "$digest" --argjson size "$size" '.state == "uploaded" and .size == $size and .digest == $digest' <<< "$result"
+            fi
+          done
+          gh api "repos/$GITHUB_REPOSITORY/releases/$rid" | jq -e --arg tag "$ARCHIVE_TAG" '.draft == true and .tag_name == $tag'
+          gh api "repos/$GITHUB_REPOSITORY/releases/$rid/assets?per_page=100" | jq '[.[] | {name,size,digest,state}]'
+          echo "PR7 数据归档 Release ID: $rid" >> "$GITHUB_STEP_SUMMARY"
