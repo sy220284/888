@@ -281,6 +281,7 @@ export interface WaveSubdivision {
   children?: WaveSubdivision[]
 }
 export interface GrammarWave {
+  score?: number
   family: string; status: string; subtype: string | null; direction: string; confirmed_at: string
   endpoints: { date: string; price: number; confirmed_at: string }[]
   compatible_parent_roles: string[]; children: GrammarWave[]
@@ -363,7 +364,7 @@ export interface TheoryResult {
     fib_zones?: { low: number; high: number; score: number; kind: string; contributions: { label: string; ratio: number }[] }[]
     channels?: { kind: string; origin: string; slope: number; baseline: number; parallel: number; target_date: string | null; target_low: number | null; target_high: number | null }[]
   }[]
-  elliott_grammar?: { profile: string; search_bounded: boolean; partitions_examined: number; primary: GrammarWave | null; root_role: string; candidates: GrammarWave[]; candidate_count: number } | null
+  elliott_grammar?: { profile: string; search_bounded: boolean; partitions_examined: number; combinations_examined?: number; beam_width?: number; beam_pruned?: boolean; budget_exhausted?: boolean; primary: GrammarWave | null; root_role: string; candidates: GrammarWave[]; candidate_count: number } | null
   elliott_cross_period?: { period: TheoryPeriod; family: string; status: string; reason: string; bounded: boolean; confirmed_at: string; endpoints: { period_date: string; date: string | null; price: number; status: string }[]; legs: { start: { date: string; price: number }; end: { date: string; price: number }; candidate_count: number; recursive_count: number; chosen: GrammarWave | null }[] } | null
   elliott_top_down?: {
     counts: { period: TheoryPeriod; candidate_index: number | null; pattern: string | null; direction: string | null; status: string; points: TheoryPoint[] }[]

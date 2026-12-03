@@ -9,6 +9,7 @@ from functools import lru_cache
 from itertools import product, pairwise
 
 from app.indicators.elliott import confirmed_pivots
+from app.indicators.elliott_guidelines import guideline_score
 
 PROFILE = "ew-888-cash-v1"
 R = ("Z", "F", "T", "MZ", "CMB")
@@ -198,11 +199,17 @@ def validate_pattern(kind, prices, children, parent_role=None, times=None, extre
             "reason":None if parent_role is not None else "parent_role_unknown"}
 
 
-def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True):
+def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True, beam_width=4):
     """Search coherent trees on a shared fine-pivot lattice, not independent labels."""
+    if pivot_limit<4 or budget<1 or beam_width<1:
+        # The precise endpoint query may intentionally declare a too-small bound.
+        if pivot_limit<1 or budget<1 or beam_width<1:
+            raise ValueError("搜索边界必须为正")
     all_pivots=confirmed_pivots(bars,1)
     pivots=all_pivots[-pivot_limit:]
     examined=0
+    combinations=0
+    beam_pruned=False
     bounded=len(all_pivots)>pivot_limit
     if endpoint_query is not None:
         def match(pivot, endpoint):
@@ -216,7 +223,18 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     exhausted=False
     def node(kind, indices, result, children):
         points=[pivots[i] for i in indices]
+        names={"I":"五浪推动","L":"倾斜三角","E":"倾斜三角","Z":"锯齿调整",
+               "F":{"regular":"普通平台","expanded":"扩张平台","running":"顺势平台"}.get(result["subtype"],"普通平台"),
+               "T":"扩张三角调整" if result["subtype"]=="expanding" else "收敛三角调整"}
+        own=guideline_score(names.get(kind,""),[p.price for p in points],
+                            [p.index-points[0].index for p in points],
+                            [c["family"] for c in children]).get("score",.5)
+        # NexusHero: own score 70%, average child score 30%. Leaf
+        # geometry has no confirmed substructure, so neutral child evidence.
+        child_score=sum(c["score"] for c in children)/len(children) if children else .5
+        score=.7*own+.3*child_score
         return {"family":kind,"status":result["status"],"subtype":result["subtype"],
+                "score":round(score,6),"own_score":own,"child_score":child_score,
                 "degree": {"first_index":points[0].index,"last_index":points[-1].index,"pivot_span":indices[-1]-indices[0]},
                 "confirmed_at":max([bars[max(x.confirmed_at for x in points)]["date"],
                                     *[child["confirmed_at"] for child in children]]),
@@ -231,98 +249,124 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         interior=bars[x.index+1:y.index]
         return (min([x.price,y.price]+[v["low"] for v in interior]),
                 max([x.price,y.price]+[v["high"] for v in interior]))
-    def partitions(a,b,n):
+    def partitions(a,b,n,min_leg):
         if n==1:
-            if (b-a)%2==1:
+            if b-a>=min_leg and (b-a)%2==1:
                 yield (a,b)
             return
-        for mid in range(a+1,b-n+2,2):
-            for rest in partitions(mid,b,n-1):
+        for mid in range(a+min_leg,b-min_leg*(n-1)+1,2):
+            for rest in partitions(mid,b,n-1,min_leg):
                 yield (a,*rest)
+
+    def rank(candidate):
+        return (candidate["status"]!="recursive_pass",candidate["status"]=="review_only",
+                -candidate["score"],-candidate["degree"]["last_index"],candidate["degree"]["first_index"])
+
+    def retain(best,candidate):
+        nonlocal beam_pruned
+        identity=(candidate["family"],tuple(p["date"] for p in candidate["endpoints"]),
+                  tuple(c["family"] for c in candidate["children"]))
+        if any(key==identity for key,_ in best):
+            return
+        best.append((identity,candidate))
+        best.sort(key=lambda pair:rank(pair[1]))
+        if len(best)>beam_width:
+            best.pop()
+            beam_pruned=True
+
     @lru_cache(None)
     def parse(kind,a,b,final=True):
-        nonlocal examined,exhausted
+        nonlocal examined,combinations,exhausted
         if exhausted or b-a<3 or (b-a)%2==0:
-            return None
-        best=None
+            return ()
+        best=[]
+        def kept():
+            return tuple(c for _,c in best)
         for count in (3,5):
             templates=child_templates(kind,count,final)
             if not templates or count>b-a:
                 continue
-            for indices in partitions(a,b,count):
-                examined+=1
-                if examined>budget:
+            # Preserve the project's strict leaf-grain contract: mixed
+            # unresolved single legs cannot count as recursive proof.
+            if b-a!=count and b-a<3*count:
+                continue
+            min_leg=1 if b-a==count else 3
+            for indices in partitions(a,b,count,min_leg):
+                if examined+combinations>=budget:
                     exhausted=True
-                    return best
+                    return kept()
+                examined+=1
                 pts=[pivots[i] for i in indices]
                 result=geometry(kind,[x.price for x in pts],[x.index for x in pts],
                                 [interval(x,y) for x,y in pairwise(indices)])
                 if result["status"]=="invalid":
                     continue
                 if b-a==count:
-                    if kind in ("MZ","CMB"):
-                        continue
-                    candidate=node(kind,indices,{**result,"status":"review_only" if result["status"]=="review_only" else "leaf_grain"},[])
-                    if best is None:
-                        best=candidate
-                    continue
-                if any(y-x<3 for x,y in pairwise(indices)):
+                    if kind not in ("MZ","CMB"):
+                        retain(best,node(kind,indices,{**result,"status":"review_only" if result["status"]=="review_only" else "leaf_grain"},[]))
                     continue
                 for template in templates:
                     choices=[]
                     for j,((x,y),options) in enumerate(zip(pairwise(indices),template,strict=True)):
-                        # E is only allowed at the last action component of a compound correction.
                         child_final=final and (kind not in ("MZ","CMB") or j==count-1)
                         options=tuple(k for k in options if k!="E" or child_final)
-                        found=[c for k in options if (c:=parse(k,x,y,child_final)) is not None
-                               and c["status"]!="review_only"]
+                        found=[]
+                        for k in options:
+                            # For a fixed family, interval and parent slot,
+                            # the highest-ranked child is sufficient for the
+                            # parent's geometry/grammar and weighted score.
+                            eligible=[c for c in parse(k,x,y,child_final) if c["status"]!="review_only"]
+                            if eligible:
+                                found.append(eligible[0])
+                            if exhausted:
+                                return kept()
                         if not found:
                             break
                         choices.append(found)
                     if len(choices)!=count:
                         continue
                     for children in product(*choices):
+                        if examined+combinations>=budget:
+                            exhausted=True
+                            return kept()
+                        combinations+=1
                         kinds=tuple(c["family"] for c in children)
                         if not valid_children(kind,kinds,final):
                             continue
-                        if kind=="I" and result["subtype"] in ("short","touch") and kinds[-1]!="I":
-                            continue
-                        # A leaf I has only price geometry, so its truncation remains conditional.
-                        if kind=="I" and result["subtype"] in ("short","touch") and children[-1]["status"]=="leaf_grain":
+                        if kind=="I" and result["subtype"] in ("short","touch") and (
+                                kinds[-1]!="I" or children[-1]["status"]=="leaf_grain"):
                             continue
                         candidate=node(kind,indices,{**result,"status":
                             "review_only" if result["status"]=="review_only" else "recursive_pass"},list(children))
-                        if best is None or best["status"]=="leaf_grain":
-                            best=candidate
-                        if best["status"]=="recursive_pass":
-                            return best
-        return best
+                        retain(best,candidate)
+        return kept()
+
     candidates=[]
     if endpoint_query is not None and len(pivots)>=4:
+        # Keep one best candidate for every family for cross-period
+        # reconciliation, so a common family cannot crowd others out.
         for kind in families:
-            candidate=parse(kind,0,len(pivots)-1,final)
-            if candidate:
-                candidates.append(candidate)
+            cell=parse(kind,0,len(pivots)-1,final)
+            if cell:
+                candidates.append(cell[0])
             if exhausted:
                 break
     for end in (() if endpoint_query is not None else range(len(pivots)-1,max(-1,len(pivots)-4),-1)):
-        # Most recent endpoints, short intervals first so children are reusable.
         for start in range(end-3,-1,-2):
             for kind in families:
-                candidate=parse(kind,start,end,final)
-                if candidate:
-                    candidates.append(candidate)
+                candidates.extend(parse(kind,start,end,final))
                 if exhausted:
                     break
             if exhausted:
                 break
         if exhausted:
             break
-    candidates.sort(key=lambda c:(c["status"]!="recursive_pass",
-                                  c["status"]=="review_only"))
+    candidates.sort(key=rank)
     return {"profile":PROFILE,"pivot_radius":1,"pivot_count":len(pivots),
-            "search_bounded":bounded or exhausted,"partitions_examined":min(examined,budget),
+            "search_bounded":bounded or exhausted or beam_pruned,"partitions_examined":examined,
+            "combinations_examined":combinations,"beam_width":beam_width,"beam_pruned":beam_pruned,
+            "budget_exhausted":exhausted,
             "primary":None,"root_role":"unknown","leaf_policy":"geometry_only_at_finest_pivot_grain",
             "candidates":candidates[:12],
             "candidate_count":len(candidates),
-            "selection":"conditional_candidates_at_declared_leaf_grain"}
+            "selection":"ranked_conditional_candidates_at_declared_leaf_grain"}

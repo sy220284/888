@@ -48,3 +48,23 @@ def test_parent_role_and_compound_restrictions():
     assert valid_children("T",["Z","Z","MZ","Z","Z"])
     assert not valid_children("T",["T","Z","Z","Z","Z"])
     assert validate_pattern("I",[100,120,109,144,130,150],None)["status"]=="insufficient"
+
+
+def test_grammar_beam_is_ranked_deterministic_and_budgeted():
+    from datetime import date,timedelta
+    from app.indicators.elliott_grammar import parse_wave_grammar
+    prices = [100,120,110,140,130,150,125,138,110,125,105,140,130,155,141,160,135,145,120,132,115]
+    bars = [{"date":(date(2025,1,1)+timedelta(days=i)).isoformat(),
+             "high":p+.1,"low":p-.1,"close":p} for i,p in enumerate(prices)]
+    result = parse_wave_grammar(bars,budget=1000)
+    assert result == parse_wave_grammar(bars,budget=1000)
+    assert result["partitions_examined"]+result["combinations_examined"]<=1000
+    assert result["candidates"]
+    def rank(c):
+        return (c["status"]!="recursive_pass",c["status"]=="review_only",-c["score"],
+                -c["degree"]["last_index"],c["degree"]["first_index"])
+    assert result["candidates"] == sorted(result["candidates"],key=rank)
+    assert all(0<=c["score"]<=1 for c in result["candidates"])
+    bounded = parse_wave_grammar(bars,budget=1)
+    assert bounded["budget_exhausted"]
+    assert bounded["search_bounded"]

@@ -44,7 +44,7 @@ const familyNames: Record<string, string> = { I: '推动', L: '领先倾斜', E:
 const grammarNames: Record<string, string> = { recursive_pass: '可观测递归语法通过', leaf_grain: '最细粒度价格结构', review_only: '研究待核' }
 function GrammarTree({ node }: { node: GrammarWave }) {
   return <details className="ml-1 border-l border-border pl-2 text-xs">
-    <summary className="cursor-pointer">{familyNames[node.family] ?? node.family} · {node.subtype ?? '未分型'} · {grammarNames[node.status] ?? node.status} · {node.endpoints[0]?.date}—{node.endpoints.at(-1)?.date}</summary>
+    <summary className="cursor-pointer">{familyNames[node.family] ?? node.family} · {node.subtype ?? '未分型'} · {grammarNames[node.status] ?? node.status}{node.score != null ? ` · 排序 ${(node.score*100).toFixed(1)}` : ""} · {node.endpoints[0]?.date}—{node.endpoints.at(-1)?.date}</summary>
     <p className="text-muted">证据就绪 {node.confirmed_at} · 可用父位 {node.compatible_parent_roles.join(' / ')}</p>
     <p>{node.endpoints.map(p => `${p.date} ${formatPrice(p.price)}`).join(' → ')}</p>
     {node.children.map((child, i) => <GrammarTree key={i} node={child} />)}
@@ -236,7 +236,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
             {data.elliott_cross_period && <details className="space-y-2 text-xs rounded-md border border-border/60 p-3" open><summary>粗周期 → 原始日线精确端点复核</summary><p>{data.elliott_cross_period.status === "exact_direct_children" ? "直接子浪语法及日线端点吻合" : "直接子浪证据待确认"} · {data.elliott_cross_period.bounded ? "搜索范围受限" : "已检查当前候选"}</p>{data.elliott_cross_period.endpoints.map((point,i) => <p key={i}>{point.period_date} → {point.date ?? "实际转折日未唯一确定"} · {formatPrice(point.price)}</p>)}{data.elliott_cross_period.legs.map((leg,i) => <div key={i}><p>{leg.start.date}—{leg.end.date} · {leg.recursive_count} 个递归候选</p>{leg.chosen && <GrammarTree node={leg.chosen} />}</div>)}</details>}
             {data.elliott_grammar && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
               <summary className="cursor-pointer font-medium">原著规则递归浪树</summary>
-              <p className="text-muted">候选 {data.elliott_grammar.candidate_count} · 已检查分割 {data.elliott_grammar.partitions_examined} · {data.elliott_grammar.search_bounded ? '限定范围搜索' : '当前范围搜索'} · {data.elliott_grammar.primary ? '主数已确认' : '父位待证，保留备选'}</p>
+              <p className="text-muted">候选 {data.elliott_grammar.candidate_count} · 已检查分割 {data.elliott_grammar.partitions_examined} / 组合 {data.elliott_grammar.combinations_examined ?? 0} · {data.elliott_grammar.search_bounded ? '限定范围搜索' : '当前范围搜索'} · {data.elliott_grammar.primary ? '主数已确认' : '父位待证，保留备选'}</p>
               {data.elliott_grammar.candidates.map((node, i) => <GrammarTree node={node} key={i} />)}
             </details>}
             {data.elliott_top_down && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
