@@ -30,6 +30,7 @@ function WaveTree({ rows }: { rows: WaveSubdivision[] }) {
     {rows.map(row => <li key={row.leg}>
       {row.leg} · {row.pattern ? `${row.pattern} · ${row.status}` : row.status} · 观察到 {row.visible} 段，规则要求 {row.expected} 段
       {row.search_bounded && ' · 压缩候选搜索'}
+      {row.recursive_status && ` · ${row.recursive_status}`}
       {!!row.points?.length && <div>{row.points.map(p => `${p.label} ${p.date} ${formatPrice(p.price)}`).join(' · ')}</div>}
       {!!row.children?.length && <WaveTree rows={row.children} />}
     </li>)}
@@ -240,6 +241,18 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                   {data.gann_timing_replay.windows.map((row, i) => <p key={i}>{row.count} 根 · {row.target} {row.hit ? '命中' : '未命中'} · 对照 {row.baseline} {row.baseline_hit ? '命中' : '未命中'}</p>)}
                 </div>
               </> : <p className="text-muted">留后区间内可同时验证的窗口不足。</p>}
+            </details>}
+            {data.gann_calendar_replay && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs">
+              <summary className="cursor-pointer font-medium">自然日与交易日留后对照</summary>
+              <p className="text-muted">使用锚点确认时已经公开的交易日历。自然日非交易日顺延；缺少行情或日历的窗口不计入命中率。</p>
+              {(['calendar', 'session'] as const).map(axis => {
+                const row = data.gann_calendar_replay![axis]
+                const name = axis === 'calendar' ? '自然日' : '交易日'
+                return <div key={axis} className="space-y-1">
+                  <p>{name} · {row.samples ? `江恩 ${row.hits}/${row.samples} · 后移 ${row.baseline_shift_units} ${name}对照 ${row.baseline_hits}/${row.samples}` : '可验证窗口不足'} · 缺失窗口 {row.unavailable_pairs} · 独立目标日 {row.unique_target_dates}</p>
+                  <div className="max-h-28 overflow-auto">{row.windows.map((item, i) => <p key={i}>{item.count} {name} · {item.target} {item.hit ? '命中' : '未命中'} · 对照 {item.baseline} {item.baseline_hit ? '命中' : '未命中'}</p>)}</div>
+                </div>
+              })}
             </details>}
             {gann ? <>
               <p>锚点 {gann.anchor.date} / {formatPrice(gann.anchor.price)} · 1×1 {formatPrice(gann.scale)} / 根 · 时价共振 {gann.confluence.active ? '进入窗口' : '未重合'}</p>

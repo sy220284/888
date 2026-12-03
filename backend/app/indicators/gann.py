@@ -1,6 +1,7 @@
 """Gann geometry with explicit price units, bar counts and calendar axes."""
 
-from collections.abc import Sequence
+from bisect import bisect_left
+from collections.abc import Callable, Sequence
 from datetime import date, timedelta
 from math import sqrt
 
@@ -110,6 +111,74 @@ def gann_timing_replay(bars: Sequence[dict], radius: int = 4) -> dict:
         "baseline_hit_rate": baseline_hits / samples if samples else None,
         "windows": windows[-24:],
     }
+
+
+def gann_calendar_replay(
+    bars: Sequence[dict], sessions_at: Callable[[date, date], Sequence[date]], radius: int = 4,
+) -> dict:
+    """Compare natural-day and exchange-session offsets, using the calendar known at confirmation.
+
+    Calendar targets on non-session dates map to the first published session on or
+    after the target. Missing market bars are excluded, not silently moved.
+    The five-unit baseline shift uses the same axis as the target.
+    """
+    from app.indicators.elliott import pivot_events
+
+    dates = [date.fromisoformat(bar["date"]) for bar in bars]
+    positions = {day: i for i, day in enumerate(dates)}
+    events = list(pivot_events(bars, radius))
+    turns = {point.index for point in events}
+    holdout = len(bars) * 3 // 5
+    tolerance, shift = 2, 5
+    counts = (7, 14, 21, 28, 45, 60)
+    results = {}
+    for axis in ("calendar", "session"):
+        windows = []
+        unavailable = 0
+        for point in events:
+            if point.confirmed_at < holdout:
+                continue
+            anchor, confirmed = dates[point.index], dates[point.confirmed_at]
+            sessions = list(sessions_at(anchor, confirmed))
+            if anchor not in sessions:
+                unavailable += len(counts)
+                continue
+            start = sessions.index(anchor)
+
+            def target(count: int) -> date | None:
+                if axis == "session":
+                    index = start + count
+                else:
+                    index = bisect_left(sessions, anchor + timedelta(days=count))
+                return sessions[index] if index < len(sessions) else None
+
+            for count in counts:
+                a, b = target(count), target(count + shift)
+                if a not in positions or b not in positions:
+                    unavailable += 1
+                    continue
+                ia, ib = positions[a], positions[b]
+                if ia == ib or ia - tolerance <= point.confirmed_at or ib + tolerance + radius >= len(bars):
+                    continue
+                windows.append({
+                    "anchor": anchor.isoformat(), "confirmed_at": confirmed.isoformat(), "count": count,
+                    "target": a.isoformat(), "baseline": b.isoformat(),
+                    "hit": any(i in turns for i in range(ia - tolerance, ia + tolerance + 1)),
+                    "baseline_hit": any(i in turns for i in range(ib - tolerance, ib + tolerance + 1)),
+                })
+        samples = len(windows)
+        hits = sum(w["hit"] for w in windows)
+        baseline_hits = sum(w["baseline_hit"] for w in windows)
+        results[axis] = {
+            "axis": axis, "holdout_start": dates[holdout].isoformat() if dates else None,
+            "counts": counts, "tolerance_bars": tolerance, "baseline_shift_units": shift,
+            "samples": samples, "hits": hits, "baseline_hits": baseline_hits,
+            "hit_rate": hits / samples if samples else None,
+            "baseline_hit_rate": baseline_hits / samples if samples else None,
+            "unique_target_dates": len({w["target"] for w in windows}),
+            "unavailable_pairs": unavailable, "windows": windows[-24:],
+        }
+    return results
 
 
 def price_time_squares(

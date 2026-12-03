@@ -1,8 +1,9 @@
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from chan import analyze_bars
 
 from app.indicators.elliott import Pivot, _child_path, _record, _shape
+from app.indicators.gann import gann_calendar_replay
 from app.services.three_theories import chan_auxiliary
 
 
@@ -38,3 +39,22 @@ def test_chan_auxiliary_reports_as_of_gap_state_and_warmup():
     assert late["gaps"][0]["status"] == "filled_new_extreme"
     assert early["ma_strength"] is None
     assert early["ma_periods"] == [5, 10]
+
+
+def test_gann_calendar_and_session_replay_use_confirmation_calendar():
+    first = date(2025, 1, 1)
+    sessions = [first + timedelta(days=i) for i in range(650) if (first + timedelta(days=i)).weekday() < 5]
+    bars = [{"date": day.isoformat(), "high": 10 + abs(i % 16 - 8),
+             "low": 9 + abs(i % 16 - 8), "close": 9.5 + abs(i % 16 - 8)}
+            for i, day in enumerate(sessions[:420])]
+    known = gann_calendar_replay(bars, lambda a, c: sessions)
+    assert known["calendar"]["samples"] > 0
+    assert known["session"]["samples"] > 0
+    positions = {day.isoformat(): i for i, day in enumerate(sessions)}
+    for row in known["session"]["windows"]:
+        assert positions[row["baseline"]] - positions[row["target"]] == 5
+        assert positions[row["target"]] - 2 > positions[row["confirmed_at"]]
+    for row in known["calendar"]["windows"]:
+        assert date.fromisoformat(row["target"]) >= date.fromisoformat(row["anchor"]) + timedelta(days=row["count"])
+    unknown = gann_calendar_replay(bars, lambda a, c: [d for d in sessions if a <= d <= c])
+    assert all(row["samples"] == 0 and row["unavailable_pairs"] > 0 for row in unknown.values())

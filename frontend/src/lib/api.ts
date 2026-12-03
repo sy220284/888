@@ -272,6 +272,7 @@ export interface WaveSubdivision {
   status: string
   pattern?: string
   search_bounded?: boolean
+  recursive_status?: string
   points?: TheoryPoint[]
   children?: WaveSubdivision[]
 }
@@ -329,6 +330,15 @@ export interface TheoryResult {
     subdivision: WaveSubdivision[]
     extension_leg?: number | null
   }[]
+  gann_calendar_replay?: Record<'calendar' | 'session', {
+    samples: number
+    hits: number
+    baseline_hits: number
+    unique_target_dates: number
+    unavailable_pairs: number
+    baseline_shift_units: number
+    windows: { target: string; baseline: string; count: number; hit: boolean; baseline_hit: boolean }[]
+  }> | null
   gann_timing_replay?: {
     holdout_start: string | null
     samples: number
