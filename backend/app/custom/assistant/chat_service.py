@@ -161,6 +161,7 @@ async def chat_stream(
     depth_service: Any = None,
     capabilities: Any = None,
     financial_scheduler: Any = None,
+    require_action_confirmation: bool = False,
 ) -> AsyncIterator[str]:
     """执行一轮对话, 逐行 yield NDJSON 事件(见模块 __init__ 的协议注释)。"""
     if not ai_configured():
@@ -220,7 +221,7 @@ async def chat_stream(
         if (
             name in assistant_actions.ACTION_TOOLS
             and not assistant_actions.is_read_only_call(name, args)
-            and not assistant_actions.auto_approve_enabled()
+            and (require_action_confirmation or not assistant_actions.auto_approve_enabled())
         ):
             action = await assistant_actions.registry.register(call_id, name, args)
             meta = assistant_actions.ACTION_META.get(name, {"label": name, "risk": ""})

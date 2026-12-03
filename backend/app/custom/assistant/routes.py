@@ -44,6 +44,7 @@ class AssistantContext(BaseModel):
 class ChatRequest(BaseModel):
     messages: list[HistoryMessage] = Field(min_length=1, max_length=200)
     context: AssistantContext | None = None
+    require_action_confirmation: bool = False
 
 
 class ActionDecisionRequest(BaseModel):
@@ -84,6 +85,7 @@ def build_router() -> APIRouter:
                 depth_service=getattr(request.app.state, "depth_service", None),
                 capabilities=getattr(request.app.state, "capabilities", None),
                 financial_scheduler=getattr(request.app.state, "financial_scheduler", None),
+                require_action_confirmation=req.require_action_confirmation,
             )):
                 yield line + "\n"
 
