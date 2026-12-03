@@ -1,0 +1,34 @@
+name: 导出本地前端锁定依赖
+on:
+  push:
+    branches: [test/pr7-paired-3527c32]
+    paths: ['.github/workflows/pr7-local-frontend-transfer.yml']
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5340c9dcf8c04fa5277afd72b3f158e6bbbfbecb
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pnpm --dir frontend install --frozen-lockfile
+      - run: |
+          tar -C frontend -czf "$RUNNER_TEMP/frontend-deps.tar.gz" node_modules
+          sha256sum "$RUNNER_TEMP/frontend-deps.tar.gz" | cut -d' ' -f1 > "$RUNNER_TEMP/frontend-deps.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: local-frontend-deps
+          path: |
+            ${{ runner.temp }}/frontend-deps.tar.gz
+            ${{ runner.temp }}/frontend-deps.sha256
+          retention-days: 1
+          compression-level: 0
