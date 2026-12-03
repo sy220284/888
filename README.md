@@ -165,7 +165,7 @@ docker run -d --name tsp -p 127.0.0.1:3018:3018 --env-file .env \
 | Docker Compose | 在 `.env` 中预置 `AUTH_PASSWORD`，执行 `docker compose up --build`，按部署指南配置数据挂载 |
 | 源码运行 | 安装 Python 3.11+、Node.js 20+、uv 和 pnpm，再运行 `./dev.sh` 或 `.\dev.ps1` |
 
-[部署、升级与低配环境](./docs/deployment.md)　 [配置说明](./docs/configuration.md)　 [访问密码](./docs/deploy-password.md)
+[部署、升级与低配环境](./docs/deployment.md)　 [888 开发工具链](./docs/dev-toolchain.md)　 [配置说明](./docs/configuration.md)　 [访问密码](./docs/deploy-password.md)
 
 <a id="install-ai"></a>
 
