@@ -270,6 +270,7 @@ def rates(m):
         ("mean_cycle_interval_error_bars","cycle_interval_error_sum","cycle_interval_n"),
         ("signal_direction_accuracy","signal_direction_correct","signal_direction_n"),("signal_direction_coverage","signal_direction_n","signal_direction_outcome_n"),
         ("direction_accuracy","direction_correct","direction_n"),("direction_coverage","direction_n","direction_outcome_n"),
+        ("legacy_paired_new_accuracy","legacy_paired_new_correct","legacy_paired_n"),("legacy_paired_old_accuracy","legacy_paired_old_correct","legacy_paired_n"),
         ("equal_distance_baseline_rate","equal_distance_baseline_hit","equal_distance_baseline_n"),
         ("equal_distance_forecast_rate","equal_distance_forecast_hit","equal_distance_baseline_n"),
         ("time_hit_rate","time_hit","time_n"),("time_baseline_rate","time_baseline_hit","time_n"),

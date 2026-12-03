@@ -104,6 +104,9 @@ def evaluate_forward(payload, future, target_path, all_daily, metrics, origin_cl
         return d
     selected=forecast["selected"]
     ds={name:score("forecast_"+name,selected[name]) for name in ("chan","elliott","gann")}
+    for path in forecast.get("joint_paths",[])[:1]:
+        if path["status"]=="conditional_confluence":
+            score("joint_price_time",selected["elliott"])
     # Compare alternatives by deterministic per-method priority, without
     # cherry-picking among future outcomes. Preserve separate denominators.
     for theory in ("chan","elliott","gann"):
@@ -118,6 +121,22 @@ def evaluate_forward(payload, future, target_path, all_daily, metrics, origin_cl
             if item["direction"]==("up" if gd==1 else "down"):
                 score("method_gann_"+item["method"],item)
     if future:
+        # Paired comparison on exactly the same observed outcomes.
+        chan=payload.get("chan") or {}
+        tail=chan.get("tail_state") or {}
+        legacy_chan={"up":1,"down":-1}.get(tail.get("pen_direction"),0) if tail.get("status")=="observed_pen_candidate" else 0
+        legacy_wave=0
+        old_waves=payload.get("elliott") or []
+        if old_waves and old_waves[0].get("status")=="形成中" and old_waves[0].get("targets"):
+            legacy_wave=sign(float(old_waves[0]["targets"][0]["price"])-old_waves[0]["points"][-1]["price"])
+        old_gann=(payload.get("gann_trend_indicators") or {}).get("main") or gann_swing_indicator(bars,3)
+        legacy={"chan":legacy_chan,"elliott":legacy_wave,"gann":{"up":1,"down":-1}.get(old_gann.get("direction"),0)}
+        actual=sign(future[-1]["close"]-origin_close)
+        if actual:
+            for name,d in ds.items():
+                if d and legacy[name]:
+                    m=metrics["forecast_"+name]
+                    m.update({"legacy_paired_n":1,"legacy_paired_new_correct":int(d==actual),"legacy_paired_old_correct":int(legacy[name]==actual)})
         active=[d for d in ds.values() if d]
         actual=sign(future[-1]["close"]-origin_close)
         if actual:
@@ -149,8 +168,9 @@ def evaluate_forward(payload, future, target_path, all_daily, metrics, origin_cl
     picked=set()
     for item in forecast["gann_time"]:
         method,axis=item["method"],item["axis"]
-        group=(method,axis)
-        key=(method,axis,item["anchor_date"],item["date"])
+        profile=item.get("anchor_profile","pivot")
+        group=(profile,method,axis)
+        key=(profile,method,axis,item["anchor_date"],item["date"])
         if group in picked or key in seen_windows:
             continue
         target=day(item["date"])
@@ -163,7 +183,7 @@ def evaluate_forward(payload, future, target_path, all_daily, metrics, origin_cl
         seen_windows.add(key)
         hit=any(abs(i-p)<=2 for p in reference)
         baseline=any(abs(i+5-p)<=2 for p in reference)
-        m=metrics["time_gann_"+method+"_"+axis]
+        m=metrics["time_gann_"+profile+"_"+method+"_"+axis]
         m.update({"time_n":1,"time_hit":int(hit),"time_baseline_hit":int(baseline),
                   "time_both":int(hit and baseline),"time_forecast_only":int(hit and not baseline),
                   "time_baseline_only":int(baseline and not hit),"time_lead_sum":i-origin})

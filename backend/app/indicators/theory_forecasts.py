@@ -162,7 +162,7 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
             for w in row["windows"]:
                 for key in ("calendar_date","session_date"):
                     if w.get("axis_status",{}).get(key)=="pending":
-                        add_time("price_time_"+row["kind"],key,w.get(key),row["anchor_date"],row["known_at"],profile)
+                        add_time("price_time_"+row["kind"],key,w.get(key),row["anchor_date"],cutoff if profile=="manual" else row["known_at"],profile)
         if len(anchor["date"])==10:
             for row in anniversaries(date.fromisoformat(anchor["date"])):
                 add_time("anniversary_"+row["basis"],"calendar_date",row["date"],anchor["date"],known,profile)
@@ -174,7 +174,34 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
     directions={name:item["direction"] for name,item in selected.items() if item}
     votes=list(directions.values())
     verdict="unanimous" if len(votes)==3 and len(set(votes))==1 else "conflict" if len(set(votes))>1 else "partial_agreement" if len(votes)>=2 else "insufficient"
+    # Independent roles: Chan structure, Elliott path, Gann price/time.
+    # Fixed geometry tolerance, never tuned on the holdout.
+    joint_paths=[]
+    future_sessions=[d.isoformat() for d in sessions if d.isoformat()>cutoff]
+    for wave in waves[:3]:
+        direction=wave["direction"]
+        target=wave["targets"][0]
+        overlaps=[]
+        for item in geometry:
+            if item["direction"]!=direction:
+                continue
+            closest=min(item["targets"],key=lambda p:abs(p-target))
+            if abs(closest-target)<=close*.01:
+                overlaps.append({"method":item["method"],"price":closest,"anchor_date":item["anchor_date"]})
+        duration=wave["duration_reference"]
+        time_overlaps=[]
+        if period=="day" and duration and len(future_sessions)>=duration["min_remaining_bars"]:
+            window=set(future_sessions[duration["min_remaining_bars"]-1:duration["max_remaining_bars"]])
+            time_overlaps=[r for r in timing if r["date"] in window]
+        def alignment(name):
+            return "unknown" if selected[name] is None else "aligned" if selected[name]["direction"]==direction else "conflict"
+        ca,ga=alignment("chan"),alignment("gann")
+        joint_paths.append({"direction":direction,"method":wave["method"],"anchor_date":wave["anchor_date"],
+                            "target":target,"invalidation":wave["invalidation"],"chan_alignment":ca,"gann_alignment":ga,
+                            "price_overlaps":overlaps[:12],"time_overlaps":time_overlaps[:12],
+                            "status":"conflict" if "conflict" in (ca,ga) else
+                            "conditional_confluence" if ca==ga=="aligned" and overlaps and time_overlaps else "partial_evidence"})
     return {"version":"forward-evidence-v1","status":"available","observed_at":cutoff,"origin_date":origin["date"],
             "origin_close":close,"period":period,"scope":"conditional_hypotheses_not_calibrated_probability",
             "chan":candidates[:12],"elliott":waves[:12],"gann":gs,"gann_geometry":geometry,"gann_time":timing,
-            "wave_context":context,"selected":selected,"agreement":{"directions":directions,"status":verdict}}
+            "wave_context":context,"joint_paths":joint_paths,"selected":selected,"agreement":{"directions":directions,"status":verdict}}
