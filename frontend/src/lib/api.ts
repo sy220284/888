@@ -336,6 +336,11 @@ export interface TheoryResult {
     guidelines?: { score?: number; components?: Record<string, number> }
     channels?: { kind: string; origin: string; slope: number; baseline: number; parallel: number; target_date: string | null; target_low: number | null; target_high: number | null }[]
   }[]
+  elliott_top_down?: {
+    counts: { period: TheoryPeriod; candidate_index: number | null; pattern: string | null; direction: string | null; status: string; points: TheoryPoint[] }[]
+    links: { parent: TheoryPeriod; child: TheoryPeriod; verdict: string; reason: string; survivors: number; context: { parent_leg: string; direction: string; expected_class: string; window_low: number; window_high: number; earliest_start: string } }[]
+    scope: string
+  } | null
   gann_angle_holdout?: { samples: number; reason?: string; calibration_end?: string; holdout_start?: string; slope?: number; cost_bps?: number; strategy_return?: number | null; benchmark_return?: number | null; hac_t?: number | null; exposure?: number | null } | null
   gann_trend_indicators?: Record<'minor' | 'main', {
     reversal_days: number

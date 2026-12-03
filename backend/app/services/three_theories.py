@@ -13,6 +13,7 @@ from chan import (
 )
 
 from app.indicators.elliott import confirmed_pivots, wave_analysis
+from app.indicators.elliott_top_down import top_down_analysis
 from app.indicators.gann import (
     gann_calendar_replay, gann_geometry, gann_swing_indicator, gann_timing_replay, price_time_squares,
 )
@@ -186,11 +187,15 @@ def analyze_three_theories(
     # Interpret its publication times at the replay cutoff.
     calendar_now = datetime.combine(end, datetime.max.time(), tzinfo=now.tzinfo) if as_of and end < cutoff else now
     sessions = visible_sessions(symbol, end - timedelta(days=480), calendar_now)
-    rows = _aggregate(_read_bars(repo, symbol, start, end), period, end, sessions)[-420:]
+    # Read once across the longest horizon, then preserve each period's
+    # previous input bounds for independent candidates and shared context.
+    history_start = (end - timedelta(days=9000)).replace(day=1)
+    history = _read_bars(repo, symbol, history_start, end)
+    rows = _aggregate([row for row in history if row["date"] >= start], period, end, sessions)[-420:]
     bars = [{**row, "date": row["date"].isoformat()} for row in rows]
     payload = {"symbol": symbol, "period": period, "cutoff": end.isoformat(), "price_basis": PRICE_BASIS,
                "latest_bar": bars[-1]["date"] if bars else None, "bars": bars,
-               "chan": None, "elliott": [], "gann": None, "gann_timing_replay": None,
+               "chan": None, "elliott": [], "elliott_top_down": None, "gann": None, "gann_timing_replay": None,
                "gann_calendar_replay": None, "gann_trend_indicators": None, "gann_angle_holdout": None}
     if not rows:
         if anchor is not None:
@@ -210,6 +215,19 @@ def analyze_three_theories(
     # Price-structure calculations and the reference MACD are independent of volume.
     payload["chan"] = {**chan, "bi_standard": bi_standard, "signal_mode": "笔级候选"}
     payload["elliott"] = wave_analysis(bars)
+    period_counts = {period: payload["elliott"]}
+    for other, lookback in (("month", 9000), ("week", 3000), ("day", 1100)):
+        if other == period:
+            continue
+        boundary = end - timedelta(days=lookback)
+        if other == "month":
+            boundary = boundary.replace(day=1)
+        elif other == "week":
+            boundary -= timedelta(days=boundary.weekday())
+        aggregate = _aggregate([row for row in history if row["date"] >= boundary], other, end, sessions)[-420:]
+        other_bars = [{**row, "date": row["date"].isoformat()} for row in aggregate]
+        period_counts[other] = wave_analysis(other_bars)
+    payload["elliott_top_down"] = top_down_analysis(period_counts)
     payload["gann"] = _gann(bars, anchor, side, unit, sessions, period)
     payload["gann_timing_replay"] = gann_timing_replay(bars)
     if period == "day":

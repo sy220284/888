@@ -88,3 +88,5 @@ tsp --session stock theories 002358.SZ --query anchor=2026-11-25 --query anchor_
 - NexusHero 21173af：WaveGuidelineScorer、WaveScoringOptions、ChannelProjector 跨语言移植，硬规则先筛，软规则仅参与排序，保留比例、交替、时间、通道分项。通道先接入线性价格坐标；不是完整的上游递归语法解析器。
 - Open-Alpha-Lab 08970c36 Study 447：直接移植 confirmed_pivot_lows、daily_slope、gann_regime、backtest、_sharpe、hac_t；修正锚价为最低价而非收盘价，必须传入冻结斜率，前60%校准、后40%检验，输出模型收益、基准、HAC t及成本。仅描述原始日K收盘收益模型，不模拟真实成交；原版全量样本拟合斜率不用于留后检验。
 - chan-lun-core 1.2.6：直接调用 boll_bands、boll_state、boll_events、boll_bs1_hints，以及严格证据入口的 track_center_lineage、track_zhongyin、oscillation_monitor、osc_strength、zn_next_estimate。中阴分析从最近完成走势之后的确认单元开始；谱系可选 upper_level 指定升级级别。未自动生成底层确认走势。
+
+- NexusHero 同一提交的 WaveContextDeriver、WaveContextConstraint、TopDownWaveAnalyzer 移植到 elliott_top_down：月/周/日共享同一日K前缀并各自聚合，父浪有前向目标时将方向作为硬约束，浪型类别不符乘0.6、超出价格窗口（容差15%）乘0.75，另对跨父浪起始周期的细级结构降权；保留一致/张力/矛盾裁定。无前向目标时不虚构上下文。C浪内部采用推动类预期。相邻周期的精确端点、完整递归浪树仍未建立。

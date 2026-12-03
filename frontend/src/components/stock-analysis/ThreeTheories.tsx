@@ -198,6 +198,15 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
             <p className="text-xs text-muted">蓝线为笔，橙线为线段，橙色虚线为未完成线段，紫色上下沿为中枢。</p>
           </div>}
           {tab === 'elliott' && <div className="space-y-3 text-sm">
+            {data.elliott_top_down && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
+              <summary className="cursor-pointer font-medium">月线 → 周线 → 日线联立分析</summary>
+              <p className="text-muted">按父浪方向、浪型类别和价格窗口复核细级候选；不把周期对应关系当作已确认的精确子浪。</p>
+              {data.elliott_top_down.counts.map(row => <div key={row.period} className="space-y-1">
+                <p>{periods[row.period]} · {row.pattern ?? '证据不足'} · {row.direction ?? '—'} · {row.status}</p>
+                {row.period === options.period && row.candidate_index != null && <button type="button" className={buttonClass} onClick={() => setScenario(row.candidate_index!)}>查看联立候选</button>}
+              </div>)}
+              {data.elliott_top_down.links.map(link => <p key={link.child}>{periods[link.parent]} {link.context.parent_leg} 浪 → {periods[link.child]} · {({ consistent: '一致', tension: '存在冲突', contradiction: '方向或时间不符' } as Record<string, string>)[link.verdict]} · {link.reason} · {link.survivors} 个候选</p>)}
+            </details>}
             {wave ? <>
               <label className={labelClass}>浪型方案
                 <select className={inputClass} value={scenario} onChange={e => setScenario(Number(e.target.value))}>

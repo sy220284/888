@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from app.indicators.elliott_guidelines import guideline_score, project_channels
+from app.indicators.elliott_top_down import constrain_candidates, derive_context, top_down_analysis
 from app.indicators.gann_angle_study import angle_holdout, gann_regime
 from app.indicators.wavecycle_targets import calculate
 
@@ -54,3 +55,27 @@ def test_gann_angle_holdout_does_not_fit_on_later_prices():
     assert result["samples"] > 0
     assert result["slope"] == angle_holdout(changed)["slope"]
     assert result["holdout_start"] == bars[60]["date"]
+
+
+def test_top_down_rejects_wrong_direction_and_penalizes_mismatch():
+    def candidate(start, end, pattern, score):
+        return {"points": [{"date": "2025-01-02", "price": start},
+                           {"date": "2025-02-01", "price": end}],
+                "pattern": pattern, "direction": "上行" if end > start else "下行",
+                "status": "价格形态候选", "targets": [], "score": score}
+
+    parent = candidate(100, 110, "推动浪进行中", 1)
+    parent.update(active_leg="3", targets=[{"price": 150}], invalidation=100)
+    ctx = derive_context(parent, "month")
+    assert ctx["expected_class"] == "motive"
+    assert ctx["direction"] == "up"
+    finer = [candidate(140, 110, "五浪推动", 10),
+             candidate(110, 135, "锯齿调整", 1.2),
+             candidate(110, 145, "五浪推动", 1.0)]
+    ranked, verdict, _ = constrain_candidates(ctx, finer)
+    assert [row["index"] for row in ranked] == [2, 1]
+    assert verdict == "consistent"
+    result = top_down_analysis({"month": [parent], "week": finer, "day": []})
+    assert result["counts"][1]["candidate_index"] == 2
+    assert result["links"][0]["verdict"] == "consistent"
+    assert constrain_candidates(ctx, finer[:1])[1] == "contradiction"

@@ -16,7 +16,7 @@
 | E02 | 锯齿、平台、收敛/扩张三角 | elliott._shape | 完整内部结构与原著标注 |
 | E03 | 双重/三重组合 | elliott._correction_chain | 混合子类型、X浪内部结构及组合语法待补 |
 | E04 | 倾斜、延长、失败五浪 | elliott._child_pattern / _extension | 父浪位置及内部结构；更多原著分支待验 |
-| E05 | 多级数浪、备选排序、目标和失效 | elliott.wave_analysis | 日周月统一浪树、全部合法子浪组合、置信度校准待完成 |
+| E05 | 多级数浪、备选排序、目标和失效 | elliott.wave_analysis | 日周月上下文约束已接入；精确统一浪树、全部合法子浪组合、置信度校准待完成 |
 | E06 | 完整波浪指南 | elliott_guidelines | 移植交替、比例、通道、时间评分；浪级命名、成交量及真实标注待验 |
 | G01 | 九方图、角度线、八分位 | gann.gann_geometry | 单位/尺度、长期样本与原著示例 |
 | G02 | 时间周期和时价方正 | gann.price_time_squares | 已记录历史示例，独立多标的验证待补 |
