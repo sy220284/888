@@ -53,6 +53,29 @@ const crossPeriodReasons: Record<string, string> = {
   insufficient_fine_pivots: '区间内日线拐点不足',
   no_complete_direct_child_proof: '缺少符合父浪语法的完整子浪组',
   bounded_search: '搜索已达边界',
+  pivot_limit: '锚定区间的拐点超过搜索上限',
+  shared_budget_exhausted: '候选共用的搜索预算已用完',
+  incompatible_child_families: '各段各有候选，子浪类型无法组成合法整组',
+  source_endpoints_out_of_order: '映射后的端点在同一周期或先后不明',
+  missing_extreme: '较细周期缺少该价格的源极值',
+  ambiguous_extreme: '多根日线给出同一极值',
+  ambiguous_weekly_extreme: '同一周内多根日线给出相同极值',
+  weekly_history_unavailable: '端点所在周线未收盘或没有可核对的周线',
+  weekly_extreme_mismatch: '月线端点与该周真实极值不一致',
+  parent_grammar_unavailable: '当前父浪缺少适用的子浪语法',
+  shared_daily_endpoints_and_parent_grammar: '日线端点与整组父子浪语法已核对',
+  direct_children_match_parent_but_finer_subdivision_unproved: '子浪几何吻合，更细部分未取得证明',
+}
+const adjacentStatuses: Record<string, string> = {
+  exact_month_week_day: '月、周、日逐层吻合',
+  weekly_children_daily_unproved: '周线子浪吻合，部分日线子浪待证',
+  unresolved: '月线至周线的结构待证',
+}
+const f1OriginLimits: Record<string, string> = {
+  lookback_limit: '触及历史回放上限',
+  missing_session: '从最近一次缺档之后回放',
+  archive_start: '从可用行情起点回放',
+  minute_session: '以经日线核验的完整分钟会话为起点',
 }
 const grammarNames: Record<string, string> = { recursive_pass: '可观测递归语法通过', leaf_grain: '最细粒度价格结构', review_only: '研究待核' }
 function GrammarTree({ node }: { node: GrammarWave }) {
@@ -72,19 +95,35 @@ const crossPeriodStatuses: Record<string, string> = {
 
 function CrossPeriodEvidence({ evidence }: { evidence: NonNullable<TheoryResult['elliott_cross_period']> }) {
   const reason = crossPeriodReasons[evidence.reason]
+  const adjacent = evidence.adjacent_period
   return <details className="space-y-2 text-xs rounded-md border border-border/60 p-3" open>
-    <summary>粗周期 → 原始日线精确端点复核</summary>
+    <summary>跨周期端点与子浪复核</summary>
+    {adjacent && <details className="space-y-1 rounded border border-border/60 p-2" open>
+      <summary>月线 → 周线 → 日线 · {adjacentStatuses[adjacent.status]}</summary>
+      <p>月线候选 {adjacent.candidate_index + 1} / {adjacent.tested_parents} · 日线子浪已核对 {adjacent.verified_legs}/{adjacent.legs.length}{adjacent.confirmed_at && ` · 最早确认 ${adjacent.confirmed_at}`}{adjacent.bounded && ' · 搜索范围受限'}</p>
+      {adjacent.status === 'unresolved' && <p>{crossPeriodReasons[adjacent.reason] ?? '暂未找到合法的周线子浪组合'}</p>}
+      {adjacent.endpoints.map((point, i) => <p key={i}>月线 {point.period_date} · 周线 {point.date ?? '待证'} · 实际极值日 {point.source_date ?? '待证'} · {formatPrice(point.price)}</p>)}
+      {adjacent.legs.map((leg, i) => leg.finer_proof && <div key={i}>
+        <p>{leg.start.date}—{leg.end.date} · {crossPeriodReasons[leg.finer_proof.reason] ?? crossPeriodStatuses[leg.finer_proof.status]}</p>
+        {leg.chosen && <GrammarTree node={leg.chosen} />}
+      </div>)}
+    </details>}
+    <p>{evidence.period === 'month' ? '月线直接核对日线' : '周线直接核对日线'}</p>
+    {evidence.daily_axis && <p>连续日线 {evidence.daily_axis.start ?? '无'}—{evidence.daily_axis.end ?? '无'}{evidence.daily_axis.missing_count > 0 && ' · 已从最后一个缺档交易日之后复核'}</p>}
     {evidence.alternatives && <p>
       已比较 {evidence.alternatives.length} 个父浪候选 · 选中第 {(evidence.candidate_index ?? 0) + 1} 个
       {' · 搜索 '}{evidence.search_evaluations}/{evidence.search_budget}
     </p>}
     <p>{crossPeriodStatuses[evidence.status]} · {evidence.bounded ? '搜索范围受限' : '已检查当前候选'}</p>
     {reason && <p>{reason}</p>}
+    {!!evidence.alternatives?.length && <details><summary>其他父浪候选及原因</summary>
+      {evidence.alternatives.map(row => <p key={row.candidate_index}>第 {row.candidate_index + 1} 个 · {familyNames[row.family] ?? row.family} · {crossPeriodStatuses[row.status]}{row.reason && crossPeriodReasons[row.reason] && ` · ${crossPeriodReasons[row.reason]}`}</p>)}
+    </details>}
     {evidence.endpoints.map(point =>
       <p key={point.period_date}>{point.period_date} → {point.date ?? '实际转折日未唯一确定'} · {formatPrice(point.price)}</p>
     )}
     {evidence.legs.map(leg => <div key={leg.start.date}>
-      <p>{leg.start.date}—{leg.end.date} · {leg.recursive_count} 个递归候选 · {leg.leaf_count ?? 0} 个最细几何候选</p>
+      <p>{leg.start.date}—{leg.end.date} · {leg.recursive_count} 个递归候选 · {leg.leaf_count ?? 0} 个最细几何候选{leg.endpoint_status && crossPeriodReasons[leg.endpoint_status] && ` · ${crossPeriodReasons[leg.endpoint_status]}`}{leg.search_bounded && ' · 搜索范围受限'}</p>
       {leg.chosen && <GrammarTree node={leg.chosen} />}
     </div>)}
   </details>
@@ -107,6 +146,9 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
   const wave = data?.elliott[scenario]
   const gann = data?.gann
   const chan = data?.chan
+  const currentMovements = chan?.f1?.levels[0]?.movements.length ?? 0
+  const cross = data?.elliott_cross_period
+  const gannSession = data?.gann_calendar_replay?.session
   const chart = useMemo(() => {
     const intraday = data?.period === 'minute'
     const series: PlotSeries[] = [{
@@ -225,6 +267,20 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
         {tab === 'chan' && <StrictChanEvidence key={symbol} symbol={symbol} />}
         {data && data.bars.length > 0 && <>
           <p className="text-xs text-muted">{data.price_basis} · 截至 {data.cutoff} · 最后 K 线 {data.latest_bar}</p>
+          <dl className="grid gap-2 rounded-md border border-border/60 p-3 text-xs sm:grid-cols-3" aria-label="同一行情的三理论证据">
+            <div><dt className="font-medium">缠论走势</dt><dd className="text-muted">
+              {currentMovements > 0 ? `${currentMovements} 段最低层走势按回放起点条件确认` : '完整走势待证'}
+            </dd></div>
+            <div><dt className="font-medium">波浪结构</dt><dd className="text-muted">
+              {cross?.adjacent_period?.status === 'exact_month_week_day' ? adjacentStatuses.exact_month_week_day
+                : cross ? crossPeriodStatuses[cross.status]
+                  : `${data.elliott_grammar?.candidates.length ?? data.elliott.length} 套候选数浪`}
+            </dd></div>
+            <div><dt className="font-medium">江恩窗口</dt><dd className="text-muted">
+              {gannSession?.samples ? `交易日命中 ${gannSession.hits}/${gannSession.samples} · 对照 ${gannSession.baseline_hits}/${gannSession.samples}`
+                : gann ? `锚点 ${gann.anchor.date} · ${formatPrice(gann.anchor.price)}` : '窗口证据待补'}
+            </dd></div>
+          </dl>
           {data.provenance && <details className="space-y-1 break-all text-xs text-muted">
             <summary>复算所用行情</summary>
             <p>分析 K 线 {data.provenance.observed_rows} 根 · {data.provenance.first_bar} 至 {data.provenance.last_bar}</p>
@@ -277,6 +333,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
             {chan.f1 && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
               <summary className="cursor-pointer font-medium">自动完整走势与级别递归</summary>
               <p className="text-muted">已完成线段 {chan.f1.segments.length}{chan.f1.observed_bars ? ` · 回放 ${chan.f1.observed_bars} 根` : ""} · {({conditional_on_window_origin: '按行情窗口起点条件确认', insufficient_complete_structure: '当前完整走势证据不足', confirmed_segment_revision: '线段证据修订待核', completed_movement_revision: '走势证据修订待核', segment_discontinuity: '走势连续性待核'} as Record<string, string>)[chan.f1.status] ?? chan.f1.status}</p>
+              {chan.f1.first_observed_at && <p>回放 {chan.f1.first_observed_at.slice(0, 10)}—{chan.f1.last_observed_at?.slice(0, 10) ?? data.latest_bar}{chan.f1.origin_limit && ` · ${f1OriginLimits[chan.f1.origin_limit] ?? '行情起点待核'}`}</p>}
               {chan.f1.levels.map(level => <details key={level.level} open>
                 <summary>{level.level} · 完整走势 {level.movements.length}</summary>
                 {level.movements.map(move => <p key={move.move_id}>{moveNames[move.kind] ?? move.kind} · {move.start_dt.slice(0,10)}—{move.end_dt.slice(0,10)} · 确认 {move.confirmed_dt.slice(0,10)} · 中枢 {move.centers.map(c => c.map(formatPrice).join('—')).join(' / ')}</p>)}
@@ -421,7 +478,9 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 const row = data.gann_calendar_replay![axis]
                 const name = axis === 'calendar' ? '自然日' : '交易日'
                 return <div key={axis} className="space-y-1">
-                  <p>{name} · {row.samples ? `江恩 ${row.hits}/${row.samples} · 后移 ${row.baseline_shift_units} ${name}对照 ${row.baseline_hits}/${row.samples}` : '可验证窗口不足'} · 缺失窗口 {row.unavailable_pairs} · 独立目标日 {row.unique_target_dates}</p>
+                  <p>{name} · {row.samples ? `江恩 ${row.hits}/${row.samples} · 后移 ${row.baseline_shift_units} ${name}对照 ${row.baseline_hits}/${row.samples}` : '可验证窗口不足'} · 去重目标日 {row.unique_target_dates}</p>
+                  {row.target_only_hit != null && <p>仅江恩命中 {row.target_only_hit} 次 · 仅对照命中 {row.baseline_only_hit} 次{row.hit_rate_delta != null && ` · 命中率差 ${(row.hit_rate_delta * 100).toFixed(1)} 个百分点`}</p>}
+                  {row.exclusions && <p>纳入对照 {row.eligible_rate != null ? `${(row.eligible_rate * 100).toFixed(1)}%` : '—'} · 日历待发布 {row.exclusions.unpublished_calendar} · 行情缺档 {row.exclusions.missing_market_bar} · 未结算 {row.exclusions.unsettled} · 确认前 {row.exclusions.pre_confirmation} · 目标与对照同日 {row.exclusions.same_target}</p>}
                   <div className="max-h-28 overflow-auto">{row.windows.map((item, i) => <p key={i}>{item.count} {name} · {item.target} {item.hit ? '命中' : '未命中'} · 对照 {item.baseline} {item.baseline_hit ? '命中' : '未命中'}</p>)}</div>
                 </div>
               })}

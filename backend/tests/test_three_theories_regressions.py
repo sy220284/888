@@ -55,6 +55,12 @@ def test_gann_calendar_and_session_replay_use_confirmation_calendar():
     known = gann_calendar_replay(bars, lambda a, c: sessions)
     assert known["calendar"]["samples"] > 0
     assert known["session"]["samples"] > 0
+    for result in known.values():
+        matches = sum(result[k] for k in ("both_hit", "target_only_hit", "baseline_only_hit", "neither_hit"))
+        assert result["samples"] == matches
+        assert result["eligible_rate"] == matches / (matches + sum(result["exclusions"].values()))
+        assert result["hit_rate_delta"] == (result["target_only_hit"] - result["baseline_only_hit"]) / matches
+        assert result["exclusions"]["unsettled"] > 0
     positions = {day.isoformat(): i for i, day in enumerate(sessions)}
     for row in known["session"]["windows"]:
         assert positions[row["baseline"]] - positions[row["target"]] == 5

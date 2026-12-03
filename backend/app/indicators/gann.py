@@ -142,14 +142,15 @@ def gann_calendar_replay(
     results = {}
     for axis in ("calendar", "session"):
         windows = []
-        unavailable = 0
+        exclusions = dict(unpublished_calendar=0, missing_market_bar=0, unsettled=0,
+                          pre_confirmation=0, same_target=0)
         for point in events:
             if point.confirmed_at < holdout:
                 continue
             anchor, confirmed = dates[point.index], dates[point.confirmed_at]
             sessions = list(sessions_at(anchor, confirmed))
             if anchor not in sessions:
-                unavailable += len(counts)
+                exclusions["unpublished_calendar"] += len(counts)
                 continue
             start = sessions.index(anchor)
 
@@ -162,11 +163,24 @@ def gann_calendar_replay(
 
             for count in counts:
                 a, b = target(count), target(count + shift)
+                if a is None or b is None:
+                    exclusions["unpublished_calendar"] += 1
+                    continue
+                if b > dates[-1]:
+                    exclusions["unsettled"] += 1
+                    continue
                 if a not in positions or b not in positions:
-                    unavailable += 1
+                    exclusions["missing_market_bar"] += 1
                     continue
                 ia, ib = positions[a], positions[b]
-                if ia == ib or ia - tolerance <= point.confirmed_at or ib + tolerance + radius >= len(bars):
+                if ia == ib:
+                    exclusions["same_target"] += 1
+                    continue
+                if ia - tolerance <= point.confirmed_at:
+                    exclusions["pre_confirmation"] += 1
+                    continue
+                if ib + tolerance + radius >= len(bars):
+                    exclusions["unsettled"] += 1
                     continue
                 windows.append({
                     "anchor": anchor.isoformat(), "confirmed_at": confirmed.isoformat(), "count": count,
@@ -177,6 +191,7 @@ def gann_calendar_replay(
         samples = len(windows)
         hits = sum(w["hit"] for w in windows)
         baseline_hits = sum(w["baseline_hit"] for w in windows)
+        both_hit = sum(w["hit"] and w["baseline_hit"] for w in windows)
         results[axis] = {
             "axis": axis, "holdout_start": dates[holdout].isoformat() if dates else None,
             "counts": counts, "tolerance_bars": tolerance, "baseline_shift_units": shift,
@@ -184,7 +199,13 @@ def gann_calendar_replay(
             "hit_rate": hits / samples if samples else None,
             "baseline_hit_rate": baseline_hits / samples if samples else None,
             "unique_target_dates": len({w["target"] for w in windows}),
-            "unavailable_pairs": unavailable, "windows": windows[-24:],
+            "both_hit": both_hit, "target_only_hit": hits - both_hit,
+            "baseline_only_hit": baseline_hits - both_hit, "neither_hit": samples - hits - baseline_hits + both_hit,
+            "eligible_rate": samples / (samples + sum(exclusions.values())) if windows or any(exclusions.values()) else None,
+            "hit_rate_delta": (hits - baseline_hits) / samples if samples else None,
+            "exclusions": exclusions,
+            "unavailable_pairs": sum(exclusions[key] for key in ("unpublished_calendar", "missing_market_bar", "unsettled")),
+            "windows": windows[-24:],
         }
     return results
 

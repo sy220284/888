@@ -471,7 +471,7 @@ def _summarize_theories(result: dict[str, Any]) -> dict[str, Any]:
                 coordinate = raw.get(source)
                 if coordinate:
                     out[target] = coordinate["date"]
-        structure["f1"] = fields(chan["f1"], "status", "origin", "confirmation_basis", "observed_bars", "first_observed_at")
+        structure["f1"] = fields(chan["f1"], "status", "origin", "confirmation_basis", "observed_bars", "first_observed_at", "last_observed_at", "origin_limit")
         structure["f1"]["levels"] = [
             {"level": row["level"], "movements": len(row["movements"])}
             for row in chan["f1"]["levels"]
@@ -513,15 +513,17 @@ def _summarize_theories(result: dict[str, Any]) -> dict[str, Any]:
             ],
         }
     trend = result.get("gann_trend_indicators")
+    cross = result.get("elliott_cross_period") or {}
     extras = {
         "gann_trend_indicators": {
             key: {**fields(row, "direction", "structural_break_direction", "active_extreme"),
                   "ambiguous_count": len(row["ambiguous_dates"])}
             for key, row in (trend or {}).items()
         },
-        "elliott_cross_period": fields(result.get("elliott_cross_period") or {}, "family", "status", "reason", "bounded"),
+        "elliott_cross_period": fields(cross, "family", "status", "reason", "bounded"),
+        "elliott_adjacent_period": fields(cross.get("adjacent_period") or {}, "status", "reason", "verified_legs", "confirmed_at", "bounded"),
         "gann_calendar_replay": {
-            axis: fields(row, "samples", "hits", "baseline_hits")
+            axis: fields(row, "samples", "hits", "baseline_hits", "eligible_rate", "hit_rate_delta")
             for axis, row in (result.get("gann_calendar_replay") or {}).items()
         },
     }

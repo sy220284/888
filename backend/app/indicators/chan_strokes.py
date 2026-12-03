@@ -2,7 +2,16 @@
 
 from typing import Literal
 
-from chan import BAR_KEYS, BI, analyze_bars, chan_fx_bi, find_fxs, remove_includes, validate_bars
+from chan import (
+    BAR_KEYS,
+    BI,
+    analyze_bars,
+    chan_fx_bi,
+    find_bis,
+    find_fxs,
+    remove_includes,
+    validate_bars,
+)
 from chan.analysis import AnalysisResult
 from chan.bc import find_pan_bc, find_trend_bc, macd_series
 from chan.bs import find_buy_points, find_sell_points
@@ -12,12 +21,16 @@ from chan.zs import classify_trend, find_zs
 BiStandard = Literal["81", "106", "2007-09-18"]
 
 
-def stroke_structure(raw, standard: BiStandard):
-    if standard != "2007-09-18":
+def stroke_structure(raw, standard: BiStandard, *, groups=None, fractals=None, ma5=None):
+    if groups is None and standard != "2007-09-18":
         return chan_fx_bi(raw, standard=standard)
+    if groups is None:
+        groups = remove_includes(raw)
+    if fractals is None:
+        fractals = find_fxs(groups)
+    if standard != "2007-09-18":
+        return groups, fractals, find_bis(groups, fractals, standard=standard, ma5=ma5)
 
-    groups = remove_includes(raw)
-    fractals = find_fxs(groups)
     strokes = []
     if not fractals:
         return groups, fractals, strokes
