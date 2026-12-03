@@ -5,11 +5,15 @@ structures, continuation proxies and independent geometry families. A forecast
 has an observation time, actual close origin, source anchor and a replacement
 or invalidation boundary where available. No subsequent market data enters.
 """
+from datetime import date
+from itertools import pairwise
 from math import isfinite
-from app.indicators.gann import gann_swing_indicator
+from statistics import median
+from app.indicators.gann import gann_geometry, gann_swing_indicator, price_time_squares
+from app.indicators.gann_original import anniversaries, price_divisions
 
 
-def build_forecast(payload,active_counts,context,post_bars,*,gap=False):
+def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=()):
     bars=payload["bars"]
     period=payload["period"]
     cutoff=payload["cutoff"]
@@ -36,9 +40,11 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False):
     # Strict F1 ancestry point chains have actual confirmation timestamps;
     # the MACD-origin chain remains explicitly conditional.
     levels=(chan.get("f1") or {}).get("levels",[])
-    axis=[b["date"][:10] for b in bars]
     # Dates are comparable within a chart. Minute candidates use full labels.
     earliest=bars[-min(5,len(bars))]["date"][:10]
+    def still_valid(direction,when,price):
+        return direction in ("up","down") and not any((b["low"]<=price if direction=="up" else b["high"]>=price)
+            for b in [*bars,*post_bars] if b["date"][:10]>str(when)[:10])
     for level in levels:
         chain=level.get("next_level_points") or {}
         for kind in ("first_points","second_points","third_points"):
@@ -47,6 +53,8 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False):
                 if not known or str(known)[:10]<earliest:
                     continue
                 direction="up" if str(point["kind"]).startswith("buy") else "down" if str(point["kind"]).startswith("sell") else None
+                if not still_valid(direction,point["dt"],point["price"]):
+                    continue
                 candidate=result("chan","f1_"+kind,direction,str(point["dt"]),str(known),
                                  invalidation=point["price"],scope="conditional_f1_"+str(level["level"]))
                 if candidate:
@@ -55,7 +63,7 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False):
     # The earliest assertion is the actual observation cutoff.
     for key,direction in (("buy_points","up"),("sell_points","down")):
         for point in chan.get(key,[]):
-            if str(point["dt"])[:10]>=earliest:
+            if str(point["dt"])[:10]>=earliest and still_valid(direction,point["dt"],point["price"]):
                 candidate=result("chan","pen_point_"+str(point["type"]),direction,str(point["dt"]),cutoff,
                                  invalidation=point["price"],scope="observed_pen_candidate")
                 if candidate:
@@ -81,7 +89,8 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False):
                           "points":item["points"],"structural_boundary":item["structural_boundary"]})
     indicators=payload.get("gann_trend_indicators") or {name:gann_swing_indicator(bars,days) for name,days in (("minor",1),("main",3))}
     gs=[]
-    for name,indicator in indicators.items():
+    for name in ("main","minor"):
+        indicator=indicators[name]
         for state in ("structural_break_direction","direction"):
             direction=indicator.get(state)
             last_turn=indicator["turns"][-1] if indicator["turns"] else None
@@ -101,32 +110,64 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False):
     g=payload.get("gann")
     timing=[]
     geometry=[]
+    axes={b["date"]:i for i,b in enumerate(bars)}
+    anchor_geometries=[]
     if g:
+        anchor_geometries.append(("manual" if g["anchor"].get("mode")=="manual" else "pivot",g))
+    for name in ("main","minor"):
+        turns=indicators[name]["turns"]
+        for kind in ("top","bottom"):
+            p=next((row for row in reversed(turns) if row["kind"]==kind),None)
+            if p is None or p["date"] not in axes or p["confirmed_at"] not in axes:
+                continue
+            index,known_index=axes[p["date"]],axes[p["confirmed_at"]]
+            known_turns=[row for row in turns if row["confirmed_at"]<=p["confirmed_at"] and row["date"]<=p["date"]][-7:]
+            slopes=[abs(b["price"]-a["price"])/(axes[b["date"]]-axes[a["date"]])
+                    for a,b in pairwise(known_turns) if axes[b["date"]]>axes[a["date"]] and a["price"]!=b["price"]]
+            if not slopes:
+                continue
+            direction=1 if kind=="bottom" else -1
+            if any((b["low"]<p["price"] if direction==1 else b["high"]>p["price"]) for b in [*bars[index+1:],*post_bars]):
+                continue
+            item=gann_geometry(bars,index,p["price"],direction,median(slopes),sessions,bar_only=period=="minute")
+            item["anchor"]["confirmed_at"]=p["confirmed_at"]
+            pair={("low" if kind=="bottom" else "high"):{"index":index,"price":p["price"],"known_index":known_index}}
+            opposite=next((row for row in reversed(known_turns) if row["kind"]!=kind),None)
+            if opposite:
+                pair["high" if kind=="bottom" else "low"]={"index":axes[opposite["date"]],"price":opposite["price"],"known_index":axes[opposite["confirmed_at"]]}
+            item["original_squares"]=price_time_squares(bars,pair,sessions,period)
+            anchor_geometries.append((name+"_"+kind,item))
+    def add_time(method,axis,target,source_anchor,confirmed,profile):
+        if target and target[:10]>cutoff[:10] and confirmed[:10]<=cutoff[:10]:
+            timing.append({"method":method,"axis":axis,"date":target,"anchor_date":source_anchor,
+                           "evidence_known_at":confirmed,"observed_at":cutoff,"anchor_profile":profile})
+    for profile,g in anchor_geometries:
         anchor=g["anchor"]
         known=anchor.get("confirmed_at") or cutoff
-        # Treat each geometry family as a separate research projection;
-        # preserve both possible directions when no trend evidence exists.
+        box=g["box"]
+        divisions=price_divisions(box["low"],box["high"]) if box["high"]>box["low"] else None
+        original=[r[k] for r in divisions["levels"] for k in ("from_low","from_high","absolute_high")] if divisions else []
         for method,values in (("square_of_nine",[r[k] for r in g["square_of_nine"] for k in ("upper","lower")]),
                               ("range_eighths",[r["price"] for r in g["range_divisions"]]),
-                              ("fan_lines",[r["price"] for r in g["fan"]])):
+                              ("original_divisions",original),
+                              ("frozen_fan_levels",[r["price"] for r in g["fan"]])):
             for direction in ("up","down"):
-                projection=result("gann",method,direction,anchor["date"],known,targets=values,scope="geometry_level_only")
+                projection=result("gann",profile+"_"+method,direction,anchor["date"],cutoff,targets=values,scope="geometry_level_only")
                 if projection and projection["targets"]:
-                    geometry.append(projection)
-        def add_time(method,axis,target,source_anchor,confirmed):
-            if target and target[:10]>cutoff[:10] and confirmed[:10]<=cutoff[:10]:
-                timing.append({"method":method,"axis":axis,"date":target,"anchor_date":source_anchor,
-                               "evidence_known_at":confirmed,"observed_at":cutoff})
+                    geometry.append({**projection,"anchor_profile":profile,"anchor_confirmed_at":known})
         for w in g["time_windows"]:
             for key in ("calendar_date","session_date"):
-                add_time("fixed_cycle",key,w.get(key),anchor["date"],known)
+                add_time("fixed_cycle",key,w.get(key),anchor["date"],known,profile)
         for row in g.get("original_squares",[]):
             for w in row["windows"]:
                 for key in ("calendar_date","session_date"):
                     if w.get("axis_status",{}).get(key)=="pending":
-                        add_time("price_time_"+row["kind"],key,w.get(key),row["anchor_date"],row["known_at"])
-    timing=list({(r["method"],r["axis"],r["date"],r["anchor_date"]):r for r in timing}.values())
-    timing.sort(key=lambda r:(r["date"],r["method"],r["axis"]))
+                        add_time("price_time_"+row["kind"],key,w.get(key),row["anchor_date"],row["known_at"],profile)
+        if len(anchor["date"])==10:
+            for row in anniversaries(date.fromisoformat(anchor["date"])):
+                add_time("anniversary_"+row["basis"],"calendar_date",row["date"],anchor["date"],known,profile)
+    timing=list({(r["method"],r["axis"],r["date"],r["anchor_date"],r["anchor_profile"]):r for r in timing}.values())
+    timing.sort(key=lambda r:(r["date"],r["method"],r["axis"],r["anchor_profile"]))
     # Do not manufacture agreement by converting level-only geometry to a
     # directional vote. Preserve individual directions and conflicts.
     selected={"chan":candidates[0] if candidates else None,"elliott":waves[0] if waves else None,"gann":gs[0] if gs else None}

@@ -486,5 +486,5 @@ def analyze_three_theories(
     suffix=closed_suffix(bars)
     expected_suffix={d.isoformat() for d in sessions if bars[-1]["date"]<d.isoformat()<=end.isoformat()}
     actual_suffix={row["date"] for row in suffix}
-    payload["forecast"] = build_forecast(payload,active_counts,forecast_context,suffix,gap=bool(expected_suffix-actual_suffix))
+    payload["forecast"] = build_forecast(payload,active_counts,forecast_context,suffix,gap=bool(expected_suffix-actual_suffix),sessions=sessions)
     return payload
