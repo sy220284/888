@@ -1,0 +1,74 @@
+"""Persistent positive evidence of security-level non-trading sessions.
+
+Absence from a provider response is never evidence of suspension. Keep the
+original daily observation's reason before the normalizer removes it.
+Current archive reconstruction, not historical vendor publication timestamps.
+"""
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+
+import polars as pl
+
+from app.market_time import cn_now
+from app.services.today_research import closed_through
+
+DB = "daily_trade_status.sqlite3"
+
+
+def _path(root):
+    return Path(root) / DB
+
+
+def observe_daily_status(root, asset_type, frame, source, *, cutoff=None):
+    if asset_type not in ("stock", "etf") or frame.is_empty():
+        return
+    if not {"symbol", "date", "open", "high"}.issubset(frame.columns):
+        return
+    cutoff = cutoff or closed_through(cn_now())
+    zero = (pl.col("open") == 0) & (pl.col("high") == 0)
+    if {"volume", "amount"}.issubset(frame.columns):
+        zero = (zero | ((pl.col("volume") == 0) & (pl.col("amount") == 0))) & (
+            (pl.col("volume").fill_null(0) == 0) & (pl.col("amount").fill_null(0) == 0)
+        )
+    elif "volume" in frame.columns:
+        zero = zero & (pl.col("volume").fill_null(0) == 0)
+    observed = (frame.filter(pl.col("date") <= cutoff)
+                .select("symbol", "date", zero.fill_null(False).alias("nontrading"))
+                .drop_nulls(["symbol", "date"]))
+    confirmed = observed.group_by("symbol", "date").agg(pl.col("nontrading").all())
+    halted = confirmed.filter(pl.col("nontrading"))
+    path = _path(root)
+    if halted.is_empty() and not path.exists():
+        return
+    with closing(sqlite3.connect(path, timeout=30)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS evidence (
+            asset TEXT NOT NULL, symbol TEXT NOT NULL, day TEXT NOT NULL,
+            source TEXT NOT NULL, reason TEXT NOT NULL,
+            PRIMARY KEY(asset, symbol, day))""")
+        # Only remove existing evidence if a new explicit observation contradicts it.
+        previous = db.execute("SELECT symbol, day FROM evidence WHERE asset=?", (asset_type,)).fetchall()
+        if previous:
+            known = pl.DataFrame(previous, schema=["symbol", "day"], orient="row")
+            contradicted = (confirmed.filter(~pl.col("nontrading"))
+                            .with_columns(pl.col("date").cast(pl.String).alias("day"))
+                            .join(known, on=["symbol", "day"], how="inner"))
+            db.executemany("DELETE FROM evidence WHERE asset=? AND symbol=? AND day=?",
+                           [(asset_type, r["symbol"], r["day"]) for r in contradicted.to_dicts()])
+        db.executemany("INSERT OR REPLACE INTO evidence VALUES (?, ?, ?, ?, ?)",
+                       [(asset_type, r["symbol"], r["date"].isoformat(), source,
+                         "explicit_zero_trade_observation") for r in halted.to_dicts()])
+
+
+def read_daily_status(root, asset_type, symbol, start, end):
+    from datetime import date
+
+    path = _path(root)
+    if asset_type not in ("stock", "etf") or not path.exists():
+        return {}
+    with closing(sqlite3.connect(path, timeout=30)) as db:
+        rows = db.execute("""SELECT day, source, reason FROM evidence
+            WHERE asset=? AND symbol=? AND day BETWEEN ? AND ? ORDER BY day""",
+            (asset_type, symbol, start.isoformat(), end.isoformat())).fetchall()
+    return {date.fromisoformat(day): {"source": source, "reason": reason}
+            for day, source, reason in rows}

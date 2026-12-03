@@ -288,3 +288,36 @@ def test_input_provenance_is_causal_and_changes_after_source_revision():
     assert first["provenance"]["raw_daily_sha256"] != revised["provenance"]["raw_daily_sha256"]
     assert first["provenance"]["input_bars_sha256"] != revised["provenance"]["input_bars_sha256"]
     assert revised["chan"]["bi_standard"] == "2007-09-18"
+
+
+def test_confirmed_nontrading_does_not_cut_history_but_unknown_gap_does():
+    from app.services.three_theories import _complete_input
+
+    start = date(2026, 11, 2)
+    sessions = [start + timedelta(days=i) for i in range(19) if (start + timedelta(days=i)).weekday() < 5]
+    rows = [{"date": day, "open": 10., "high": 11., "low": 9., "close": 10., "volume": 100.}
+            for day in sessions[:-1] if day not in (sessions[2], sessions[6])]
+    kept, coverage = _complete_input(rows, "day", sessions[-2], sessions, {sessions[2], sessions[6]})
+    assert kept == rows
+    assert coverage["nontrading_count"] == 2 and coverage["missing_count"] == 0
+    kept, coverage = _complete_input(rows, "day", sessions[-2], sessions, {sessions[2]})
+    assert kept[0]["date"] > sessions[6]
+    assert coverage["missing_dates"] == [sessions[6].isoformat()]
+    kept, coverage = _complete_input(rows, "week", sessions[-2], sessions, {sessions[2], sessions[6]})
+    assert kept == rows and coverage["missing_count"] == 0
+
+
+def test_nontrading_evidence_persists_and_conflicting_trade_retracts(tmp_path):
+    from app.services.daily_trade_status import observe_daily_status, read_daily_status
+
+    day = date(2026, 11, 2)
+    row = {"symbol": "600000.SH", "date": day, "open": 10., "high": 10.,
+           "low": 10., "close": 10., "volume": 0., "amount": 0.}
+    observe_daily_status(tmp_path, "stock", pl.DataFrame([row]), "test", cutoff=day)
+    assert day in read_daily_status(tmp_path, "stock", row["symbol"], day, day)
+    assert not read_daily_status(tmp_path, "stock", "600001.SH", day, day)
+    traded = {**row, "volume": 100., "amount": 1000.}
+    observe_daily_status(tmp_path, "stock", pl.DataFrame([traded]), "test", cutoff=day)
+    assert not read_daily_status(tmp_path, "stock", row["symbol"], day, day)
+    observe_daily_status(tmp_path, "stock", pl.DataFrame([row, traded]), "test", cutoff=day)
+    assert not read_daily_status(tmp_path, "stock", row["symbol"], day, day)

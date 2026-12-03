@@ -259,6 +259,12 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
           最新交易日分钟数据不完整，当前展示截至 {data.minute_coverage.effective_date} 的连续完整行情。
         </p>}
         {data?.minute_coverage && <details className="text-xs space-y-1"><summary>分钟覆盖 · 连续完整 {data.minute_coverage.used} / {data.minute_coverage.requested} 日 · 最多420根</summary><p>{data.minute_coverage.reason}</p>{data.minute_coverage.rows.map(row => <p key={row.date}>{row.date} · {row.status === "complete" ? (row.closing_auction_folded ? "完整，含收盘集合竞价" : "完整") : row.status === "missing_daily_bar" ? "缺少当日日 K" : row.status} · {row.source_minutes} 根</p>)}</details>}
+        {!!data?.daily_coverage?.nontrading_count && <p role="status" className="text-xs text-muted">
+          已确认 {data.daily_coverage.nontrading_count} 个非交易日，保留前后走势连续性，不生成虚拟 K 线。
+        </p>}
+        {data?.daily_coverage?.calendar_prefix_unverified && <p role="status" className="text-xs text-muted">
+          较早历史超出已核验交易日历范围，缺档检查未覆盖全部历史。
+        </p>}
         {!!data?.daily_coverage?.missing_count && <p role="status" className="text-xs text-muted">
           缺少 {data.daily_coverage.missing_count} 个已知交易日的日 K，仅分析最近缺口之后的完整行情。
           最近缺失日 {data.daily_coverage.missing_dates.at(-1)}

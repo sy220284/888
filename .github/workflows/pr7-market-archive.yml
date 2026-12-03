@@ -1,10 +1,8 @@
 name: PR7 历史行情数据包归档
 on:
-  push:
-    branches: [feat/three-theory-analysis]
-    paths: ['.github/workflows/pr7-market-archive.yml']
+  workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: pr7-market-archive-20261202
   cancel-in-progress: false
@@ -13,9 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      GH_TOKEN: ${{ github.token }}
       SOURCE_TAG: '2026-12-02'
-      ARCHIVE_TAG: 'pr7-market-data-20261202'
       ARCHIVE_SHA: 'c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3'
       MANIFEST_SHA: 'e8be5856369eabce7b0dde0d394d63ec5b5ce7bfbeadee73594e7597ec5d928f'
     steps:
@@ -31,8 +27,6 @@ jobs:
           printf '%s  %s\n' "$ARCHIVE_SHA" qlib_bin.tar.gz "$MANIFEST_SHA" qlib_bin.manifest.json | sha256sum --check
           test "$(stat -c %s qlib_bin.tar.gz)" = 573855585
           test "$(stat -c %s qlib_bin.manifest.json)" = 511
-          curl --fail --location --retry 3 --connect-timeout 30 -o validate_archive.py https://raw.githubusercontent.com/chenditc/investment_data/1114a57210c59cf0a13d69ec07465e1e73137cbc/qlib/validate_archive.py
-          python validate_archive.py --archive qlib_bin.tar.gz --manifest qlib_bin.manifest.json --expected-tag "$SOURCE_TAG" --require-publishable
       - name: 实际归档覆盖范围审计
         shell: bash
         run: |
@@ -48,6 +42,8 @@ jobs:
           with tarfile.open("qlib_bin.tar.gz", "r|gz") as archive:
               for member in archive:
                   parts = pathlib.PurePosixPath(member.name).parts
+                  if member.name.startswith("/") or ".." in parts or member.issym() or member.islnk():
+                      raise SystemExit("归档包含不安全的路径或链接")
                   if not member.isfile():
                       continue
                   if member.name == "qlib_bin/calendars/day.txt":
@@ -73,33 +69,8 @@ jobs:
           pathlib.Path("coverage.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
           print(json.dumps(report, ensure_ascii=False, indent=2))
           PY
-      - name: 保存原始文件至 PR7 关联的非公开草稿 Release
+      - name: 仅输出覆盖审计摘要（不归档第三方行情）
         shell: bash
         run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/pr7-market-data"
-          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s --arg tag "$ARCHIVE_TAG" '[.[][] | select(.tag_name == $tag)]')
-          test "$(jq length <<< "$existing")" -le 1
-          if test "$(jq length <<< "$existing")" = 0; then
-            release=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$ARCHIVE_TAG" -f target_commitish="$GITHUB_SHA" -f name="PR7 A股历史行情归档 2026-12-02" -F draft=true -f body="关联 PR #7。上游 chenditc/investment_data Release 2026-12-02 原始归档及校验清单，另附实际覆盖范围审计。仅限仓库维护者研究访问；行情数据再分发授权待确认，保持草稿。")
-          else
-            release=$(jq '.[0]' <<< "$existing")
-          fi
-          test "$(jq -r .draft <<< "$release")" = true
-          rid=$(jq -r .id <<< "$release")
-          upload=$(jq -r .upload_url <<< "$release" | cut -d '{' -f1)
-          for file in qlib_bin.tar.gz qlib_bin.manifest.json coverage.json; do
-            digest="sha256:$(sha256sum "$file" | cut -d ' ' -f1)"
-            size=$(stat -c %s "$file")
-            assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/$rid/assets?per_page=100")
-            old=$(jq -c --arg name "$file" '.[] | select(.name == $name)' <<< "$assets")
-            if test -n "$old"; then
-              jq -e --arg digest "$digest" --argjson size "$size" '.state == "uploaded" and .size == $size and .digest == $digest' <<< "$old"
-            else
-              result=$(curl --fail-with-body --silent --show-error --connect-timeout 30 --max-time 600 -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/octet-stream" -H "Accept: application/vnd.github+json" --data-binary "@$file" "$upload?name=$file")
-              jq -e --arg digest "$digest" --argjson size "$size" '.state == "uploaded" and .size == $size and .digest == $digest' <<< "$result"
-            fi
-          done
-          gh api "repos/$GITHUB_REPOSITORY/releases/$rid" | jq -e --arg tag "$ARCHIVE_TAG" '.draft == true and .tag_name == $tag'
-          gh api "repos/$GITHUB_REPOSITORY/releases/$rid/assets?per_page=100" | jq '[.[] | {name,size,digest,state}]'
-          echo "PR7 数据归档 Release ID: $rid" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/pr7-market-data/coverage.json" >> "$GITHUB_STEP_SUMMARY"
+          rm -rf "$RUNNER_TEMP/pr7-market-data"

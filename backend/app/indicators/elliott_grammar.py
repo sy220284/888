@@ -417,18 +417,20 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         displayed = candidates[:12]
 
     def label(index):
-        return bars[pivots[index].index]["date"]
+        value = bars[pivots[index].index]["date"]
+        return value.isoformat() if hasattr(value, "isoformat") else value
 
     covered_ranges = [
         {"end": label(end), "completed_starts": [label(i) for i in visit["completed_starts"]],
          "partial_start": label(visit["partial_start"]) if visit["partial_start"] is not None else None}
         for end, visit in coverage.items()
     ]
+    review = [candidate for candidate in candidates if candidate["status"] == "review_only"][:12]
     return {"profile":PROFILE,"pivot_radius":1,"pivot_count":len(pivots),
             "search_bounded":bounded or exhausted or beam_pruned,"partitions_examined":examined,
             "combinations_examined":combinations,"beam_width":beam_width,"beam_pruned":beam_pruned,
             "budget_exhausted":exhausted, "endpoint_status": endpoint_status,
             "primary":None,"root_role":"unknown","leaf_policy":"geometry_only_at_finest_pivot_grain",
-            "candidates": displayed, "covered_ranges": covered_ranges, "distinct_intervals": len(groups),
+            "candidates": displayed, "review_candidates": review, "covered_ranges": covered_ranges, "distinct_intervals": len(groups),
             "candidate_count":len(candidates),
             "selection":"ranked_conditional_candidates_at_declared_leaf_grain"}

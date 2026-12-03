@@ -55,6 +55,11 @@ def _clean_table(table: str, dry_run: bool) -> int:
             continue
         df = pl.read_parquet(part, glob=False)
         before = df.height
+        if not dry_run and table == "kline_daily":
+            from app.services.daily_trade_status import observe_daily_status
+
+            observe_daily_status(DATA_DIR, "stock", df.with_columns(pl.lit(dt).cast(pl.Date).alias("date")),
+                                 "historical_raw_cleanup")
         cleaned = df.filter(~HALT_PRED)
         after = cleaned.height
         diff = before - after

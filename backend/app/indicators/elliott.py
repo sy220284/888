@@ -194,9 +194,9 @@ _SUBDIVISIONS = {
 }
 
 
-def _child_pattern(path: Sequence[Pivot], count: int, diagonal: str | None = None) -> Shape | None:
+def _child_pattern(path: Sequence[Pivot], count: int, diagonal: str | None = None, bars: Sequence[dict] | None = None) -> Shape | None:
     expected_labels = ("0", "1", "2", "3", "4", "5") if count == 5 else ("0", "A", "B", "C")
-    for shape in _shape(path):
+    for shape in _shape(path, bars):
         if shape.labels != expected_labels or shape.developing or shape.name == "失败五浪候选":
             continue
         if shape.name == "倾斜三角":
@@ -207,7 +207,7 @@ def _child_pattern(path: Sequence[Pivot], count: int, diagonal: str | None = Non
     return None
 
 
-def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, diagonal: str | None = None):
+def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, diagonal: str | None = None, bars: Sequence[dict] | None = None):
     interval = [pivot for pivot in fine if start.index < pivot.index < end.index]
     # Search the full set of extrema. Build edges only when the skipped
     # extrema lie inside the leg's price range; impossible paths are pruned
@@ -240,7 +240,7 @@ def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, dia
     for attempt, path in enumerate(paths(0, count, (0,))):
         if attempt == 2048:
             return None, None, len(interval) + 1, True
-        shape = _child_pattern(path, count, diagonal)
+        shape = _child_pattern(path, count, diagonal, bars)
         if shape is not None:
             return path, shape, len(interval) + 1, False
     return None, None, len(interval) + 1, False
@@ -260,7 +260,7 @@ def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], b
         # Port the contextual positions from SmarterSystems TryBuildDiagonal.
         diagonal = {"1": "领先倾斜三角", "A": "领先倾斜三角",
                     "5": "终结倾斜三角", "C": "终结倾斜三角"}.get(label)
-        child, shape, visible, bounded = _child_path(left, right, fine_by_radius[radius], count, diagonal)
+        child, shape, visible, bounded = _child_path(left, right, fine_by_radius[radius], count, diagonal, bars)
         row = {"leg": label, "expected": count, "visible": visible, "search_bounded": bounded,
                "status": "细分符合" if shape else "细分待确认", "points": [], "children": []}
         if shape:

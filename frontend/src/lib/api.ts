@@ -366,7 +366,7 @@ interface TheoryCrossPeriod {
 export interface TheoryResult {
   provenance?: { input_bars_sha256: string; raw_daily_sha256: string; visible_sessions_sha256: string
     observed_rows: number; source_daily_rows: number; first_bar: string | null; last_bar: string | null }
-  daily_coverage?: { status: string; calendar_start: string | null; missing_count: number; missing_dates: string[] }
+  daily_coverage?: { status: string; calendar_start: string | null; missing_count: number; missing_dates: string[]; nontrading_count?: number; nontrading_dates?: string[]; calendar_prefix_unverified?: boolean }
   minute_coverage?: { requested: number; complete: number; used: number; status?: string; effective_date?: string | null; reason?: string; period_minutes: number; rows: { date: string; status: string; source_minutes: number; closing_auction_folded?: boolean }[] }
   symbol: string
   period: TheoryPeriod

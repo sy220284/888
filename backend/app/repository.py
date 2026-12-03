@@ -1742,6 +1742,11 @@ class KlineRepository:
             raise ValueError("所选标的没有本地原始日 K，请先同步行情")
         return prices
 
+    def get_daily_nontrading_evidence(self, symbol: str, start: date, end: date):
+        from app.services.daily_trade_status import read_daily_status
+
+        return read_daily_status(self.store.data_dir, self.resolve_asset_type(symbol), symbol, start, end)
+
     def get_theory_factor_events(self, symbol: str, end: date, asset_type: str) -> pl.DataFrame:
         """Read the archive prefix without fail-open or future effective dates."""
         if asset_type not in ("stock", "etf"):
@@ -2539,6 +2544,9 @@ class KlineRepository:
         """按日分区写入日K数据 (merge-upsert)。"""
         if df.is_empty():
             return
+        from app.services.daily_trade_status import observe_daily_status
+
+        observe_daily_status(self.store.data_dir, "stock", df, "raw_daily_partition")
         self._write_daily_partition(df, "kline_daily")
 
     def append_enriched(self, df: pl.DataFrame) -> None:
@@ -2569,6 +2577,9 @@ class KlineRepository:
         """按日分区写入 ETF 日K数据 (merge-upsert)。"""
         if df.is_empty():
             return
+        from app.services.daily_trade_status import observe_daily_status
+
+        observe_daily_status(self.store.data_dir, "etf", df, "raw_daily_partition")
         self._write_daily_partition(df, "kline_etf_daily")
 
     def append_etf_enriched(self, df: pl.DataFrame) -> None:

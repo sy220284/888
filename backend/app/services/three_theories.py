@@ -1,6 +1,7 @@
 """Produce inspectable analysis from a closed, unadjusted daily-bar prefix."""
 
 import json
+from copy import deepcopy
 from datetime import date, datetime, timedelta
 from hashlib import sha256
 from itertools import groupby, pairwise
@@ -50,6 +51,7 @@ from app.indicators.gann_hilo_study import hilo_holdout
 from app.indicators.gann_intraday import intraday_evidence
 from app.indicators.gann_original import original_analysis, reverse_swing_observation
 from app.services.theory_minute import read_minutes
+from app.services.shared_work import SharedWork
 from app.services.theory_price_basis import project_prices
 from app.services.today_research import CLOSE_READY, VENUES, calendar_days, closed_through
 
@@ -57,6 +59,15 @@ Period = Literal["day", "week", "month", "minute"]
 OHLC = ("open", "high", "low", "close")
 PRICE_BASIS = "原始日 K（不复权）"
 MAX_DAILY_F1_BARS = 2520
+_F1_WORK = SharedWork("theory.f1", max_pending=32, max_entries=64,
+                      max_bytes=16 * 1024 * 1024,
+                      size_of=lambda value: len(json.dumps(value, default=str).encode()))
+
+
+def _cached_daily_f1(inputs, standard):
+    # Key the whole observed prefix, including revisions, volume and standard.
+    key = (standard, sha256(json.dumps(inputs, default=str, sort_keys=True).encode()).hexdigest())
+    return deepcopy(_F1_WORK.run(key, lambda: analyze_f1(inputs, standard), ttl_s=300))
 
 
 def _period_key(day: date, period: Period) -> tuple[int, int]:
@@ -107,10 +118,12 @@ def _aggregate(rows: list[dict], period: Period, cutoff: date, sessions: list[da
     return result
 
 
-def _complete_input(rows: list[dict], period: Period, cutoff: date, sessions: list[date]):
+def _complete_input(rows: list[dict], period: Period, cutoff: date, sessions: list[date], nontrading=()):
     """Do not join two structures across an unexplained exchange-session gap."""
     seen = {row["date"] for row in rows}
-    missing = [day for day in sessions if rows and rows[0]["date"] <= day <= cutoff and day not in seen]
+    absent = [day for day in sessions if rows and rows[0]["date"] <= day <= cutoff and day not in seen]
+    confirmed = [day for day in absent if day in nontrading]
+    missing = [day for day in absent if day not in nontrading]
     if period in ("week", "month"):
         # If the current period is open, a gap in it cannot invalidate older
         # closed periods. It will be checked when the period becomes eligible.
@@ -126,12 +139,15 @@ def _complete_input(rows: list[dict], period: Period, cutoff: date, sessions: li
     return rows, {
         "status": "truncated_at_missing_session" if missing else "checked" if seen.intersection(sessions) else "unverified",
         "calendar_start": sessions[0].isoformat() if sessions else None,
+        "nontrading_count": len(confirmed),
+        "nontrading_dates": [day.isoformat() for day in confirmed[-20:]],
+        "calendar_prefix_unverified": bool(rows and (not sessions or min(seen) < sessions[0])),
         "missing_count": len(missing),
         "missing_dates": [day.isoformat() for day in missing[-20:]],
     }
 
 
-def _read_bars(repo, symbol: str, start: date, end: date) -> list[dict]:
+def _read_bars(repo, symbol: str, start: date, end: date, nontrading=None) -> list[dict]:
     asset = repo.resolve_asset_type(symbol)
     if asset not in ("stock", "etf", "index"):
         raise ValueError("三理论分析支持股票、ETF 与指数")
@@ -148,7 +164,19 @@ def _read_bars(repo, symbol: str, start: date, end: date) -> list[dict]:
     result = rows.to_dicts()
     if len(set(rows["date"])) != rows.height:
         raise ValueError("本地日 K 含重复交易日，请先修复数据")
+    traded = []
     for row in result:
+        # Historical zero-open/high rows are positive evidence; a zero volume
+        # with normal prices alone is not sufficient without stored evidence.
+        if asset in ("stock", "etf") and row["volume"] in (0, None) and (
+            row["open"] == row["high"] == 0 or
+            (row["volume"] == 0 and nontrading is not None and row["date"] in nontrading)
+        ):
+            if nontrading is not None:
+                nontrading.setdefault(row["date"], {"source": "raw_daily_partition", "reason": "explicit_zero_trade_observation"})
+            continue
+        if nontrading is not None:
+            nontrading.pop(row["date"], None)
         if (
             any(row[col] is None or not isfinite(row[col]) or row[col] <= 0 for col in OHLC)
             or not (row["low"] <= min(row["open"], row["close"]) <= max(row["open"], row["close"]) <= row["high"])
@@ -156,7 +184,8 @@ def _read_bars(repo, symbol: str, start: date, end: date) -> list[dict]:
             raise ValueError(f"{row['date']} 日 K 价格无效，请先修复数据")
         if row["volume"] is not None and (not isfinite(row["volume"]) or row["volume"] < 0):
             raise ValueError(f"{row['date']} 日 K 成交量无效，请先修复数据")
-    return result
+        traded.append(row)
+    return traded
 
 
 def _gann(
@@ -313,7 +342,11 @@ def analyze_three_theories(
     # previous input bounds for independent candidates and shared context.
     history_start = start if period == "minute" else (end - timedelta(days=9000)).replace(day=1)
     sessions = visible_sessions(symbol, history_start, calendar_now)
-    raw_history = _read_bars(repo, symbol, history_start, end)
+    # External research adapters without a status source carry no positive
+    # evidence; their unknown gaps remain gaps rather than assumed suspensions.
+    status_reader = getattr(repo, "get_daily_nontrading_evidence", None)
+    nontrading = status_reader(symbol, history_start, end) if status_reader is not None else {}
+    raw_history = _read_bars(repo, symbol, history_start, end, nontrading)
     history = raw_history
     basis_meta = {"mode": "raw", "availability": "current_archive_closed_prefix"}
     basis_label = PRICE_BASIS
@@ -324,12 +357,12 @@ def analyze_three_theories(
         basis_label = ("前复权" if price_basis == "qfq" else "后复权") + "（当前档案按截止日生效事件重算）"
     coverage = None
     input_rows, daily_coverage = _complete_input(
-        [row for row in history if row["date"] >= start], period, end, sessions,
+        [row for row in history if row["date"] >= start], period, end, sessions, nontrading,
     )
     if period == "minute":
         # Keep the requested calendar slots even if an entire day has no daily bar.
         expected = sorted({row["date"] for row in raw_history}.union(
-            day for day in sessions if raw_history and raw_history[0]["date"] <= day <= end
+            day for day in sessions if raw_history and raw_history[0]["date"] <= day <= end and day not in nontrading
         ))[-session_count:]
         rows, coverage = read_minutes(repo, symbol, raw_history, history, minutes, session_count, expected)
         basis_label = basis_label.replace("原始日 K", "原始分钟 K")
@@ -354,6 +387,7 @@ def analyze_three_theories(
         "verify_intraday": verify_intraday,
         "minutes": minutes if period == "minute" else None,
         "session_count": session_count if period == "minute" else None,
+        "nontrading_evidence_sha256": sha256(json.dumps({d.isoformat(): value for d, value in sorted(nontrading.items())}, sort_keys=True).encode()).hexdigest(),
         "visible_session_count": len(sessions),
         "visible_sessions_sha256": sha256(",".join(day.isoformat() for day in sessions).encode()).hexdigest(),
     }
@@ -383,9 +417,10 @@ def analyze_three_theories(
     chan["tail_state"] = tail_state(chan_result)
     # Daily F1 can use a longer contiguous source prefix than the display.
     # Never join across a missing session or give the first segment a proven origin.
-    f1_rows, f1_coverage = _complete_input(history, "day", end, sessions) if period == "day" else (rows, daily_coverage)
+    f1_rows, f1_coverage = _complete_input(history, "day", end, sessions, nontrading) if period == "day" else (rows, daily_coverage)
     f1_inputs = _chan_inputs(f1_rows[-MAX_DAILY_F1_BARS:]) if period == "day" else inputs
-    f1 = analyze_f1(f1_inputs, bi_standard, confirmed_segments if f1_inputs is inputs else None)
+    f1 = (_cached_daily_f1(f1_inputs, bi_standard) if period == "day"
+          else analyze_f1(f1_inputs, bi_standard, confirmed_segments))
     if len(f1_rows) > len(f1_inputs) or (period != "day" and len(rows) == 420):
         origin_limit = "lookback_limit"
     elif period == "minute":
@@ -395,7 +430,7 @@ def analyze_three_theories(
     chan["f1"] = {**f1, "observed_bars": len(f1_inputs),
                   "first_observed_at": f1_inputs[0]["dt"].isoformat(),
                   "last_observed_at": f1_inputs[-1]["dt"].isoformat(),
-                  "origin_limit": origin_limit}
+                  "origin_limit": origin_limit, "calendar_prefix_unverified": f1_coverage["calendar_prefix_unverified"]}
     chan["segment_decomposition"] = {
         "basis": "已完成线段",
         "same_level": [move.to_dict() for move in same_level_decompose(confirmed_segments)],
@@ -420,7 +455,7 @@ def analyze_three_theories(
             boundary = boundary.replace(day=1)
         elif other == "week":
             boundary -= timedelta(days=boundary.weekday())
-        complete, _ = _complete_input([row for row in history if row["date"] >= boundary], other, end, sessions)
+        complete, _ = _complete_input([row for row in history if row["date"] >= boundary], other, end, sessions, nontrading)
         aggregate = _aggregate(complete, other, end, sessions)[-420:]
         other_bars = [{**row, "date": row["date"].isoformat()} for row in aggregate]
         period_counts[other] = wave_analysis(other_bars)
@@ -434,7 +469,7 @@ def analyze_three_theories(
         for higher, lower in (("month", "week"), ("week", "day"))]}
     payload["elliott_top_down"] = top_down_analysis(period_counts)
     if period != "day" and payload["elliott_grammar"]["candidates"]:
-        daily_rows, axis_coverage = _complete_input(history, "day", end, sessions)
+        daily_rows, axis_coverage = _complete_input(history, "day", end, sessions, nontrading)
         daily_axis = [{**row, "date": row["date"].isoformat()} for row in daily_rows]
         candidates = payload["elliott_grammar"]["candidates"]
         cross = reconcile_candidates(candidates, period, daily_axis)

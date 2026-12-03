@@ -181,3 +181,19 @@ def test_strict_point_chain_requires_observed_bars():
     assert result["first_scan"] is not None
     assert result["rounds"] is not None
     assert result["point_chain"]["first_points"] == []
+
+
+def test_recursive_child_rule_checks_raw_interior_extrema():
+    from app.indicators.elliott import Pivot, _child_pattern
+
+    prices = [100, 120, 110, 140, 125, 150]
+    pivots = [Pivot(i * 2, price, bool(i % 2), i * 2) for i, price in enumerate(prices)]
+    bars = [{"high": 115., "low": 110.} for _ in range(11)]
+    for pivot in pivots:
+        bars[pivot.index] = {"high": pivot.price, "low": pivot.price}
+    for i in range(5):
+        lo, hi = sorted(prices[i:i + 2])
+        bars[i * 2 + 1] = {"high": hi, "low": lo}
+    assert _child_pattern(pivots, 5, bars=bars) is not None
+    bars[3] = {"high": 115., "low": 95.}
+    assert _child_pattern(pivots, 5, bars=bars) is None
