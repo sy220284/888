@@ -175,6 +175,25 @@ function Study({ summary }: { summary: Record<string, unknown> }) {
   )
 }
 
+function TheoryScanReport({ summary }: { summary: Record<string, unknown> }) {
+  const rows = list(summary.rows).map(record)
+  const [page, setPage] = useState(0)
+  const [filter, setFilter] = useState('')
+  const filtered = rows.filter(r => text(r.symbol,'').includes(filter.trim()))
+  return <div className="space-y-3">
+    <h4 className="font-medium">三理论历史结构研究</h4>
+    <p className="text-sm text-secondary">{rows.length} 个分析截面 · {summary.knowledge === 'historical_versions' ? '历史可知版本' : '指定档案时间回溯'} · 快照 {text(summary.snapshot_id)}</p>
+    <label className="block text-sm">筛选证券<input className={inputClass} value={filter} onChange={e => { setFilter(e.target.value); setPage(0) }} placeholder="证券代码" /></label>
+    <div className="overflow-x-auto"><table className="w-full text-left text-sm">
+      <thead><tr>{['证券','截面','周期','最新K线','覆盖状态','结构概览'].map(x => <th key={x} className="px-2 py-2 whitespace-nowrap">{x}</th>)}</tr></thead>
+      <tbody>{filtered.slice(page*25,(page+1)*25).map((r,i) => <tr key={text(r.evidence,String(i))} className="border-t border-border">{[r.symbol,r.cutoff,r.period,r.latest_bar,r.coverage].map((v,j) => <td key={j} className="px-2 py-2 whitespace-nowrap">{text(v)}</td>)}<td className="px-2 py-2"><details><summary>查看结构</summary><pre className="whitespace-pre-wrap break-all">{JSON.stringify(r.overview,null,2)}</pre></details></td></tr>)}</tbody>
+    </table></div>
+    {!filtered.length && <p className="text-sm text-secondary">无匹配截面。</p>}
+    <div className="flex items-center gap-3"><Button disabled={!page} onClick={() => setPage(page-1)}>上一页</Button><span>{page+1} / {Math.max(1,Math.ceil(filtered.length/25))}</span><Button disabled={(page+1)*25>=filtered.length} onClick={() => setPage(page+1)}>下一页</Button></div>
+    <p className="text-sm text-secondary">结果 ZIP 包含每个截面的完整结构证据及校验摘要；本报告不模拟交易或收益。</p>
+  </div>
+}
+
 export function Report({ report }: { report: EngineResearchReport }) {
   const nodeId = report.node_id.replace(/\.report$/, '')
   const download = useMutation({
@@ -217,6 +236,8 @@ export function Report({ report }: { report: EngineResearchReport }) {
       {download.error && <ErrorNotice error={download.error} />}
       {report.format !== 'tsp-engine-report' || report.version !== '1.0' ? (
         <ErrorNotice error="报告版本不受当前页面支持，请导出原始报告。" />
+      ) : report.execution.kind === 'theory_scan' && summary.kind === 'theory_scan' ? (
+        <TheoryScanReport key={report.execution.identity} summary={summary} />
       ) : (
         <>
           <dl className="grid gap-x-5 gap-y-1.5 border-y border-border py-2.5 text-sm sm:grid-cols-2">

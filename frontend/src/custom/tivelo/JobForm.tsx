@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, CheckCircle2, Play, RefreshCw } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
-import { type EngineJobPreview, type EngineJobRecord, type EngineJobRequest, type EnginePriceVariant } from '@/lib/engineJobTypes'
+import { type EngineJobPreview, type EngineJobRecord, type EngineJobRequest, type EnginePriceVariant, type EngineTheoryScan } from '@/lib/engineJobTypes'
 import { PriceVariantEditor, type CatalogRun } from './PriceVariantEditor'
 import { Button, ErrorNotice, inputClass, LoadingLines } from './ui'
 import { decimalLabel, newRequestKey, priceLabel, record } from './viewModel'
@@ -26,6 +26,14 @@ export function JobForm({
     retry: false,
     staleTime: 0,
   })
+  const [mode, setMode] = useState<'backtest' | 'theory'>('backtest')
+  const [instrumentText, setInstrumentText] = useState('')
+  const [cutoffText, setCutoffText] = useState('')
+  const [periods, setPeriods] = useState<EngineTheoryScan['periods']>(['day'])
+  const [basis, setBasis] = useState<EngineTheoryScan['price_basis']>('raw')
+  const [standard, setStandard] = useState<EngineTheoryScan['bi_standard']>('81')
+  const [knowledge, setKnowledge] = useState<EngineTheoryScan['knowledge']>('historical_versions')
+  const [knownAt, setKnownAt] = useState('')
   const [chosenRun, setRun] = useState<string | null>(null)
   const [chosenSnapshot, setSnapshot] = useState<string | null>(null)
   const [memory, setMemory] = useState('6144')
@@ -62,7 +70,7 @@ export function JobForm({
   const runs = [...(catalog.data?.runs ?? []), ...extraRuns.filter(extra => !catalog.data?.runs.some(item => item.path === extra.path))]
   const run = chosenRun ?? ''
   const selected = runs.find((item) => item.path === run)
-  const snapshots = catalog.data?.snapshots.filter((item) => item.snapshot_id === selected?.snapshot_id) ?? []
+  const snapshots = catalog.data?.snapshots.filter((item) => mode === 'theory' || item.snapshot_id === selected?.snapshot_id) ?? []
   const snapshot = chosenSnapshot ?? ''
   const denied = catalog.error instanceof ApiError && [401, 403, 503].includes(catalog.error.status)
 
@@ -135,8 +143,21 @@ export function JobForm({
     event.preventDefault()
     if (busy || editor) return
     const invalid: Record<string, string> = {}
+    const instruments = instrumentText.trim().split(/\n+/).filter(Boolean).map(line => {
+      const [instrument_id, symbol, asset = 'stock', ...extra] = line.trim().split(/[\s,]+/)
+      return { instrument_id, symbol, asset: asset as EngineTheoryScan['instruments'][number]['asset'], extra }
+    })
+    const cutoffs = cutoffText.trim().split(/[\s,]+/).filter(Boolean).sort()
     if (!imported) {
-      if (!run) invalid.run = '请选择回测归档。'
+      if (mode === 'theory') {
+        if (!instruments.length || instruments.some(i => !i.instrument_id || !/^\d{6}\.(SH|SZ|BJ)$/.test(i.symbol ?? '') || !['stock','etf','index'].includes(i.asset) || i.extra.length))
+          invalid.theory = '请填写有效的证券 ID、代码与资产类型。'
+        else if (!cutoffs.length || cutoffs.some(d => !/^\d{4}-\d{2}-\d{2}$/.test(d)) || !periods.length)
+          invalid.theory = '请填写截面日期并至少选择一个周期。'
+        else if (knowledge === 'latest_reconstruction' && (!knownAt || !Number.isFinite(Date.parse(knownAt)) || !/(Z|[+-]\d{2}:\d{2})$/.test(knownAt)))
+          invalid.theory = '请填写包含时区的档案可知时间。'
+      }
+      if (mode === 'backtest' && !run) invalid.run = '请选择回测归档。'
       if (!snapshot) {
         invalid.snapshot = '请选择与回测归档匹配的数据快照。'
       }
@@ -159,7 +180,11 @@ export function JobForm({
       ? { ...imported, idempotency_key: key }
       : {
           idempotency_key: key,
-          nodes: [{ node_id: 'research', run, snapshot, depends_on: [] }],
+          nodes: mode === 'theory' ? [{ node_id: 'research', snapshot, theory: {
+            instruments: instruments.map(({instrument_id,symbol,asset}) => ({instrument_id,symbol,asset})),
+            cutoffs, periods, price_basis: basis, bi_standard: standard, knowledge,
+            known_at: knowledge === 'latest_reconstruction' ? knownAt : null,
+          } }] : [{ node_id: 'research', run, snapshot, depends_on: [] }],
           budget: {
             rss_limit_bytes: Number(memory) * 1024 ** 2,
             timeout_seconds: Number(minutes) * 60,
@@ -224,7 +249,12 @@ export function JobForm({
         <fieldset disabled={busy !== null || denied} className="min-w-0 space-y-3 disabled:opacity-70">
           {!imported && (
             <>
-              <div className="space-y-2">
+              <label className="block text-sm">研究类型
+                <select className={inputClass} value={mode} onChange={event => { resetReview(); setMode(event.target.value as typeof mode); setRun(null); setSnapshot(null) }}>
+                  <option value="backtest">单次回测</option><option value="theory">三理论批量研究</option>
+                </select>
+              </label>
+              {mode === 'backtest' && <div className="space-y-2">
                 <label htmlFor="engine-run" className="text-sm font-medium">
                   回测归档
                 </label>
@@ -257,16 +287,16 @@ export function JobForm({
                     {fields.run}
                   </p>
                 )}
-              </div>
+              </div>}
               <div className="space-y-2">
                 <label htmlFor="engine-snapshot" className="text-sm font-medium">
-                  匹配的数据快照
+                  {mode === 'theory' ? '数据快照' : '匹配的数据快照'}
                 </label>
                 <select
                   id="engine-snapshot"
                   value={snapshot}
                   className={inputClass}
-                  disabled={!run}
+                  disabled={mode === 'backtest' && !run}
                   aria-invalid={!!fields.snapshot}
                   aria-describedby={fields.snapshot ? 'engine-snapshot-error' : 'engine-snapshot-help'}
                   onChange={(event) => {
@@ -282,7 +312,7 @@ export function JobForm({
                   ))}
                 </select>
                 <p id="engine-snapshot-help" className="text-sm text-secondary">
-                  仅列出与归档锁定内容匹配的快照。
+                  {mode === 'theory' ? '选择含原始日线及所需复权因子的快照。' : '仅列出与归档锁定内容匹配的快照。'}
                 </p>
                 {fields.snapshot && (
                   <p id="engine-snapshot-error" className="text-sm text-red-700 dark:text-danger">
@@ -290,7 +320,7 @@ export function JobForm({
                   </p>
                 )}
               </div>
-              {catalog.data && !runs.length && (
+              {mode === 'backtest' && catalog.data && !runs.length && (
                 <p className="rounded-btn border border-border bg-base p-4 text-sm leading-6 text-secondary">
                   尚无可选回测归档。请将 Tivelo 导出的回测与快照放入当前工作区的{' '}
                   <code>research/engine/inputs</code> 目录，或在下方导入包含数据准备步骤的研究计划。
@@ -310,7 +340,23 @@ export function JobForm({
                   <dd className="break-all">{selected.strategy_id}</dd>
                 </dl>
               )}
-              {variantControl(selected, snapshot)}
+              {mode === 'backtest' && variantControl(selected, snapshot)}
+              {mode === 'theory' && <div className="space-y-3">
+                <label className="block text-sm">证券映射（每行：快照证券 ID,代码,资产类型）
+                  <textarea className={inputClass} rows={4} value={instrumentText} placeholder="cn-stock-600519.sh,600519.SH,stock" onChange={e => { resetReview(); setInstrumentText(e.target.value) }} />
+                </label>
+                <label className="block text-sm">历史截面（日期，以空格或逗号分隔）
+                  <textarea className={inputClass} rows={2} value={cutoffText} placeholder="2024-12-31,2025-12-31" onChange={e => { resetReview(); setCutoffText(e.target.value) }} />
+                </label>
+                <fieldset className="flex gap-4"><legend className="text-sm">分析周期</legend>
+                  {(['day','week','month'] as const).map(p => <label key={p} className="text-sm"><input type="checkbox" checked={periods.includes(p)} onChange={e => { resetReview(); setPeriods(old => e.target.checked ? [...old,p] : old.filter(x => x !== p)) }} /> {({day:'日线',week:'周线',month:'月线'})[p]}</label>)}
+                </fieldset>
+                <label className="block text-sm">价格口径<select className={inputClass} value={basis} onChange={e => { resetReview(); setBasis(e.target.value as typeof basis) }}><option value="raw">不复权</option><option value="qfq">前复权</option><option value="hfq">后复权</option></select></label>
+                <label className="block text-sm">成笔规则<select className={inputClass} value={standard} onChange={e => { resetReview(); setStandard(e.target.value as typeof standard) }}><option value="81">81课</option><option value="106">106课</option><option value="2007-09-18">2007-09-18</option></select></label>
+                <label className="block text-sm">历史资料口径<select className={inputClass} value={knowledge} onChange={e => { resetReview(); setKnowledge(e.target.value as typeof knowledge) }}><option value="historical_versions">历史可知版本</option><option value="latest_reconstruction">指定档案时间回溯</option></select></label>
+                {knowledge === 'latest_reconstruction' && <label className="block text-sm">档案可知时间（含时区）<input className={inputClass} value={knownAt} placeholder="2026-12-03T16:00:00+08:00" onChange={e => { resetReview(); setKnownAt(e.target.value) }} /></label>}
+                {fields.theory && <p role="alert" className="text-sm text-red-700">{fields.theory}</p>}
+              </div>}
               <fieldset className="grid min-w-0 gap-3 sm:grid-cols-3">
                 <legend className="mb-3 text-sm font-medium">执行预算</legend>
                 {[
@@ -457,13 +503,13 @@ export function JobForm({
                 <li key={node.node_id} className="space-y-1 py-3">
                   <p className="break-all font-medium">
                     {node.node_id} ·{' '}
-                    {node.capture ? '采集数据快照' : node.study?.mode === 'walk_forward'
+                    {node.theory ? '三理论批量研究' : node.capture ? '采集数据快照' : node.study?.mode === 'walk_forward'
                       ? '滚动验证'
                       : node.study?.mode === 'grid'
                         ? '参数搜索'
                         : '单次回测'}
                   </p>
-                  {node.capture ? (
+                  {node.theory ? <p className="break-all text-secondary">快照：{node.snapshot} · {node.theory.instruments.length} 个标的 · {node.theory.cutoffs.length} 个截面 · {node.theory.periods.join('、')}</p> : node.capture ? (
                     <ul className="break-words text-secondary">
                       {node.capture.datasets.map((input) => (
                         <li key={input.request.dataset_id}>
@@ -508,7 +554,7 @@ export function JobForm({
               <Play aria-hidden="true" className="h-4 w-4" />
               {busy === 'submit' ? '正在提交…' : '提交研究任务'}
             </Button>
-              {onSchedule && <Button disabled={busy !== null || denied} onClick={() => onSchedule(checked)}>设为触发计划</Button>}
+              {onSchedule && !checked.plan.request.nodes.some(node => node.theory) && <Button disabled={busy !== null || denied} onClick={() => onSchedule(checked)}>设为触发计划</Button>}
             </div>
           </section>
         )}

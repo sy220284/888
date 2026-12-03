@@ -223,6 +223,16 @@ export interface EnginePreparationRequest extends EngineCaptureRequest {
   run: EngineRunRequest
 }
 
+export interface EngineTheoryScan {
+  instruments: { instrument_id: string; symbol: string; asset: 'stock' | 'etf' | 'index' }[]
+  cutoffs: string[]
+  periods: ('day' | 'week' | 'month')[]
+  price_basis: 'raw' | 'qfq' | 'hfq'
+  bi_standard: '81' | '106' | '2007-09-18'
+  knowledge: 'historical_versions' | 'latest_reconstruction'
+  known_at?: string | null
+}
+
 interface EngineResearchNodeBase {
   node_id: string
   study?: EngineStudyRequest | null
@@ -231,9 +241,10 @@ interface EngineResearchNodeBase {
 
 /** Input paths are relative to research/engine/inputs; choose one preparation mode. */
 export type EngineResearchNode = EngineResearchNodeBase & (
-  | { run: string; snapshot: string; prepare?: null; capture?: null }
-  | { run?: null; snapshot?: null; prepare: EnginePreparationRequest; capture?: null }
-  | { run?: null; snapshot?: null; prepare?: null; study?: null; capture: EngineCaptureRequest }
+  | { run: string; snapshot: string; prepare?: null; capture?: null; theory?: null }
+  | { run?: null; snapshot?: null; prepare: EnginePreparationRequest; capture?: null; theory?: null }
+  | { run?: null; snapshot?: null; prepare?: null; study?: null; capture: EngineCaptureRequest; theory?: null }
+  | { run?: null; snapshot: string; prepare?: null; study?: null; capture?: null; theory: EngineTheoryScan }
 )
 
 export interface EngineJobRequest {
@@ -249,6 +260,7 @@ export interface EngineLockedInput {
   lock_id: string | null
   snapshot_id: string | null
   bundle_id: string | null
+  theory_code_sha256?: string | null
   preparation?: {
     sources: { source: EngineDataInput; plan: Record<string, unknown> }[]
     definition?: Record<string, unknown>
@@ -260,7 +272,7 @@ export interface EngineLockedInput {
 }
 
 export interface EngineJobPlan {
-  plan_version: '1.0' | '1.1' | '1.2' | '1.3' | '1.4' | '1.5'
+  plan_version: '1.0' | '1.1' | '1.2' | '1.3' | '1.4' | '1.5' | '1.6'
   request: EngineJobRequest
   inputs: EngineLockedInput[]
   effective_budget?: Required<EngineExecutionBudget> | null
@@ -401,7 +413,7 @@ export type EngineJobStatus = 'queued' | 'running' | 'publishing' | 'cancelling'
 
 export interface EngineArtifactReference {
   kind: 'validation' | 'result' | 'study' | 'report' | 'pipeline'
-    | 'source' | 'dataset' | 'snapshot' | 'preparation'
+    | 'source' | 'dataset' | 'snapshot' | 'preparation' | 'theory_scan'
   identity: string
   path: string
 }
