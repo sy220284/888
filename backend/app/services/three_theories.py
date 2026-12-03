@@ -6,10 +6,10 @@ from math import isfinite
 from statistics import median
 from typing import Literal
 
-from chan import analyze_bars
+from chan import analyze_bars, decompose_levels, find_xds, same_level_decompose
 
 from app.indicators.elliott import confirmed_pivots, wave_analysis
-from app.indicators.gann import gann_geometry, gann_timing_replay
+from app.indicators.gann import gann_geometry, gann_timing_replay, price_time_squares
 from app.services.today_research import VENUES, calendar_days, closed_through
 
 Period = Literal["day", "week", "month"]
@@ -93,7 +93,10 @@ def _read_bars(repo, symbol: str, start: date, end: date) -> list[dict]:
     return result
 
 
-def _gann(bars: list[dict], anchor: date | None, side: str | None, unit: float | None, sessions: list[date]) -> dict | None:
+def _gann(
+    bars: list[dict], anchor: date | None, side: str | None, unit: float | None, sessions: list[date],
+    period: Period,
+) -> dict | None:
     pivots = confirmed_pivots(bars, 4)
     if anchor is not None:
         index = next((i for i, bar in enumerate(bars) if bar["date"] == anchor.isoformat()), None)
@@ -118,6 +121,21 @@ def _gann(bars: list[dict], anchor: date | None, side: str | None, unit: float |
     result = gann_geometry(bars, index, price, -1 if high else 1, unit or median(slopes), sessions)
     result["anchor"].update({"confirmed_at": confirmed_at, "mode": "manual" if anchor else "confirmed_pivot"})
     result["scale_mode"] = "manual" if unit is not None else "median_recent_swing"
+    # Fix the pair at the selected anchor's confirmation rather than taking
+    # the subsequent range up to the latest quote.
+    known = pivots[-1].confirmed_at if anchor is None else index
+    anchor_inputs = confirmed_pivots(bars[:known + 1], 4)
+    if anchor is not None:
+        kind = "high" if high else "low"
+        anchor_prices = {kind: {"index": index, "price": price}}
+        opposite = next((p for p in reversed(anchor_inputs) if p.high != high), None)
+        if opposite is not None:
+            anchor_prices["low" if high else "high"] = {"index": opposite.index, "price": opposite.price}
+    else:
+        anchor_prices = {}
+        for p in reversed(anchor_inputs):
+            anchor_prices.setdefault("high" if p.high else "low", {"index": p.index, "price": p.price})
+    result["original_squares"] = price_time_squares(bars, anchor_prices, sessions, period)
     return result
 
 
@@ -150,10 +168,17 @@ def analyze_three_theories(
         return payload
     inputs = [{**{col: row[col] for col in OHLC}, "dt": datetime.combine(row["date"], datetime.min.time()),
                "volume": 0.0} for row in rows]
-    chan = analyze_bars(inputs, bi_standard=bi_standard).to_dict()
+    chan_result = analyze_bars(inputs, bi_standard=bi_standard)
+    confirmed_segments = [segment for segment in find_xds(chan_result.bis[:-1]) if segment.complete]
+    chan = chan_result.to_dict()
+    chan["segment_decomposition"] = {
+        "basis": "已完成线段",
+        "same_level": [move.to_dict() for move in same_level_decompose(confirmed_segments)],
+        "recursive_levels": [level.to_dict() for level in decompose_levels(confirmed_segments)[1:]],
+    }
     # Price-structure calculations and the reference MACD are independent of volume.
     payload["chan"] = {**chan, "bi_standard": bi_standard, "signal_mode": "笔级候选"}
     payload["elliott"] = wave_analysis(bars)
-    payload["gann"] = _gann(bars, anchor, side, unit, sessions)
+    payload["gann"] = _gann(bars, anchor, side, unit, sessions, period)
     payload["gann_timing_replay"] = gann_timing_replay(bars)
     return payload

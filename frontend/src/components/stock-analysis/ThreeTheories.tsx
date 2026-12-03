@@ -11,6 +11,8 @@ type Tab = 'chan' | 'elliott' | 'gann'
 type Point = { date: string; price: number }
 
 const tabs = { chan: '缠论', elliott: '波浪理论', gann: '江恩理论' }
+const moveNames: Record<string, string> = { up: '上涨', down: '下跌', consolidation: '盘整', incomplete: '未形成' }
+const squareNames = { high: '高点', low: '低点', range: '价差' }
 const periods = { day: '日线', week: '周线', month: '月线' }
 const formatPrice = (price: number | null) => price == null ? '—' : price.toLocaleString('zh-CN', { maximumFractionDigits: 4 })
 const labelClass = 'flex items-center gap-1.5 text-xs text-muted'
@@ -26,7 +28,7 @@ function line(id: string, points: Point[], color: string, lineStyle: 0 | 2 = 0):
 function WaveTree({ rows }: { rows: WaveSubdivision[] }) {
   return <ul className="space-y-1 border-l border-border pl-2 text-xs text-muted">
     {rows.map(row => <li key={row.leg}>
-      {row.leg} · {row.pattern ?? row.status} · 观察到 {row.visible} 段，规则要求 {row.expected} 段
+      {row.leg} · {row.pattern ? `${row.pattern} · ${row.status}` : row.status} · 观察到 {row.visible} 段，规则要求 {row.expected} 段
       {row.search_bounded && ' · 压缩候选搜索'}
       {!!row.points?.length && <div>{row.points.map(p => `${p.label} ${p.date} ${formatPrice(p.price)}`).join(' · ')}</div>}
       {!!row.children?.length && <WaveTree rows={row.children} />}
@@ -163,6 +165,22 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                   {signal.dt.slice(0, 10)} · {signal.type}{signal.side}候选 · {formatPrice(signal.price)} · {signal.basis}
                 </p>)}
             </details>}
+            {chan.segment_decomposition && <details className="space-y-2 text-xs text-muted">
+              <summary className="cursor-pointer font-medium">同级别分解与逐级上推</summary>
+              <p>以已完成线段为输入。分解中的级别随走势结构递归，和日线、周线选项各自计算。</p>
+              {chan.segment_decomposition.same_level.map((move, index) => <p key={index}>
+                {moveNames[move.kind] ?? move.kind} · {move.start_dt.slice(0, 10)} 至 {move.end_dt.slice(0, 10)}
+                {' · '}{move.complete ? '已闭合' : '未闭合'} · 中枢 {move.centers.length}
+              </p>)}
+              {chan.segment_decomposition.same_level.length === 0 && <p>已完成线段不足。</p>}
+              {chan.segment_decomposition.recursive_levels.map(level => <details key={level.level}>
+                <summary>递归第 {level.level} 层 · {level.count} 段</summary>
+                {level.moves.map((move, index) => <p key={index}>
+                  {moveNames[move.kind] ?? move.kind} · {move.start_dt.slice(0, 10)} 至 {move.end_dt.slice(0, 10)}
+                  {' · '}{move.complete ? '已闭合' : '未闭合'}
+                </p>)}
+              </details>)}
+            </details>}
             <p className="text-xs text-muted">蓝线为笔，橙线为线段，橙色虚线为未完成线段，紫色上下沿为中枢。</p>
           </div>}
           {tab === 'elliott' && <div className="space-y-3 text-sm">
@@ -175,6 +193,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 </select>
               </label>
               <p>{wave.active_leg && `当前推演 ${wave.active_leg} 浪 · `}拐点确认 {wave.as_of} · 跨 {wave.degree.bars} 根 K 线 · 失效边界 {formatPrice(wave.invalidation)}</p>
+              {wave.extension_leg && <p>第 {wave.extension_leg} 浪符合延长幅度指引，细分证据见下方。</p>}
               {wave.subdivision.length > 0 && <details>
                 <summary className="cursor-pointer text-xs">展开子浪与逐层校验</summary>
                 <WaveTree rows={wave.subdivision} />
@@ -228,6 +247,22 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                   <tbody>{gann.time_windows.map(row => <tr key={row.count}><td>{row.count}</td><td>{row.calendar_date}</td><td>{row.session_date ?? '—'}</td><td>{row.bar_date ?? '—'}</td></tr>)}</tbody>
                 </table>
               </div>
+              {!!gann.original_squares?.length && <details className="space-y-2 text-xs">
+                <summary className="cursor-pointer font-medium">原版三种时价方正</summary>
+                {gann.original_squares.map(square => <div key={square.kind} className="overflow-x-auto">
+                  <p>{squareNames[square.kind]} · {square.anchor_date} · {formatPrice(square.price_points)} 点
+                    {square.breached_at && ` · ${square.breached_at} 越界`}</p>
+                  <table className="w-full text-left">
+                    <thead><tr><th>倍次</th><th>精确周期</th><th>整周期日期</th>
+                      {square.period === 'day' && <><th>自然日</th><th>交易日</th></>}
+                    </tr></thead>
+                    <tbody>{square.windows.map(w => <tr key={w.multiple}>
+                      <td>{w.multiple}</td><td>{formatPrice(w.exact_periods)}</td><td>{w.date ?? `第 ${w.whole_periods} 根`}</td>
+                      {square.period === 'day' && <><td>{w.calendar_date ?? '—'}</td><td>{w.session_date ?? '—'}</td></>}
+                    </tr>)}</tbody>
+                  </table>
+                </div>)}
+              </details>}
               <p className="text-xs text-muted">区间八分位 {gann.range_divisions.map(row => formatPrice(row.price)).join(' · ')}</p>
             </> : <p className="text-muted">暂无可确认的锚点或自动尺度，可手选锚点并填写 1×1 尺度。</p>}
           </div>}

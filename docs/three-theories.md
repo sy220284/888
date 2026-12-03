@@ -59,3 +59,11 @@ tsp --session stock theories 002358.SZ --query anchor=2026-11-25 --query anchor_
 ## 验收口径
 
 已检测无未来 K 线读取、未完成周期、两向浪型和反例、角度量纲、九方图与三种时间轴、API 参数及助手一致性。严格区间套已支持导入证据并校验，常规 K 线入口尚未自动生成最低级别已确认走势类型。波浪仍需扩充复杂混合调整及领先／终结倾斜的细分规则和真实标注集。江恩留后对照覆盖 K 线窗口，交易日和自然日的独立样本外验证仍未验收。
+
+## 原著规则补充
+
+- **缠论第 38、39、102 课**：直接调用锁定版 chan-lun-core 的 `same_level_decompose` 和 `decompose_levels`。已完成线段通过排除未确认尾笔后重算取得。页面、接口和助手显示同级分解及逐级分解。这里的输入口径为线段构件，严格区间套仍以独立的已确认走势证据为准。
+- **波浪**：按 Elliott 对失败五浪的定义增设候选，末浪自身找到合格五浪细分才升级为已识别。移植 [SmarterSystems ddfc230 的 DetectExtension](https://github.com/SmarterSystems/ElliottWavesEngine/blob/ddfc230/SmarterSystems.ElliottWaves.Analyzer/Analysis/WaveMath.cs) 的对数振幅比较与 1.618 阈值，输出注明它是延长幅度指引。借用该项目的倾斜浪位置表，只有父浪 1／A 或 5／C 可分别给出领先／终结倾斜分型，再校验内部结构。上游 MIT 授权全文见 [许可文本](../backend/app/indicators/licenses/smartersystems-mit.txt)。
+- **江恩 GA-29/30**：将高点、低点和已知区间价差分别换算成周期。价差从两个锚点的后者开始计量，锚点在选定时刻冻结，近端价格越过原区间会给出日期。原规则采用每点对应一周期，扇形的自定义斜率仍独立使用。分数周期保留原始值，并单列达到该值所需的第一个整周期。自然日按原书 1929 年道指 386 点示例包含锚点当天，其它时间轴沿用图表步数。未到的图表日期保持为空。见 [大师课程 GA-29/30](https://www.ganngrids.com/__static/cad49e14ae74c1e3f140c1a941a1e0d3/w-d-gannmasterstockmarketcourse.pdf#page=150)。
+
+最低层完整走势的自动识别、跨日周周期的一致浪树和原版江恩趋势指示器仍需单独验收。

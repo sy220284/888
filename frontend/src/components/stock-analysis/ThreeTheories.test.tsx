@@ -64,3 +64,48 @@ it('queries a separate period and opens the requested theory with the same marke
     host.remove()
   }
 })
+
+it('exposes the original-course decomposition, extension and square evidence', async () => {
+  const expanded: TheoryResult = {
+    ...response,
+    chan: {
+      fxs: [], bis: [], xds: [], bi_zss: [], xd_zss: [], buy_points: [], sell_points: [], trend_bc: [], pan_bc: [],
+      segment_decomposition: {
+        same_level: [{ kind: 'consolidation', start_dt: date, end_dt: date, complete: true, centers: [[9, 11]] }],
+        recursive_levels: [],
+      },
+    },
+    elliott: [{ ...response.elliott[0], extension_leg: 3 }],
+    gann: {
+      anchor: { date, price: 12 }, scale: 0.7, elapsed_bars: 0, fan: [], square_of_nine: [],
+      time_windows: [], range_divisions: [], price_time_square: { price: 12 }, confluence: { active: false },
+      original_squares: [{
+        kind: 'high', anchor_date: date, price_points: 12, period: 'day', breached_at: null,
+        windows: [{ multiple: 1, exact_periods: 12, whole_periods: 12, date: null,
+          calendar_date: '2026-12-01', session_date: null }],
+      }],
+    },
+  }
+  fetchTheories.mockResolvedValue(expanded)
+  const client = new QueryClient()
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const click = async (name: string) => {
+    const button = [...host.querySelectorAll('button')].find(item => item.textContent === name)!
+    await act(async () => button.click())
+  }
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><ThreeTheories symbol="600000.SH" /></QueryClientProvider>))
+    await act(async () => { await vi.waitFor(() => expect(host.textContent).toContain('同级别分解与逐级上推')) })
+    expect(host.textContent).toContain('已闭合 · 中枢 1')
+    await click('波浪理论')
+    expect(host.textContent).toContain('第 3 浪符合延长幅度指引')
+    await click('江恩理论')
+    expect(host.textContent).toContain('原版三种时价方正')
+    expect(host.textContent).toContain('2026-12-01')
+  } finally {
+    await act(async () => root.unmount())
+    client.clear()
+    host.remove()
+  }
+})

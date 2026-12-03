@@ -110,3 +110,50 @@ def gann_timing_replay(bars: Sequence[dict], radius: int = 4) -> dict:
         "baseline_hit_rate": baseline_hits / samples if samples else None,
         "windows": windows[-24:],
     }
+
+
+def price_time_squares(
+    bars: Sequence[dict], anchors: dict[str, dict], sessions: Sequence[date], period: str,
+) -> list[dict]:
+    """Square the high, low and their range against chart periods (Gann, GA-29/30).
+
+    One native price point is one chart period. Fractional periods are reported
+    exactly as projections and assigned to the first whole period that reaches them.
+    This scale is intentionally independent of an analyst's fan slope.
+    """
+    from decimal import ROUND_CEILING, Decimal
+
+    origins = {kind: (item["index"], Decimal(str(item["price"]))) for kind, item in anchors.items()}
+    if "high" in origins and "low" in origins:
+        hi_index, high = origins["high"]
+        lo_index, low = origins["low"]
+        # The full range is first measurable from the later extreme.
+        if high > low:
+            origins["range"] = (max(hi_index, lo_index), high - low)
+    output = []
+    for kind, (index, points) in origins.items():
+        anchor = date.fromisoformat(bars[index]["date"])
+        future = [day for day in sessions if day > anchor] if period == "day" and anchor in sessions else []
+        windows = []
+        for multiple in (1, 2, 3, 4, 7, 9):
+            exact = points * multiple
+            count = int(exact.to_integral_value(rounding=ROUND_CEILING))
+            # GA-29's 386-day Dow example counts the extreme day as day one.
+            calendar_day = anchor + timedelta(days=count - 1) if period == "day" and count <= 36525 else None
+            windows.append({
+                "multiple": multiple, "exact_periods": float(exact), "whole_periods": count,
+                "date": bars[index + count]["date"] if index + count < len(bars) else None,
+                "calendar_date": calendar_day.isoformat() if calendar_day else None,
+                "session_date": future[count - 1].isoformat() if count <= len(future) else None,
+            })
+        subsequent = bars[index + 1:]
+        if kind == "high":
+            breached = next((bar["date"] for bar in subsequent if Decimal(str(bar["high"])) > points), None)
+        elif kind == "low":
+            breached = next((bar["date"] for bar in subsequent if Decimal(str(bar["low"])) < points), None)
+        else:
+            breached = next((bar["date"] for bar in subsequent
+                             if Decimal(str(bar["high"])) > high or Decimal(str(bar["low"])) < low), None)
+        output.append({"kind": kind, "anchor_date": anchor.isoformat(), "price_points": float(points),
+                       "period": period, "breached_at": breached, "windows": windows})
+    return output

@@ -133,6 +133,9 @@ def test_api_parameters_and_real_calculation(monkeypatch):
     assert data["gann"]["anchor"]["date"] == "2026-11-05"
     assert data["gann"]["scale"] == 1.25
     assert data["chan"]["bi_standard"] == "106"
+    assert data["chan"]["segment_decomposition"]["basis"] == "已完成线段"
+    assert "same_level" in data["chan"]["segment_decomposition"]
+    assert any(square["kind"] == "low" for square in data["gann"]["original_squares"])
     for query in (
         {"anchor": "2026-11-05"}, {"as_of": "2026-11-14"}, {"price_per_bar": "nan"},
         {"anchor": "2000-01-01", "anchor_side": "high"}, {"period": "minutes"},

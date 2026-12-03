@@ -283,6 +283,13 @@ export interface StrictChanResult {
   scan: { results: { status: string; reason: string | null; dt: string | null; price: number | null }[] }
   chains: { complete: boolean; break_reason: string | null; turn_dt: string | null; turn_price: number | null }[]
 }
+interface ChanDecompositionMove {
+  kind: string
+  complete: boolean
+  start_dt: string
+  end_dt: string
+  centers: [number, number][]
+}
 export interface TheoryResult {
   symbol: string
   period: TheoryPeriod
@@ -300,12 +307,17 @@ export interface TheoryResult {
     sell_points: { dt: string; type: number; price: number; basis: string }[]
     trend_bc: unknown[]
     pan_bc: unknown[]
+    segment_decomposition?: {
+      same_level: ChanDecompositionMove[]
+      recursive_levels: { level: number; count: number; moves: ChanDecompositionMove[] }[]
+    }
   } | null
   elliott: {
     pattern: string; direction: string; status: string; as_of: string
     degree: { bars: number; pivot_radius: number }; points: TheoryPoint[]
     invalidation: number | null; active_leg: string | null; targets: { ratio: number; price: number }[]
     subdivision: WaveSubdivision[]
+    extension_leg?: number | null
   }[]
   gann_timing_replay?: {
     holdout_start: string | null
@@ -326,6 +338,12 @@ export interface TheoryResult {
     range_divisions: { ratio: number; price: number }[]
     price_time_square: { price: number }
     confluence: { active: boolean }
+    original_squares?: {
+      kind: 'high' | 'low' | 'range'; anchor_date: string; price_points: number; period: TheoryPeriod
+      breached_at: string | null
+      windows: { multiple: number; exact_periods: number; whole_periods: number
+        date: string | null; calendar_date: string | null; session_date: string | null }[]
+    }[]
   } | null
 }
 

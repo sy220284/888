@@ -431,6 +431,15 @@ def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         )}
         if structures else None
     )
+    if structures:
+        decomposition = structures["segment_decomposition"]
+        result["chan"]["segment_decomposition"] = {
+            "basis": decomposition["basis"], "same_level": decomposition["same_level"][-3:],
+            "recursive_levels": [
+                {"level": item["level"], "count": item["count"], "moves": item["moves"][-1:]}
+                for item in decomposition["recursive_levels"]
+            ],
+        }
     result["elliott"] = result["elliott"][:3]
     return result
 

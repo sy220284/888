@@ -106,3 +106,47 @@ def test_gann_holdout_never_scores_unconfirmed_forecast_or_outcome():
     prefix = history[:250]
     assert list(pivot_events(prefix, 4)) == [p for p in pivot_events(history, 4) if p.confirmed_at < len(prefix)]
     assert gann_timing_replay(history[:14])["samples"] == 0
+
+
+def test_failed_fifth_geometry_and_extension_are_distinct():
+    from app.indicators.elliott import _extension, _shape
+
+    def pivots(prices, up=True):
+        return [Pivot(i, price, bool(i % 2) == up, i + 1) for i, price in enumerate(prices)]
+
+    up = pivots([100, 110, 105, 135, 116, 132])
+    down = pivots([150, 140, 145, 115, 134, 118], False)
+    assert [shape.name for shape in _shape(up)] == ["失败五浪候选"]
+    assert [shape.name for shape in _shape(down)] == ["失败五浪候选"]
+    assert _extension(pivots([100, 110, 105, 150, 130, 151])) == 3
+    assert _extension(pivots([100, 110, 106, 117, 113, 123])) is None
+
+
+def test_diagonal_needs_an_allowed_parent_position():
+    from app.indicators.elliott import _child_pattern
+
+    path = [Pivot(i, price, bool(i % 2), i + 1) for i, price in enumerate([10, 18, 13, 19, 16, 21])]
+    assert _child_pattern(path, 5) is None
+    assert _child_pattern(path, 5, "领先倾斜三角").name == "领先倾斜三角"
+    assert _child_pattern(path, 5, "终结倾斜三角").name == "终结倾斜三角"
+
+
+def test_gann_original_three_squares_and_inclusive_dow_date():
+    from datetime import date
+
+    from app.indicators.gann import price_time_squares
+
+    prices = [(360, 386), (350, 370), (349, 375), (351, 390)]
+    days = [date(1929, 9, 3) + timedelta(days=i) for i in range(len(prices))]
+    bars = [{"date": t.isoformat(), "high": h, "low": lo} for t, (lo, h) in zip(days, prices, strict=True)]
+    anchors = {"high": {"index": 0, "price": 386}, "low": {"index": 1, "price": 350.25}}
+    result = {row["kind"]: row for row in price_time_squares(bars, anchors, days, "day")}
+    assert result["high"]["windows"][0]["calendar_date"] == "1930-09-23"
+    assert result["high"]["windows"][1]["calendar_date"] == "1931-10-14"
+    assert result["low"]["windows"][0]["exact_periods"] == 350.25
+    assert result["low"]["windows"][0]["whole_periods"] == 351
+    assert result["range"]["price_points"] == 35.75
+    assert result["range"]["anchor_date"] == days[1].isoformat()
+    assert result["low"]["breached_at"] == days[2].isoformat()
+    assert result["range"]["breached_at"] == days[2].isoformat()
+    assert price_time_squares(bars, anchors, days, "week")[0]["windows"][0]["calendar_date"] is None
