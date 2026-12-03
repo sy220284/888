@@ -1,0 +1,86 @@
+name: PR7 固定版本150标的真实行情复验
+on:
+  push:
+    branches: [test/pr7-5e2796f-market-replay]
+    paths: ['.github/workflows/pr7-fixed-replay.yml']
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 15
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    env:
+      ARCHIVE_SHA: c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3
+      SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v3
+      - name: 安装固定依赖并检查测试工具
+        working-directory: backend
+        run: |
+          uv sync --extra dev --frozen
+          if [[ "$SHARD" == 0 ]]; then
+            uv run --frozen pytest --noconftest tests/test_theory_market_benchmark.py -q
+          fi
+      - name: 下载并核对同一行情包
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/input"
+          cd "$RUNNER_TEMP/input"
+          base=https://github.com/chenditc/investment_data/releases/download/2026-12-02
+          curl --fail --location --retry 3 --connect-timeout 30 --max-time 480 -o qlib_bin.tar.gz "$base/qlib_bin.tar.gz"
+          curl --fail --location --retry 3 --connect-timeout 30 -o qlib_bin.manifest.json "$base/qlib_bin.manifest.json"
+          printf '%s  %s\n' "$ARCHIVE_SHA" qlib_bin.tar.gz e8be5856369eabce7b0dde0d394d63ec5b5ce7bfbeadee73594e7597ec5d928f qlib_bin.manifest.json | sha256sum --check
+          test "$(stat -c %s qlib_bin.tar.gz)" = 573855585
+          python - <<'PY'
+          import tarfile, pathlib
+          with tarfile.open("qlib_bin.tar.gz", "r:gz") as archive:
+              members=archive.getmembers()
+              if any(pathlib.PurePosixPath(m.name).is_absolute() or ".." in pathlib.PurePosixPath(m.name).parts or not (m.isfile() or m.isdir()) for m in members):
+                  raise SystemExit("unsafe archive")
+              archive.extractall(filter="data")
+          PY
+      - name: 三个冻结截面前复权真实回放
+        working-directory: backend
+        run: |
+          mkdir -p "$RUNNER_TEMP/reports"
+          uv run --frozen python -m app.services.theory_market_benchmark run --data "$RUNNER_TEMP/input/qlib_bin" --profile sample150 --shards 15 --shard "$SHARD" --archive-sha "$ARCHIVE_SHA" --start-year 2024 --end-year 2026 --commit 5e2796fd709914b4eb6363874292a007f993940b --output "$RUNNER_TEMP/reports/shard-$SHARD.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: replay-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/reports/shard-*.json
+          if-no-files-found: error
+          retention-days: 7
+  report:
+    if: always()
+    needs: replay
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v3
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: replay-shard-*
+          path: reports
+      - name: 核对分片并汇总识别、性能和预测指标
+        working-directory: backend
+        run: |
+          uv sync --extra dev --frozen
+          uv run --frozen python -m app.services.theory_market_benchmark merge --reports ../reports --output ../summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr7-fixed-replay-summary
+          path: summary.json
+          if-no-files-found: error
+          retention-days: 7
