@@ -1,0 +1,81 @@
+"""Adapter for the upstream confirmed-movement contract (lessons 37 and 61)."""
+
+from datetime import UTC
+from typing import Annotated, Literal
+
+from chan import (
+    ConfirmedMove,
+    confirm_level_up,
+    scan_strict_divergence,
+    strict_nested_chain,
+    travel_force,
+)
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+Level = Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[\w-]+$")]
+Price = Annotated[float, Field(gt=0, le=1e9, allow_inf_nan=False)]
+
+
+class Movement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    move_id: str = Field(min_length=1, max_length=160)
+    direction: Literal["up", "down"]
+    start_dt: AwareDatetime
+    end_dt: AwareDatetime
+    start_price: Price
+    end_price: Price
+    low: Price
+    high: Price
+    confirmed_dt: AwareDatetime
+
+    def as_unit(self, level: str) -> ConfirmedMove:
+        payload = self.model_dump()
+        for key in ("start_dt", "end_dt", "confirmed_dt"):
+            payload[key] = payload[key].astimezone(UTC)
+        return ConfirmedMove(level=level, **payload)
+
+
+class Layer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    level: Level
+    units: list[Movement] = Field(min_length=1, max_length=160)
+
+
+class StrictChanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: str = Field(pattern=r"^[0-9]{6}\.(SH|SZ|BJ)$")
+    price_basis: Literal["raw", "qfq", "hfq"]
+    source_version: str = Field(min_length=1, max_length=160)
+    as_of: AwareDatetime
+    trend_level: Level
+    parent: Layer
+    layers: list[Layer] = Field(default_factory=list, max_length=4)
+    force_method: Literal["structure_only", "travel"] = "structure_only"
+
+
+def analyze_strict_chan(request: StrictChanRequest) -> dict:
+    """Use supplied confirmed movements without inferring their level from a K-line period."""
+    layer_names = [request.trend_level, request.parent.level, *(layer.level for layer in request.layers)]
+    if len(set(layer_names)) != len(layer_names):
+        raise ValueError("趋势级别、父级单元和逐重下级证据须使用不同级别名")
+    as_of = request.as_of.astimezone(UTC)
+    units = [item.as_unit(request.parent.level) for item in request.parent.units]
+    layers = [(layer.level, [item.as_unit(layer.level) for item in layer.units]) for layer in request.layers]
+    force = {"force_fn": lambda reference, leave: (travel_force(reference), travel_force(leave)),
+             "force_method": "unit_travel"} if request.force_method == "travel" else {}
+    scan = scan_strict_divergence(units, as_of, request.trend_level, **force)
+    completed = confirm_level_up(units, as_of, request.trend_level)
+    return {
+        "symbol": request.symbol, "price_basis": request.price_basis,
+        "source_version": request.source_version, "as_of": as_of,
+        "evidence_source": "调用方提供的已确认走势类型", "force_method": request.force_method,
+        "completed": [item.to_dict() for item in completed],
+        "scan": scan.to_dict(),
+        "chains": [
+            strict_nested_chain(item, units, layers, as_of, **force).to_dict()
+            for item in scan.results
+        ] if layers else [],
+    }

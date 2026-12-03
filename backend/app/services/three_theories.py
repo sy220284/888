@@ -9,7 +9,7 @@ from typing import Literal
 from chan import analyze_bars
 
 from app.indicators.elliott import confirmed_pivots, wave_analysis
-from app.indicators.gann import gann_geometry
+from app.indicators.gann import gann_geometry, gann_timing_replay
 from app.services.today_research import VENUES, calendar_days, closed_through
 
 Period = Literal["day", "week", "month"]
@@ -143,7 +143,7 @@ def analyze_three_theories(
     bars = [{**row, "date": row["date"].isoformat()} for row in rows]
     payload = {"symbol": symbol, "period": period, "cutoff": end.isoformat(), "price_basis": PRICE_BASIS,
                "latest_bar": bars[-1]["date"] if bars else None, "bars": bars,
-               "chan": None, "elliott": [], "gann": None}
+               "chan": None, "elliott": [], "gann": None, "gann_timing_replay": None}
     if not rows:
         if anchor is not None:
             raise ValueError("当前周期没有可供选取的江恩锚点")
@@ -155,4 +155,5 @@ def analyze_three_theories(
     payload["chan"] = {**chan, "bi_standard": bi_standard, "signal_mode": "笔级候选"}
     payload["elliott"] = wave_analysis(bars)
     payload["gann"] = _gann(bars, anchor, side, unit, sessions)
+    payload["gann_timing_replay"] = gann_timing_replay(bars)
     return payload

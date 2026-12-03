@@ -70,3 +70,43 @@ def gann_geometry(
         "confluence": {"price_hits": near_levels, "time_hits": days, "tolerance_pct": 1,
                        "active": bool(near_levels and days)},
     }
+
+
+def gann_timing_replay(bars: Sequence[dict], radius: int = 4) -> dict:
+    """Holdout audit of predeclared bar offsets against nearby shifted dates."""
+    from app.indicators.elliott import pivot_events
+
+    holdout_start = len(bars) * 3 // 5
+    events = list(pivot_events(bars, radius))
+    turns = {point.index for point in events}
+    tolerance, shift = 2, 5
+    counts = (7, 14, 21, 28, 45, 60)
+    windows = []
+
+    def hit(at: int) -> bool:
+        return any(i in turns for i in range(at - tolerance, at + tolerance + 1))
+
+    for point in events:
+        # Keep identical anchor and confirmation information for the baseline.
+        if point.confirmed_at < holdout_start:
+            continue
+        for count in counts:
+            target = point.index + count
+            comparison = target + shift
+            if target - tolerance <= point.confirmed_at or comparison + tolerance + radius >= len(bars):
+                continue
+            windows.append({"anchor": bars[point.index]["date"], "confirmed_at": bars[point.confirmed_at]["date"],
+                            "count": count, "target": bars[target]["date"], "baseline": bars[comparison]["date"],
+                            "hit": hit(target), "baseline_hit": hit(comparison)})
+    samples = len(windows)
+    hits = sum(w["hit"] for w in windows)
+    baseline_hits = sum(w["baseline_hit"] for w in windows)
+    return {
+        "axis": "bar", "holdout_start": bars[holdout_start]["date"] if bars else None,
+        "tolerance_bars": tolerance, "baseline_shift_bars": shift, "counts": counts,
+        "samples": samples, "unique_target_dates": len({w["target"] for w in windows}),
+        "hits": hits, "baseline_hits": baseline_hits,
+        "hit_rate": hits / samples if samples else None,
+        "baseline_hit_rate": baseline_hits / samples if samples else None,
+        "windows": windows[-24:],
+    }

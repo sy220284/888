@@ -2,9 +2,10 @@ import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { SeriesMarker, Time } from 'lightweight-charts'
 import { FinancialPlot } from '@/components/charts/FinancialPlot'
-import { api, type TheoryPeriod, type TheoryRequest } from '@/lib/api'
+import { api, type TheoryPeriod, type TheoryRequest, type WaveSubdivision } from '@/lib/api'
 import type { PlotSeries } from '@/lib/lightweight-model'
 import { QK } from '@/lib/queryKeys'
+import { StrictChanEvidence } from './StrictChanEvidence'
 
 type Tab = 'chan' | 'elliott' | 'gann'
 type Point = { date: string; price: number }
@@ -20,6 +21,17 @@ function line(id: string, points: Point[], color: string, lineStyle: 0 | 2 = 0):
   const positions = [...new Map(points.map(point => [point.date.slice(0, 10), point.price])).entries()]
   positions.sort(([a], [b]) => a.localeCompare(b))
   return { id, pane: 0, type: 'Line', color, lineStyle, data: positions.map(([time, value]) => ({ time, value })) }
+}
+
+function WaveTree({ rows }: { rows: WaveSubdivision[] }) {
+  return <ul className="space-y-1 border-l border-border pl-2 text-xs text-muted">
+    {rows.map(row => <li key={row.leg}>
+      {row.leg} · {row.pattern ?? row.status} · 观察到 {row.visible} 段，规则要求 {row.expected} 段
+      {row.search_bounded && ' · 压缩候选搜索'}
+      {!!row.points?.length && <div>{row.points.map(p => `${p.label} ${p.date} ${formatPrice(p.price)}`).join(' · ')}</div>}
+      {!!row.children?.length && <WaveTree rows={row.children} />}
+    </li>)}
+  </ul>
 }
 
 export function ThreeTheories({ symbol }: { symbol: string }) {
@@ -129,6 +141,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
           {result.error.message}{options.anchor && <button className={buttonClass} onClick={() => changeWindow(options.period, options.as_of ?? '')}>清除锚点</button>}<button className={buttonClass} onClick={() => result.refetch()}>重试</button>
         </div>}
         {data?.bars.length === 0 && <p className="py-8 text-sm text-muted">截止当日没有已收盘的行情，请同步日 K 或调整回放日期。</p>}
+        {tab === 'chan' && <StrictChanEvidence key={symbol} symbol={symbol} />}
         {data && data.bars.length > 0 && <>
           <p className="text-xs text-muted">{data.price_basis} · 截至 {data.cutoff} · 最后 K 线 {data.latest_bar}</p>
           <FinancialPlot scope={`${symbol}-${options.period}-${data.cutoff}-theories`} series={chart.series}
@@ -162,9 +175,10 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 </select>
               </label>
               <p>{wave.active_leg && `当前推演 ${wave.active_leg} 浪 · `}拐点确认 {wave.as_of} · 跨 {wave.degree.bars} 根 K 线 · 失效边界 {formatPrice(wave.invalidation)}</p>
-              {wave.subdivision.length > 0 && <p className="text-xs text-muted">
-                子浪 {wave.subdivision.map(item => `${item.leg}：${item.visible}/${item.expected} 段，${item.status}`).join(' · ')}
-              </p>}
+              {wave.subdivision.length > 0 && <details>
+                <summary className="cursor-pointer text-xs">展开子浪与逐层校验</summary>
+                <WaveTree rows={wave.subdivision} />
+              </details>}
               {wave.targets.length > 0 && <p>投影目标 {wave.targets.map(item => `${item.ratio} → ${formatPrice(item.price)}`).join(' · ')}</p>}
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
                 {wave.points.map(point => <span key={point.date}>{point.label} · {point.date} · {formatPrice(point.price)} · {point.confirmed_at} 确认</span>)}
@@ -188,6 +202,17 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 max="1000000" step="any" placeholder="自动" value={unitDraft} onChange={e => setUnitDraft(e.target.value)} /></label>
               <button className={buttonClass} type="submit">应用</button>
             </form>
+            {data.gann_timing_replay && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs">
+              <summary className="cursor-pointer font-medium">时间窗样本外对照</summary>
+              {data.gann_timing_replay.samples ? <>
+                <p>留后区间从 {data.gann_timing_replay.holdout_start} 起 · 窗口 ±{data.gann_timing_replay.tolerance_bars} 根 K 线</p>
+                <p>江恩窗口 {data.gann_timing_replay.hits}/{data.gann_timing_replay.samples} · 后移 {data.gann_timing_replay.baseline_shift_bars} 根对照 {data.gann_timing_replay.baseline_hits}/{data.gann_timing_replay.samples} · 独立目标日期 {data.gann_timing_replay.unique_target_dates} 个</p>
+                <p className="text-muted">同一目标日可能来自多个锚点，命中比例按窗口配对计算。</p>
+                <div className="max-h-36 overflow-auto">
+                  {data.gann_timing_replay.windows.map((row, i) => <p key={i}>{row.count} 根 · {row.target} {row.hit ? '命中' : '未命中'} · 对照 {row.baseline} {row.baseline_hit ? '命中' : '未命中'}</p>)}
+                </div>
+              </> : <p className="text-muted">留后区间内可同时验证的窗口不足。</p>}
+            </details>}
             {gann ? <>
               <p>锚点 {gann.anchor.date} / {formatPrice(gann.anchor.price)} · 1×1 {formatPrice(gann.scale)} / 根 · 时价共振 {gann.confluence.active ? '进入窗口' : '未重合'}</p>
               <p>时价方正参考价 {formatPrice(gann.price_time_square.price)} · 已走 {gann.elapsed_bars} 根</p>

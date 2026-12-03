@@ -21,6 +21,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from app.indicators.chan_strict import StrictChanRequest, analyze_strict_chan
 from app.indicators.levels import compute_levels, summarize_levels
 from app.market_time import cn_now, cn_today
 from app.services import stock_reports
@@ -167,6 +168,16 @@ def get_theories(
             request.app.state.repo, symbol, period, cn_now(), as_of=as_of,
             anchor=anchor, side=anchor_side, unit=price_per_bar, bi_standard=bi_standard,
         )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/theories/chan-strict")
+def get_strict_chan(req: StrictChanRequest):
+    if req.as_of > cn_now():
+        raise HTTPException(422, "观察时点不能晚于当前时间")
+    try:
+        return analyze_strict_chan(req)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 

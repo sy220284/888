@@ -1,8 +1,8 @@
 """Rule-based Elliott scenario enumeration over confirmed OHLC extrema."""
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from itertools import pairwise, product
+from itertools import combinations, pairwise, product
 
 
 @dataclass(frozen=True)
@@ -13,8 +13,8 @@ class Pivot:
     confirmed_at: int
 
 
-def confirmed_pivots(bars: Sequence[dict], radius: int) -> list[Pivot]:
-    result: list[Pivot] = []
+def pivot_events(bars: Sequence[dict], radius: int) -> Iterator[Pivot]:
+    """Yield each confirmed extremum before same-side consolidation."""
     for i in range(radius, len(bars) - radius):
         neighbors = [bars[j] for j in range(i - radius, i + radius + 1) if j != i]
         high, low = bars[i]["high"], bars[i]["low"]
@@ -23,7 +23,13 @@ def confirmed_pivots(bars: Sequence[dict], radius: int) -> list[Pivot]:
         # The order of both extremes in an outside bar is unknowable from OHLC.
         if top == bottom:
             continue
-        pivot = Pivot(i, high if top else low, top, i + radius)
+        yield Pivot(i, high if top else low, top, i + radius)
+
+
+def confirmed_pivots(bars: Sequence[dict], radius: int) -> list[Pivot]:
+    result: list[Pivot] = []
+    for pivot in pivot_events(bars, radius):
+        top = pivot.high
         if result and result[-1].high == top:
             if (top and pivot.price > result[-1].price) or (not top and pivot.price < result[-1].price):
                 result[-1] = pivot
@@ -167,36 +173,62 @@ def _record(points: Sequence[Pivot], shape: Shape, bars: Sequence[dict], radius:
     }
 
 
-def _subdivision(record: dict, bars: Sequence[dict], fine: Sequence[Pivot]) -> list[dict]:
-    """Separate visible internal legs from a coarse price-shape match."""
-    if record["status"] == "形成中":
+_SUBDIVISIONS = {
+    "五浪推动": (5, 3, 5, 3, 5), "锯齿调整": (5, 3, 5),
+    "普通平台": (3, 3, 5), "扩张平台": (3, 3, 5), "顺势平台": (3, 3, 5),
+    "收敛三角调整": (3, 3, 3, 3, 3), "扩张三角调整": (3, 3, 3, 3, 3),
+}
+_MAX_INTERIOR = 12
+
+
+def _child_pattern(path: Sequence[Pivot], count: int) -> Shape | None:
+    expected_labels = ("0", "1", "2", "3", "4", "5") if count == 5 else ("0", "A", "B", "C")
+    return next((shape for shape in _shape(path) if shape.labels == expected_labels and not shape.developing), None)
+
+
+def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int):
+    interval = [pivot for pivot in fine if start.index < pivot.index < end.index]
+    choices = interval
+    if len(choices) > _MAX_INTERIOR:
+        edge = sorted(choices, key=lambda p: (min(p.index - start.index, end.index - p.index), p.index))[:4]
+        extremes = sorted(choices, key=lambda p: (-p.price if p.high else p.price, p.index))
+        high = [p for p in extremes if p.high][:4]
+        low = [p for p in extremes if not p.high][:4]
+        choices = sorted(set(edge + high + low), key=lambda p: p.index)
+    for middle in combinations(choices, count - 1):
+        path = (start, *middle, end)
+        shape = _child_pattern(path, count)
+        # A selected leg cannot skip a larger extremum inside that leg.
+        if shape is not None and all(
+            all(min(left.price, right.price) <= p.price <= max(left.price, right.price)
+                for p in interval if left.index < p.index < right.index)
+            for left, right in pairwise(path)
+        ):
+            return path, shape, len(interval) + 1, len(interval) > len(choices)
+    return None, None, len(interval) + 1, len(interval) > len(choices)
+
+
+def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], bars: Sequence[dict],
+                 radius: int, fine_by_radius: dict[int, list[Pivot]]) -> list[dict]:
+    expected = _SUBDIVISIONS.get(pattern)
+    if expected is None or radius not in fine_by_radius:
         return []
-    pattern = record["pattern"]
-    expected = {
-        "五浪推动": (5, 3, 5, 3, 5), "锯齿调整": (5, 3, 5),
-        "普通平台": (3, 3, 5), "扩张平台": (3, 3, 5), "顺势平台": (3, 3, 5),
-        "收敛三角调整": (3, 3, 3, 3, 3), "扩张三角调整": (3, 3, 3, 3, 3),
-    }.get(pattern)
-    if expected is None:
-        return []
-    indexes = {bar["date"]: i for i, bar in enumerate(bars)}
     evidence = []
-    for (left, right), count in zip(pairwise(record["points"]), expected, strict=True):
-        start, end = indexes[left["date"]], indexes[right["date"]]
-        interior = [p for p in fine if start < p.index < end]
-        rising = right["price"] > left["price"]
-        path = [Pivot(start, left["price"], not rising, start), *interior,
-                Pivot(end, right["price"], rising, end)]
-        same = len(path) == count + 1
-        matches = same and any(
-            (count == 5 and found.name in {"五浪推动", "倾斜三角"})
-            or (count == 3 and found.labels == ("0", "A", "B", "C"))
-            for found in _shape(path)
-        )
-        evidence.append({
-            "leg": right["label"], "expected": count, "visible": len(path) - 1,
-            "status": "细分符合" if matches else "细分待确认",
-        })
+    for (left, right), label, count in zip(pairwise(points), labels[1:], expected, strict=True):
+        child, shape, visible, bounded = _child_path(left, right, fine_by_radius[radius], count)
+        row = {"leg": label, "expected": count, "visible": visible, "search_bounded": bounded,
+               "status": "细分符合" if shape else "细分待确认", "points": [], "children": []}
+        if shape:
+            row.update({
+                "pattern": shape.name,
+                "points": [
+                    {"label": name, "date": bars[point.index]["date"], "price": point.price,
+                     "confirmed_at": bars[point.confirmed_at]["date"]}
+                    for point, name in zip(child, shape.labels, strict=True)
+                ],
+                "children": _subdivision(shape.name, child, shape.labels, bars, radius // 2, fine_by_radius),
+            })
+        evidence.append(row)
     return evidence
 
 
@@ -246,11 +278,20 @@ def wave_analysis(bars: Sequence[dict]) -> list[dict]:
     for record in sorted(scenarios, key=lambda item: (-item["score"], item["radius"])):
         key = (record["pattern"], tuple(point["date"] for point in record["points"]))
         unique.setdefault(key, record)
-    for record in unique.values():
-        record["subdivision"] = _subdivision(record, bars, fine_by_radius[record["radius"] // 2])
+    indexes = {bar["date"]: i for i, bar in enumerate(bars)}
+    # Only expand the bounded set eligible for display; keep alternate hypotheses inspectable.
+    candidates = list(unique.values())[:24]
+    for record in candidates:
+        points = [Pivot(indexes[p["date"]], p["price"], p["price"] > record["points"][i - 1]["price"]
+                        if i else record["direction"] == "下行", indexes[p["confirmed_at"]])
+                  for i, p in enumerate(record["points"])]
+        record["subdivision"] = _subdivision(
+            record["pattern"], points, [p["label"] for p in record["points"]], bars,
+            record["radius"] // 2, fine_by_radius,
+        )
         # An unverified detailed subdivision remains a price-shape candidate.
         if record["subdivision"] and all(row["status"] == "细分符合" for row in record["subdivision"]):
             record["status"] = "价格结构与细分符合"
-    return sorted(unique.values(), key=lambda record: (
+    return sorted(candidates, key=lambda record: (
         record["status"] != "价格结构与细分符合", -record["score"], record["radius"],
     ))[:12]

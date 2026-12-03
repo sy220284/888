@@ -1,0 +1,108 @@
+from datetime import UTC, datetime, timedelta
+from itertools import pairwise
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.api.stock_analysis import router
+from app.indicators.chan_strict import StrictChanRequest, analyze_strict_chan
+from app.indicators.elliott import Pivot, _child_path, _subdivision, pivot_events
+from app.indicators.gann import gann_timing_replay
+
+START = datetime(2025, 1, 1, tzinfo=UTC)
+
+
+def movement_rows(prices, offsets, prefix):
+    return [
+        {"move_id": f"{prefix}-{i}", "direction": "up" if end > start else "down",
+         "start_dt": START + timedelta(hours=offsets[i]), "end_dt": START + timedelta(hours=offsets[i+1]),
+         "start_price": start, "end_price": end, "low": min(start, end), "high": max(start, end),
+         "confirmed_dt": START + timedelta(hours=offsets[i+1], minutes=2)}
+        for i, (start, end) in enumerate(pairwise(prices))
+    ]
+
+
+def evidence():
+    # Adapted from chan-lun-core's MIT test_strict.py synthetic structure fixture.
+    prices = [120, 110, 115, 108, 114, 90, 95, 88, 94, 70, 74, 68, 72, 67, 69, 65, 76, 70, 78, 75, 82, 76, 86]
+    return {
+        "symbol": "600000.SH", "price_basis": "raw", "source_version": "fixture-v1",
+        "as_of": START + timedelta(days=30), "trend_level": "trend",
+        "parent": {"level": "parent", "units": movement_rows(prices, list(range(0, 441, 20)), "p")},
+        "layers": [{"level": "child",
+                    "units": movement_rows([72, 70, 67.5, 69, 68, 69.5, 65],
+                                           [240, 250, 255, 265, 270, 275, 300], "c")}],
+    }
+
+
+def test_confirmed_movement_analysis_distinguishes_structure_and_force():
+    packet = evidence()
+    result = analyze_strict_chan(StrictChanRequest.model_validate(packet))
+    event = result["scan"]["results"][0]
+    assert event["status"] == "insufficient_evidence"
+    assert event["reason"] == "force_missing"
+    assert event["price"] == 65
+    assert result["chains"][0]["levels"][0]["status"] == "force_missing"
+    with_force = analyze_strict_chan(StrictChanRequest.model_validate({**packet, "force_method": "travel"}))
+    assert with_force["scan"]["results"][0]["force_method"] == "unit_travel"
+
+
+def test_strict_api_refuses_discontinuity_and_checks_exact_child_coverage():
+    packet = evidence()
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    path = "/api/stock-analysis/theories/chan-strict"
+    payload = StrictChanRequest.model_validate(packet).model_dump(mode="json")
+    assert client.post(path, json=payload).status_code == 200
+
+    packet = evidence()
+    packet["layers"][0]["units"].pop(0)
+    result = analyze_strict_chan(StrictChanRequest.model_validate(packet))
+    assert result["chains"][0]["levels"][0]["status"] == "not_covered"
+
+    request = evidence()
+    request["parent"]["units"][1]["start_price"] = 111
+    with pytest.raises(ValueError, match="连续"):
+        analyze_strict_chan(StrictChanRequest.model_validate(request))
+
+
+def test_recursive_subdivision_returns_child_evidence_and_preserves_endpoints():
+    prices = [10, 14, 12, 22, 16, 26]
+    points = [Pivot(i * 2, price, bool(i % 2), i * 2 + 1) for i, price in enumerate(prices)]
+    bars = [{"date": (START + timedelta(days=i)).date().isoformat()} for i in range(13)]
+    tree = _subdivision("锯齿调整", [points[0], points[-1], Pivot(11, 18, False, 11), Pivot(12, 32, True, 12)],
+                        ("0", "A", "B", "C"), bars, 2, {2: points[1:-1], 1: points[1:-1]})
+    assert tree[0]["pattern"] == "五浪推动"
+    assert tree[0]["points"][0]["price"] == 10
+    assert tree[0]["points"][-1]["price"] == 26
+    assert len(tree[0]["children"]) == 5
+    assert tree[1]["status"] == "细分待确认"
+
+
+def test_recursive_search_cannot_skip_disqualifying_extreme():
+    first = Pivot(0, 10, False, 0)
+    last = Pivot(7, 26, True, 7)
+    fine = [Pivot(i, price, bool(i % 2), i) for i, price in enumerate([10, 14, 12, 30, 17, 22, 16, 26])]
+    chosen, _, _, _ = _child_path(first, last, fine[1:-1], 5)
+    assert chosen is None
+
+
+def test_gann_holdout_never_scores_unconfirmed_forecast_or_outcome():
+    history = [
+        {"date": (START + timedelta(days=i)).date().isoformat(),
+         "high": 10 + abs(i % 16 - 8), "low": 9 + abs(i % 16 - 8), "close": 9.5 + abs(i % 16 - 8)}
+        for i in range(420)
+    ]
+    replay = gann_timing_replay(history)
+    assert replay["samples"] > 0
+    by_date = {bar["date"]: i for i, bar in enumerate(history)}
+    for w in replay["windows"]:
+        target, baseline = by_date[w["target"]], by_date[w["baseline"]]
+        assert target - 2 > by_date[w["confirmed_at"]] >= 252
+        assert baseline == target + 5
+        assert baseline + 2 + 4 < len(history)
+    prefix = history[:250]
+    assert list(pivot_events(prefix, 4)) == [p for p in pivot_events(history, 4) if p.confirmed_at < len(prefix)]
+    assert gann_timing_replay(history[:14])["samples"] == 0

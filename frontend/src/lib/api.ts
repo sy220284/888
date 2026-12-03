@@ -265,6 +265,24 @@ interface TheoryPoint {
   label: string
   confirmed_at: string
 }
+export interface WaveSubdivision {
+  leg: string
+  expected: number
+  visible: number
+  status: string
+  pattern?: string
+  search_bounded?: boolean
+  points?: TheoryPoint[]
+  children?: WaveSubdivision[]
+}
+export interface StrictChanResult {
+  symbol: string
+  price_basis: string
+  source_version: string
+  completed: unknown[]
+  scan: { results: { status: string; reason: string | null; dt: string | null; price: number | null }[] }
+  chains: { complete: boolean; break_reason: string | null; turn_dt: string | null; turn_price: number | null }[]
+}
 export interface TheoryResult {
   symbol: string
   period: TheoryPeriod
@@ -287,8 +305,18 @@ export interface TheoryResult {
     pattern: string; direction: string; status: string; as_of: string
     degree: { bars: number; pivot_radius: number }; points: TheoryPoint[]
     invalidation: number | null; active_leg: string | null; targets: { ratio: number; price: number }[]
-    subdivision: { leg: string; expected: number; visible: number; status: string }[]
+    subdivision: WaveSubdivision[]
   }[]
+  gann_timing_replay?: {
+    holdout_start: string | null
+    samples: number
+    unique_target_dates: number
+    hits: number
+    baseline_hits: number
+    baseline_shift_bars: number
+    tolerance_bars: number
+    windows: { target: string; baseline: string; count: number; hit: boolean; baseline_hit: boolean }[]
+  } | null
   gann: {
     anchor: { date: string; price: number }
     scale: number; elapsed_bars: number
@@ -4860,6 +4888,9 @@ export const api = {
   },
 
   // ===== 个股分析 =====
+  stockChanStrict: (payload: unknown) => request<StrictChanResult>('/api/stock-analysis/theories/chan-strict', {
+    method: 'POST', body: JSON.stringify(payload),
+  }),
   stockTheories: (symbol: string, options: TheoryRequest) => {
     const query = new URLSearchParams({ symbol })
     for (const [key, value] of Object.entries(options)) {
