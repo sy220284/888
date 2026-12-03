@@ -84,3 +84,20 @@ def test_large_search_reaches_multiple_endpoints_before_widening():
     assert result["partitions_examined"] + result["combinations_examined"] <= 1000
     if result["budget_exhausted"]:
         assert sum(entry["partial_start"] is not None for entry in result["covered_ranges"]) == 1
+
+
+def test_grammar_dates_are_json_serializable_and_review_is_separate():
+    import json
+    from datetime import date, timedelta
+    from app.indicators.elliott_grammar import parse_wave_grammar
+
+    prices = [110, 100, 120, 95, 115, 90, 130, 100, 140, 110, 155, 130]
+    bars = [{"date": date(2025, 1, 1) + timedelta(days=i), "high": p + .1,
+             "low": p - .1, "close": p, "volume": 100.}
+            for i, p in enumerate(prices)]
+    result = parse_wave_grammar(bars)
+    json.dumps(result, allow_nan=False)
+    assert result["covered_ranges"]
+    assert all(isinstance(row["end"], str) for row in result["covered_ranges"])
+    assert all(c["status"] != "review_only" for c in result["candidates"])
+    assert all(c["status"] == "review_only" for c in result["review_candidates"])

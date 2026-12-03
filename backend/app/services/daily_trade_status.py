@@ -7,6 +7,7 @@ Current archive reconstruction, not historical vendor publication timestamps.
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+from datetime import date
 
 import polars as pl
 
@@ -33,21 +34,26 @@ def observe_daily_status(root, asset_type, frame, source, *, cutoff=None):
         )
     elif "volume" in frame.columns:
         zero = zero & (pl.col("volume").fill_null(0) == 0)
+    path = _path(root)
+    # Normal large batches with no evidence need no group-by or SQLite I/O.
+    if not path.exists() and not frame.select(zero.fill_null(False).any()).item():
+        return
     observed = (frame.filter(pl.col("date") <= cutoff)
                 .select("symbol", "date", zero.fill_null(False).alias("nontrading"))
                 .drop_nulls(["symbol", "date"]))
     confirmed = observed.group_by("symbol", "date").agg(pl.col("nontrading").all())
     halted = confirmed.filter(pl.col("nontrading"))
-    path = _path(root)
     if halted.is_empty() and not path.exists():
         return
+    path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path, timeout=30)) as db, db:
         db.execute("""CREATE TABLE IF NOT EXISTS evidence (
             asset TEXT NOT NULL, symbol TEXT NOT NULL, day TEXT NOT NULL,
             source TEXT NOT NULL, reason TEXT NOT NULL,
             PRIMARY KEY(asset, symbol, day))""")
         # Only remove existing evidence if a new explicit observation contradicts it.
-        previous = db.execute("SELECT symbol, day FROM evidence WHERE asset=?", (asset_type,)).fetchall()
+        previous = db.execute("SELECT symbol, day FROM evidence WHERE asset=? AND day BETWEEN ? AND ?",
+                              (asset_type, observed["date"].min().isoformat(), observed["date"].max().isoformat())).fetchall() if not observed.is_empty() else []
         if previous:
             known = pl.DataFrame(previous, schema=["symbol", "day"], orient="row")
             contradicted = (confirmed.filter(~pl.col("nontrading"))
@@ -61,12 +67,14 @@ def observe_daily_status(root, asset_type, frame, source, *, cutoff=None):
 
 
 def read_daily_status(root, asset_type, symbol, start, end):
-    from datetime import date
-
     path = _path(root)
     if asset_type not in ("stock", "etf") or not path.exists():
         return {}
     with closing(sqlite3.connect(path, timeout=30)) as db:
+        # An archive may be in its initial transaction. No published evidence
+        # is visible until that transaction has created the table.
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evidence'").fetchone():
+            return {}
         rows = db.execute("""SELECT day, source, reason FROM evidence
             WHERE asset=? AND symbol=? AND day BETWEEN ? AND ? ORDER BY day""",
             (asset_type, symbol, start.isoformat(), end.isoformat())).fetchall()

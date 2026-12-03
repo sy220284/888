@@ -482,6 +482,7 @@ def sync_and_persist_etf_daily(
             batch_size=None,
             start_time=start_time,
             end_time=end_time,
+            status_root=repo.store.data_dir, status_asset_type="etf",
         )
         if raw.is_empty():
             continue

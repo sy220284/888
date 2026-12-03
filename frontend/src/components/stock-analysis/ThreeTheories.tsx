@@ -382,6 +382,11 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 </p>)}
               </details>}
               {data.elliott_grammar.candidates.map((node, i) => <GrammarTree node={node} key={i} />)}
+              {!!data.elliott_grammar.review_candidates?.length && <details className="space-y-2">
+                <summary>特殊浪型 · 研究待核 {data.elliott_grammar.review_candidate_count ?? data.elliott_grammar.review_candidates.length}</summary>
+                <p className="text-muted">保留顺势平台、缩短 C 浪及特殊倾斜形态供人工核查，不纳入已通过规则的跨周期证据。</p>
+                {data.elliott_grammar.review_candidates.map((node, i) => <GrammarTree node={node} key={i} />)}
+              </details>}
             </details>}
             {data.elliott_top_down && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
               <summary className="cursor-pointer font-medium">月线 → 周线 → 日线联立分析</summary>

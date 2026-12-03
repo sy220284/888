@@ -2647,6 +2647,15 @@ class KlineRepository:
                 shutil.copy2(path, backup_dir / path.name)
             part.mkdir(parents=True, exist_ok=True)
             out = part / "part.parquet"
+            if asset_type in ("stock", "etf"):
+                from app.services.daily_trade_status import observe_daily_status
+
+                if removals and paths:
+                    original = pl.concat([pl.read_parquet(p, glob=False) for p in paths], how="diagonal_relaxed")
+                    observe_daily_status(self.store.data_dir, asset_type,
+                                         original.filter(pl.col("symbol").is_in(sorted(removals))),
+                                         "raw_daily_repair")
+                observe_daily_status(self.store.data_dir, asset_type, incoming, "raw_daily_repair")
             self._atomic_write_parquet(merged, out)
             for path in paths:
                 if path != out:

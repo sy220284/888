@@ -29,6 +29,7 @@ from app.services import stock_reports
 from app.services.ndjson_heartbeat import with_heartbeat
 from app.services.stock_analyzer import analyze_stock_stream
 from app.services.three_theories import Period, analyze_three_theories
+from app.services.shared_work import WorkBusyError
 
 logger = logging.getLogger(__name__)
 
@@ -177,6 +178,8 @@ def get_theories(
             price_basis=price_basis, verify_intraday=verify_intraday,
             minutes=minutes, session_count=session_count,
         )
+    except WorkBusyError as exc:
+        raise HTTPException(503, str(exc), headers={"Retry-After": "1"}) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 

@@ -210,6 +210,9 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         # The precise endpoint query may intentionally declare a too-small bound.
         if pivot_limit<1 or budget<1 or beam_width<1:
             raise ValueError("搜索边界必须为正")
+    def date_label(value):
+        return value.isoformat() if hasattr(value, "isoformat") else value
+
     all_pivots=confirmed_pivots(bars,1) if confirmed_lattice is None else confirmed_lattice
     pivots=all_pivots[-pivot_limit:]
     examined=0
@@ -219,8 +222,8 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     endpoint_status = None
     if endpoint_query is not None:
         events = list(pivot_events(bars, 1)) if confirmed_events is None else confirmed_events
-        by_coordinate = {(bars[p.index]["date"], p.price): p for p in events}
-        start, end = [by_coordinate.get((target["date"], target["price"])) for target in endpoint_query]
+        by_coordinate = {(date_label(bars[p.index]["date"]), p.price): p for p in events}
+        start, end = [by_coordinate.get((date_label(target["date"]), target["price"])) for target in endpoint_query]
         pivots = []
         bounded = False
         if start is None or end is None:
@@ -264,11 +267,11 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         return {"family":kind,"status":result["status"],"subtype":result["subtype"],
                 "score":round(score,6),"own_score":own,"child_score":child_score,
                 "degree": {"first_index":points[0].index,"last_index":points[-1].index,"pivot_span":indices[-1]-indices[0]},
-                "confirmed_at":max([bars[max(x.confirmed_at for x in points)]["date"],
+                "confirmed_at":max([date_label(bars[max(x.confirmed_at for x in points)]["date"]),
                                     *[child["confirmed_at"] for child in children]]),
                 "direction":result["direction"],
-                "endpoints":[{"date":bars[x.index]["date"],"price":x.price,
-                              "confirmed_at":bars[x.confirmed_at]["date"]} for x in points],
+                "endpoints":[{"date":date_label(bars[x.index]["date"]),"price":x.price,
+                              "confirmed_at":date_label(bars[x.confirmed_at]["date"])} for x in points],
                 "children":children,
                 "compatible_parent_roles":[role for role in ("I.1","I.2","I.3","I.4","I.5","Z.A","Z.B","Z.C","F.A","F.B","F.C","MZ.Xfinal","CMB.final") if allowed_parent(kind,role)]}
     @lru_cache(None)
@@ -401,6 +404,8 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             if exhausted:
                 break
     candidates.sort(key=rank)
+    review = [candidate for candidate in candidates if candidate["status"] == "review_only"]
+    candidates = [candidate for candidate in candidates if candidate["status"] != "review_only"]
     if endpoint_query is None:
         # Surface distinct intervals first. Leave same-interval variants in the
         # available slots, without letting them displace other observed ranges.
@@ -417,20 +422,18 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         displayed = candidates[:12]
 
     def label(index):
-        value = bars[pivots[index].index]["date"]
-        return value.isoformat() if hasattr(value, "isoformat") else value
+        return date_label(bars[pivots[index].index]["date"])
 
     covered_ranges = [
         {"end": label(end), "completed_starts": [label(i) for i in visit["completed_starts"]],
          "partial_start": label(visit["partial_start"]) if visit["partial_start"] is not None else None}
         for end, visit in coverage.items()
     ]
-    review = [candidate for candidate in candidates if candidate["status"] == "review_only"][:12]
     return {"profile":PROFILE,"pivot_radius":1,"pivot_count":len(pivots),
             "search_bounded":bounded or exhausted or beam_pruned,"partitions_examined":examined,
             "combinations_examined":combinations,"beam_width":beam_width,"beam_pruned":beam_pruned,
             "budget_exhausted":exhausted, "endpoint_status": endpoint_status,
             "primary":None,"root_role":"unknown","leaf_policy":"geometry_only_at_finest_pivot_grain",
-            "candidates": displayed, "review_candidates": review, "covered_ranges": covered_ranges, "distinct_intervals": len(groups),
+            "candidates": displayed, "review_candidates": review[:12], "review_candidate_count": len(review), "covered_ranges": covered_ranges, "distinct_intervals": len(groups),
             "candidate_count":len(candidates),
             "selection":"ranked_conditional_candidates_at_declared_leaf_grain"}

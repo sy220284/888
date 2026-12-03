@@ -71,7 +71,10 @@ def test_strict_api_refuses_discontinuity_and_checks_exact_child_coverage():
 def test_recursive_subdivision_returns_child_evidence_and_preserves_endpoints():
     prices = [10, 14, 12, 22, 16, 26]
     points = [Pivot(i * 2, price, bool(i % 2), i * 2 + 1) for i, price in enumerate(prices)]
-    bars = [{"date": (START + timedelta(days=i)).date().isoformat()} for i in range(13)]
+    # Actual interval extrema must be supplied at every depth.
+    values = [value for a, b in zip(prices, prices[1:]) for value in (a, (a + b) / 2)] + [26, 18, 32]
+    bars = [{"date": (START + timedelta(days=i)).date().isoformat(), "high": value, "low": value}
+            for i, value in enumerate(values)]
     tree = _subdivision("锯齿调整", [points[0], points[-1], Pivot(11, 18, False, 11), Pivot(12, 32, True, 12)],
                         ("0", "A", "B", "C"), bars, 2, {2: points[1:-1], 1: points[1:-1]})
     assert tree[0]["pattern"] == "五浪推动"

@@ -321,3 +321,33 @@ def test_nontrading_evidence_persists_and_conflicting_trade_retracts(tmp_path):
     assert not read_daily_status(tmp_path, "stock", row["symbol"], day, day)
     observe_daily_status(tmp_path, "stock", pl.DataFrame([row, traded]), "test", cutoff=day)
     assert not read_daily_status(tmp_path, "stock", row["symbol"], day, day)
+
+
+def test_all_periods_share_confirmed_nontrading_evidence(monkeypatch):
+    from app.services import three_theories
+
+    end = date(2026, 11, 6)
+    start = end - timedelta(days=950)
+    sessions = [start + timedelta(days=i) for i in range(960)
+                if (start + timedelta(days=i)).weekday() < 5]
+    halt = sessions[-31]
+    repo = Repo()
+    history = [d for d in sessions if d <= end and d != halt]
+    repo.rows = [{**row, "date": d.isoformat()} for row, d in zip(bars(len(history)), history, strict=True)]
+    monkeypatch.setattr(three_theories, "visible_sessions", lambda *args: sessions)
+    repo.get_daily_nontrading_evidence = lambda *args: {
+        halt: {"source": "test", "reason": "explicit_zero_trade_observation"}}
+    now = datetime.combine(end, datetime.min.time()).replace(hour=16, tzinfo=NOW.tzinfo)
+    daily = analyze_three_theories(repo, "600000.SH", "day", now)
+    assert len(daily["bars"]) == 420
+    assert daily["chan"]["f1"]["observed_bars"] == len(history)
+    assert daily["daily_coverage"]["missing_count"] == 0
+    for period in ("week", "month"):
+        result = analyze_three_theories(repo, "600000.SH", period, now)
+        assert len(result["bars"]) > 20
+        assert result["daily_coverage"]["nontrading_count"] == 1
+        assert result["daily_coverage"]["missing_count"] == 0
+    repo.get_daily_nontrading_evidence = lambda *args: {}
+    truncated = analyze_three_theories(repo, "600000.SH", "day", now)
+    assert len(truncated["bars"]) < 40
+    assert truncated["daily_coverage"]["missing_count"] == 1

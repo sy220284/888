@@ -150,3 +150,16 @@ def test_latest_incomplete_minute_session_uses_previous_complete_block():
     assert result["minute_coverage"]["status"] == "previous_complete_block"
     assert result["minute_coverage"]["effective_date"] == repo.days[0].isoformat()
     assert result["minute_coverage"]["rows"][-1]["status"] == "incomplete_session"
+
+
+def test_confirmed_nontrading_between_minute_sessions_preserves_both():
+    repo = Repo()
+    repo.days[0] -= timedelta(days=1)
+    repo.rows = [r for day in repo.days for r in minute_rows(day)]
+    halt = DAY - timedelta(days=1)
+    repo.get_daily_nontrading_evidence = lambda *args: {
+        halt: {"source": "test", "reason": "explicit_zero_trade_observation"}}
+    result = analyze_three_theories(repo, "600000.SH", "minute", NOW, minutes=5, session_count=3)
+    assert len(result["bars"]) == 96
+    assert result["daily_coverage"]["nontrading_dates"] == [halt.isoformat()]
+    assert result["minute_coverage"]["used"] == 2
