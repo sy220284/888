@@ -5,6 +5,7 @@ memoizes interval/family states (NexusHero WaveGrammarParser approach).
 The root is conditional until its parent position is supplied.
 """
 from fractions import Fraction
+from math import lcm
 from bisect import bisect_left, bisect_right
 from functools import lru_cache
 from itertools import product, pairwise
@@ -88,7 +89,14 @@ def geometry(kind, prices, times=None, extrema=None):
     def exact(value):
         return value if isinstance(value, Fraction) else Fraction(str(value))
 
-    p = tuple(exact(x) for x in prices)
+    source = tuple(exact(x) for x in prices)
+    scale = lcm(*(x.denominator for x in source))
+    if extrema is not None:
+        extrema = tuple(tuple(exact(x) for x in pair) for pair in extrema)
+        scale = lcm(scale, *(x.denominator for pair in extrema for x in pair))
+    def scaled(x):
+        return x.numerator * (scale // x.denominator)
+    p = tuple(scaled(x) for x in source)
     n = len(p)-1
     if not child_templates(kind,n) or any(x <= 0 for x in p):
         return {"status":"invalid","reason":"shape_length_or_price"}
@@ -104,21 +112,23 @@ def geometry(kind, prices, times=None, extrema=None):
     if extrema is not None:
         if len(extrema)!=n:
             raise ValueError("每段均须提供极值")
-        ranges = [tuple(sorted((sign*exact(lo), sign*exact(hi)))) for lo,hi in extrema]
+        ranges = [tuple(sorted((sign*scaled(lo), sign*scaled(hi)))) for lo,hi in extrema]
         if any(lo>min(a,b) or hi<max(a,b) for (lo,hi),(a,b) in zip(ranges,pairwise(q),strict=True)):
             raise ValueError("区间极值必须覆盖端点")
     lo = [x[0] for x in ranges]
     hi = [x[1] for x in ranges]
     def invalid(reason):
         return {"status":"invalid","reason":reason}
-    def line(a,b,x):
-        return q[a]+(q[b]-q[a])*Fraction(x-t[a],t[b]-t[a])
+    def gap(x):
+        # Both line differences share a positive denominator; compare numerators.
+        d1,d2=t[3]-t[1],t[4]-t[2]
+        return ((q[1]*d1+(q[3]-q[1])*(x-t[1]))*d2
+                -(q[2]*d2+(q[4]-q[2])*(x-t[2]))*d1)
     status, subtype = "geometry_pass", None
     if kind in ("I","L","E"):
         if lo[1]<=q[0] or lo[3]<=q[2] or q[3]<=q[1]:
             return invalid("EW-R01:retracement_or_wave3_endpoint")
-        ratios = [lengths[i]/p[i] for i in (0,2,4)]
-        if ratios[1]<=min(ratios[0],ratios[2]):
+        if lengths[2]*p[0]<=lengths[0]*p[2] and lengths[2]*p[4]<=lengths[4]*p[2]:
             return invalid("EW-R01:wave3_not_strictly_longer")
         if kind=="I":
             if lo[3]<=hi[0]:
@@ -132,8 +142,8 @@ def geometry(kind, prices, times=None, extrema=None):
         else:
             if not q[0]<lo[3]<hi[0]:
                 return invalid("EW-R03:diagonal_overlap")
-            g0=line(1,3,t[2])-line(2,4,t[2])
-            g1=line(1,3,t[5])-line(2,4,t[5])
+            g0=gap(t[2])
+            g1=gap(t[5])
             if min(g0,g1)<=0:
                 return invalid("EW-R03:crossed_wedge")
             if g1<g0 and lengths[0]>lengths[2]>lengths[4] and lengths[1]>lengths[3]:
@@ -153,18 +163,18 @@ def geometry(kind, prices, times=None, extrema=None):
         if subtype!="regular":
             status="review_only"
     elif kind=="F":
-        b=lengths[1]/lengths[0]
-        if b>=Fraction(9,10) and q[3]>q[1]:
-            subtype="expanded" if b>1 else "regular"
-        elif b>1 and q[0]<q[3]<q[1]:
+        a,b=lengths[:2]
+        if 10*b>=9*a and q[3]>q[1]:
+            subtype="expanded" if b>a else "regular"
+        elif b>a and q[0]<q[3]<q[1]:
             subtype,status="running","review_only"
         else:
             subtype="unresolved"
         if (q[2]>=q[0] and lo[1]<q[0]):
             status="review_only"
     elif kind=="T":
-        g0=line(1,3,t[2])-line(2,4,t[2])
-        g1=line(1,3,t[5])-line(2,4,t[5])
+        g0=gap(t[2])
+        g1=gap(t[5])
         if min(g0,g1)<=0 or q[5]<=q[0] or any(
                 min(hi[i],hi[i+2])<=max(lo[i],lo[i+2]) for i in range(3)):
             return invalid("EW-R06:triangle_geometry")
