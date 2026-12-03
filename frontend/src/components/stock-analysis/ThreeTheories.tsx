@@ -291,6 +291,9 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 <p className="text-muted">前收盘信号、收盘到收盘假设收益，单边成本 {data.gann_angle_holdout.cost_bps} 基点；未模拟涨跌停、滑点和真实成交。</p>
               </> : <p>历史不足或校准区间无价格变动。</p>}
             </details>}
+            {data.gann_weekly_trend && <p className="text-xs">已收盘周线主趋势 · {data.gann_weekly_trend.direction ?? "待确认"} · 结构突破 {data.gann_weekly_trend.structural_break_direction ?? "未确认"}</p>}
+            {data.gann?.original_tools?.volume_observation && <p className="text-xs">当前量 / 前 {data.gann.original_tools.volume_observation.lookback} 根均量 · {data.gann.original_tools.volume_observation.ratio?.toFixed(2) ?? "数据不足"} 倍</p>}
+            {data.gann?.original_tools?.angle_observations && <details className="space-y-1 text-xs"><summary>各角线独立触位与突破</summary>{data.gann.original_tools.angle_observations.map(ray => <p key={ray.ratio}>{ray.ratio} · {ray.position} · {ray.events.map(event => `${event.date} ${event.kind}`).join("；") || "暂无已观测事件"}</p>)}</details>}
             {data.gann_trend_indicators && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
               <summary className="cursor-pointer font-medium">江恩趋势指示器（日线高低点核心规则）</summary>
               <p className="text-muted">摆动方向与突破已确认顶底的方向分别记录；日内高低顺序不明时标记待确认。快速反转例外尚未接入。</p>

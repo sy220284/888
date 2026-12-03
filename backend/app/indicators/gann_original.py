@@ -207,10 +207,78 @@ def risk_budget(budget: float, entry: float, stop: float, point_value: float,
     return {"status": "simulation", "units": units, "risk_per_unit": float(risk), "budget": budget}
 
 
+def volume_observation(bars: list[dict], lookback: int = 3) -> dict:
+    """GN-T18: known prior volume only; no fabricated accumulation label."""
+    if lookback < 1:
+        raise ValueError("量能窗口必须为正")
+    if len(bars) <= lookback:
+        return {"status": "insufficient_data", "ratio": None, "lookback": lookback}
+    values = [row.get("volume") for row in bars[-lookback - 1:]]
+    if any(v is None or not isfinite(v) or v < 0 for v in values):
+        return {"status": "insufficient_data", "ratio": None, "lookback": lookback}
+    baseline = sum(values[:-1]) / lookback
+    return {"status": "observed" if baseline > 0 else "insufficient_data",
+            "ratio": values[-1] / baseline if baseline > 0 else None, "lookback": lookback}
+
+
+def angle_observations(bars: list[dict], index: int, known: int, price: float, rays: list[dict]) -> list[dict]:
+    """GN-T08: report each ray independently, using its frozen slope."""
+    rows = []
+    for ray in rays:
+        events = []
+        slope = ray["slope"]
+        for i in range(max(index + 1, known + 1), len(bars)):
+            line = price + slope * (i - index)
+            previous_line = price + slope * (i - index - 1)
+            bar, prev = bars[i], bars[i - 1]
+            touched = bar["low"] <= line <= bar["high"]
+            if touched:
+                events.append({"date": bar["date"], "kind": "touch", "price": line})
+            if prev["close"] >= previous_line and bar["close"] < line:
+                events.append({"date": bar["date"], "kind": "break_down", "price": line})
+            elif prev["close"] <= previous_line and bar["close"] > line:
+                events.append({"date": bar["date"], "kind": "break_up", "price": line})
+        rows.append({"ratio": ray["ratio"], "price": ray["price"],
+                     "position": "above" if bars[-1]["close"] > ray["price"] else
+                                 "below" if bars[-1]["close"] < ray["price"] else "equal",
+                     "events": events[-4:]})
+    return rows
+
+
+def reverse_swing_observation(bars: list[dict], swing: dict) -> dict:
+    """GN-T15: compare the active reverse leg to the last same-direction completed leg."""
+    turns = swing["turns"]
+    active = swing["active_extreme"]
+    direction = swing["direction"]
+    if not active or not direction or len(turns) < 3:
+        return {"status": "insufficient_data", "price_exceeded": None,
+                "time_exceeded": None, "structure_broken": None}
+    a, b, start = turns[-3:]
+    expected = "top" if direction == "down" else "bottom"
+    if a["kind"] != expected or start["kind"] != expected or b["kind"] == expected:
+        return {"status": "insufficient_data", "price_exceeded": None,
+                "time_exceeded": None, "structure_broken": None}
+    positions = {row["date"]: i for i, row in enumerate(bars)}
+    if any(positions[a["date"]] < positions[d] <= positions[active["date"]]
+           for d in swing["ambiguous_dates"]):
+        return {"status": "intrabar_order_unknown", "price_exceeded": None,
+                "time_exceeded": None, "structure_broken": None}
+    price_distance = abs(active["price"] - start["price"])
+    elapsed = positions[active["date"]] - positions[start["date"]]
+    prior_distance = abs(b["price"] - a["price"])
+    prior_elapsed = positions[b["date"]] - positions[a["date"]]
+    broken = active["price"] < b["price"] if direction == "down" else active["price"] > b["price"]
+    return {**reverse_comparison(price_distance, elapsed, prior_distance, prior_elapsed, broken),
+            "direction": direction, "price_distance": price_distance, "elapsed_bars": elapsed,
+            "prior_distance": prior_distance, "prior_elapsed_bars": prior_elapsed,
+            "start": start["date"], "reference_end": b["date"]}
+
+
 def original_analysis(bars: list[dict], geometry: dict) -> dict:
     anchor = geometry["anchor"]
     known = anchor.get("confirmed_at") or anchor["date"]
     i = next(j for j, bar in enumerate(bars) if bar["date"] == known)
+    index = next(j for j, bar in enumerate(bars) if bar["date"] == anchor["date"])
     box = geometry["box"]
     divisions = price_divisions(box["low"], box["high"]) if box["high"] > box["low"] else None
     # Fixed old anchor levels only. A current box has not existed historically.
@@ -218,6 +286,11 @@ def original_analysis(bars: list[dict], geometry: dict) -> dict:
     return {"profile_id": PROFILE,
             "anniversaries": anniversaries(date.fromisoformat(anchor["date"])),
             "divisions": divisions, "anchor_events": events[-24:],
+            "volume_observation": volume_observation(bars),
+            "angle_observations": angle_observations(bars, index, i, anchor["price"], geometry["fan"]),
+            "historical_angles": [historical_angle(profile, anchor["price"], geometry["scale"],
+                                  geometry["elapsed_bars"], anchor["direction"])
+                                  for profile in ("m123:price_per_time=2/1", "m125:price_per_time=1/2")],
             "chart_landmarks": [chart_cell(p, v) for p, v in (
                 ("m402-spiral-v1", 73), ("m402-spiral-v1", 352), ("m403-column9-v1", 41),
                 ("m405-column19-v1", 181), ("m400-master12-v1", 66), ("m400-master12-v1", 79))],

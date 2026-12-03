@@ -209,7 +209,8 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000):
         points=[pivots[i] for i in indices]
         return {"family":kind,"status":result["status"],"subtype":result["subtype"],
                 "degree": {"first_index":points[0].index,"last_index":points[-1].index,"pivot_span":indices[-1]-indices[0]},
-                "confirmed_at":bars[max(x.confirmed_at for x in points)]["date"],
+                "confirmed_at":max([bars[max(x.confirmed_at for x in points)]["date"],
+                                    *[child["confirmed_at"] for child in children]]),
                 "direction":result["direction"],
                 "endpoints":[{"date":bars[x.index]["date"],"price":x.price,
                               "confirmed_at":bars[x.confirmed_at]["date"]} for x in points],
@@ -276,6 +277,9 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000):
                         if not valid_children(kind,kinds,final):
                             continue
                         if kind=="I" and result["subtype"] in ("short","touch") and kinds[-1]!="I":
+                            continue
+                        # A leaf I has only price geometry, so its truncation remains conditional.
+                        if kind=="I" and result["subtype"] in ("short","touch") and children[-1]["status"]=="leaf_grain":
                             continue
                         candidate=node(kind,indices,{**result,"status":
                             "review_only" if result["status"]=="review_only" else "recursive_pass"},list(children))

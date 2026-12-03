@@ -95,6 +95,8 @@ class StrictChanRequest(BaseModel):
 def analyze_strict_chan(request: StrictChanRequest) -> dict:
     """Use supplied confirmed movements without inferring their level from a K-line period."""
     layer_names = [request.trend_level, request.parent.level, *(layer.level for layer in request.layers)]
+    if request.upper_level is not None and request.upper_level in layer_names:
+        raise ValueError("升级级别须与当前级别链不同")
     if len(set(layer_names)) != len(layer_names):
         raise ValueError("趋势级别、父级单元和逐重下级证据须使用不同级别名")
     completion_names = [request.trend_level, request.parent.level, *(layer.level for layer in request.completion_layers)]
@@ -146,7 +148,7 @@ def analyze_strict_chan(request: StrictChanRequest) -> dict:
         if zhongyin.center is not None:
             # Only monitor units within the formed center's observed episode.
             formed = next(i for i, kind in zhongyin.events if kind == "center_formed")
-            consumed = visible[formed:zhongyin.seg[1] + 1]
+            consumed = visible[formed - 2:zhongyin.seg[1] + 1]
             report = oscillation_monitor(zhongyin.center, consumed)
             phase["health"] = zhongyin_health(list(last.centers), zhongyin.center)
             phase["oscillation"] = {**report.to_dict(), "strength": osc_strength(report),

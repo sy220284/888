@@ -21,7 +21,7 @@ from app.indicators.gann import (
     gann_calendar_replay, gann_geometry, gann_swing_indicator, gann_timing_replay, price_time_squares,
 )
 from app.indicators.gann_angle_study import angle_holdout
-from app.indicators.gann_original import original_analysis
+from app.indicators.gann_original import original_analysis, reverse_swing_observation
 from app.services.today_research import VENUES, calendar_days, closed_through
 
 Period = Literal["day", "week", "month"]
@@ -228,7 +228,7 @@ def analyze_three_theories(
     payload = {"symbol": symbol, "period": period, "cutoff": end.isoformat(), "price_basis": PRICE_BASIS,
                "latest_bar": bars[-1]["date"] if bars else None, "bars": bars,
                "chan": None, "elliott": [], "elliott_grammar": None, "elliott_top_down": None, "gann": None, "gann_timing_replay": None,
-               "gann_calendar_replay": None, "gann_trend_indicators": None, "gann_angle_holdout": None}
+               "gann_calendar_replay": None, "gann_trend_indicators": None, "gann_weekly_trend": None, "gann_angle_holdout": None}
     if not rows:
         if anchor is not None:
             raise ValueError("当前周期没有可供选取的江恩锚点")
@@ -251,6 +251,7 @@ def analyze_three_theories(
     payload["elliott"] = wave_analysis(bars)
     payload["elliott_grammar"] = parse_wave_grammar(bars)
     period_counts = {period: payload["elliott"]}
+    period_bars = {period: bars}
     for other, lookback in (("month", 9000), ("week", 3000), ("day", 1100)):
         if other == period:
             continue
@@ -262,6 +263,7 @@ def analyze_three_theories(
         aggregate = _aggregate([row for row in history if row["date"] >= boundary], other, end, sessions)[-420:]
         other_bars = [{**row, "date": row["date"].isoformat()} for row in aggregate]
         period_counts[other] = wave_analysis(other_bars)
+        period_bars[other] = other_bars
     payload["elliott_top_down"] = top_down_analysis(period_counts)
     payload["gann"] = _gann(bars, anchor, side, unit, sessions, period)
     payload["gann_timing_replay"] = gann_timing_replay(bars)
@@ -270,6 +272,10 @@ def analyze_three_theories(
         payload["gann_trend_indicators"] = {
             "minor": gann_swing_indicator(bars, 1), "main": gann_swing_indicator(bars, 3),
         }
+        for indicator in payload["gann_trend_indicators"].values():
+            indicator["reverse_comparison"] = reverse_swing_observation(bars, indicator)
+        # GN-T03: closed weekly chart retains an independent primary trend.
+        payload["gann_weekly_trend"] = gann_swing_indicator(period_bars["week"], 1)
         payload["gann_calendar_replay"] = gann_calendar_replay(
             bars,
             lambda anchor, confirmed: visible_sessions(

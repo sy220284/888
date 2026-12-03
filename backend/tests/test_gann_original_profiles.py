@@ -5,6 +5,7 @@ import pytest
 from app.indicators.gann_original import (
     add_months, chart_cell, chart_profiles, hex_ring_end, historical_angle, level_events,
     point_swing, price_divisions, reverse_comparison, risk_budget,
+    angle_observations, reverse_swing_observation, volume_observation,
 )
 
 
@@ -61,3 +62,32 @@ def test_old_level_break_then_retest_requires_separate_bar():
     assert not any(e["date"] == "1" and e["kind"] == "retest_held" for e in events)
     assert any(e["date"] == "2" and e["kind"] == "retest_held" for e in events)
     assert any(e["date"] == "3" and e["kind"] == "break_down" for e in events)
+
+
+def test_volume_and_independent_angles():
+    rows = [{"volume": v} for v in (100, 90, 110, 150)]
+    assert volume_observation(rows)["ratio"] == 1.5
+    rows[0]["volume"] = None
+    assert volume_observation(rows)["ratio"] is None
+    bars = [{"date": str(i), "low": 40, "high": 50, "close": 50} for i in range(4)]
+    bars.append({"date": "4", "low": 44, "high": 47, "close": 45})
+    rays = [{"ratio": "fast", "price": 48, "slope": 2},
+            {"ratio": "slow", "price": 42, "slope": .5}]
+    result = angle_observations(bars, 0, 3, 40, rays)
+    assert result[0]["events"] == [{"date": "4", "kind": "break_down", "price": 48}]
+    assert result[1]["events"] == []
+    assert result[1]["position"] == "above"
+
+
+def test_reverse_comparison_uses_previous_same_direction_completed_leg():
+    bars = [{"date": str(i)} for i in range(16)]
+    swing = {"direction": "down", "active_extreme": {"date": "15", "price": 105},
+             "ambiguous_dates": [], "turns": [
+                 {"date": "1", "price": 110, "kind": "top"},
+                 {"date": "5", "price": 102, "kind": "bottom"},
+                 {"date": "10", "price": 115, "kind": "top"}]}
+    result = reverse_swing_observation(bars, swing)
+    assert result["price_exceeded"] and result["time_exceeded"]
+    assert not result["structure_broken"]
+    swing["ambiguous_dates"] = ["8"]
+    assert reverse_swing_observation(bars, swing)["status"] == "intrabar_order_unknown"

@@ -358,6 +358,7 @@ export interface TheoryResult {
     scope: string
   } | null
   gann_angle_holdout?: { samples: number; reason?: string; calibration_end?: string; holdout_start?: string; slope?: number; cost_bps?: number; strategy_return?: number | null; benchmark_return?: number | null; hac_t?: number | null; exposure?: number | null } | null
+  gann_weekly_trend?: { direction: string | null; structural_break_direction: string | null } | null
   gann_trend_indicators?: Record<'minor' | 'main', {
     reversal_days: number
     direction: 'up' | 'down' | null
@@ -396,7 +397,7 @@ export interface TheoryResult {
     time_windows: { count: number; calendar_date: string; session_date: string | null; bar_date: string | null }[]
     range_divisions: { ratio: number; price: number }[]
     price_time_square: { price: number }
-    original_tools?: { profile_id: string; anniversaries: { basis: string; count: number; date: string }[]; divisions: { midpoint: number; absolute_half_high: number; levels: { ratio: string; from_low: number; from_high: number; absolute_high: number }[] } | null; anchor_events: { date: string; level: number; kind: string }[]; chart_landmarks: { profile_id: string; value: number; x: number; y: number; source: string }[]; hex_ring_ends: number[]; source_unverified: string[]; point_swing: { direction: string | null; reversal_points?: number; turns: { date: string; price: number; kind: string; confirmed_at: string }[] }; point_swing_scope: string }
+    original_tools?: { profile_id: string; anniversaries: { basis: string; count: number; date: string }[]; divisions: { midpoint: number; absolute_half_high: number; levels: { ratio: string; from_low: number; from_high: number; absolute_high: number }[] } | null; anchor_events: { date: string; level: number; kind: string }[]; chart_landmarks: { profile_id: string; value: number; x: number; y: number; source: string }[]; hex_ring_ends: number[]; source_unverified: string[]; point_swing: { direction: string | null; reversal_points?: number; turns: { date: string; price: number; kind: string; confirmed_at: string }[] }; point_swing_scope: string; volume_observation?: { status: string; ratio: number | null; lookback: number }; angle_observations?: { ratio: string; price: number; position: string; events: { date: string; kind: string; price: number }[] }[]; historical_angles?: { profile_id: string; status: string; price: number }[] }
     confluence: { active: boolean }
     original_squares?: {
       kind: 'high' | 'low' | 'range'; anchor_date: string; price_points: number; period: TheoryPeriod

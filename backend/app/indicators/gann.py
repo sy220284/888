@@ -243,6 +243,7 @@ def gann_swing_indicator(bars: Sequence[dict], reversal_days: int) -> dict:
     extreme = None
     turns = []
     ambiguous = []
+    ambiguity_evidence = []
     breaks = []
     structural = None
     run_direction = None
@@ -254,6 +255,10 @@ def gann_swing_indicator(bars: Sequence[dict], reversal_days: int) -> dict:
         lower = row["low"] < prev["low"]
         if higher and lower:
             ambiguous.append(row["date"])
+            ambiguity_evidence.append({"date": row["date"], "status": "intrabar_order_unknown",
+                                       "high": row["high"], "low": row["low"],
+                                       "breaks_prior_top": last_top is not None and row["high"] > last_top,
+                                       "breaks_prior_bottom": last_bottom is not None and row["low"] < last_bottom})
             # The active leg spans an unknown intraday sequence. Retire it
             # without manufacturing a confirmed turn at the earlier extreme.
             direction, extreme = None, None
@@ -299,6 +304,7 @@ def gann_swing_indicator(bars: Sequence[dict], reversal_days: int) -> dict:
         "reversal_days": reversal_days, "direction": direction, "structural_break_direction": structural,
         "active_extreme": extreme, "last_top": last_top, "last_bottom": last_bottom,
         "turns": turns, "breaks": breaks, "ambiguous_dates": ambiguous,
+        "ambiguity_evidence": ambiguity_evidence,
         "reversal_run": {"direction": run_direction, "days": run_length},
         "scope": "daily_high_low_core",
     }
