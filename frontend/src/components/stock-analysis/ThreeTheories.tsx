@@ -172,6 +172,8 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               {chan.auxiliary.ma_strength && <p>即时平均力度 {formatPrice(chan.auxiliary.ma_strength.avg_cur)} · 前次 {formatPrice(chan.auxiliary.ma_strength.avg_prev)} · {chan.auxiliary.ma_strength.forming_weak == null ? '证据不足' : chan.auxiliary.ma_strength.forming_weak ? '力度减弱候选' : '未减弱'}</p>}
               <p>均线吻 {chan.auxiliary.kisses.length} · 面积背驰候选 {chan.auxiliary.ma_divergence_candidates.length} · 平均力度背驰候选 {chan.auxiliary.ma_average_divergence_candidates.length}</p>
               {chan.auxiliary.ma_divergence_candidates.slice(-4).map(row => <p key={row.idx}>{data.bars[row.idx]?.date} · {row.note}</p>)}
+              {chan.auxiliary.fractal_power && <p>最近分型 {chan.auxiliary.fractal_power.kind === 'top' ? '顶' : '底'} · {chan.auxiliary.fractal_power.formed_on.slice(0, 10)} · 力度 {String(chan.auxiliary.fractal_power.power.power ?? chan.auxiliary.fractal_power.power.kind ?? '见计算证据')} · 均线突破 {String(chan.auxiliary.fractal_power.ma_break.state ?? '待确认')}</p>}
+              {chan.auxiliary.rebound_strength && <p>固定下跌笔后反弹 · 起点 {chan.auxiliary.rebound_strength.start_date.slice(0, 10)} · 类别 {chan.auxiliary.rebound_strength.class_no ?? '证据不足'} · 未攻克均线 {chan.auxiliary.rebound_strength.unconquered_period ?? '—'}</p>}
               {chan.auxiliary.bollinger && <div>
                 <p>布林通道 · {chan.auxiliary.bollinger.state ?? '样本不足'} · {chan.auxiliary.bollinger.band?.map(formatPrice).join(' / ')}</p>
                 {chan.auxiliary.bollinger.first_point_hints.slice(-4).map(row => <p key={row.index}>{data.bars[row.index]?.date} · {row.kind === 'bs1_buy_hint' ? '一买辅助提示' : '一卖辅助提示'}</p>)}

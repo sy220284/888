@@ -33,10 +33,15 @@ def test_chan_auxiliary_reports_as_of_gap_state_and_warmup():
          "open": p, "high": p + .2, "low": p - .2, "close": p, "volume": 0.0}
         for i, p in enumerate(prices)
     ]
+    # A reverse gap alone does not cover all intervening prices.
+    jumped = chan_auxiliary(bars, analyze_bars(bars))
+    assert jumped["gaps"][0]["status"] == "unfilled"
+    bars[3]["high"] = 12.0
     early = chan_auxiliary(bars[:2], analyze_bars(bars[:2]))
     late = chan_auxiliary(bars, analyze_bars(bars))
     assert early["gaps"][0]["status"] == "unfilled"
     assert late["gaps"][0]["status"] == "filled_new_extreme"
+    assert late["gaps"][0]["fill_dt"] == bars[3]["dt"].isoformat()
     assert early["ma_strength"] is None
     assert early["ma_periods"] == [5, 10]
 
@@ -80,3 +85,17 @@ def test_gann_outside_bar_does_not_invent_intraday_order():
     assert result["turns"] == []
     assert result["direction"] == "down"
     assert result["active_extreme"]["date"] == "3"
+
+
+def test_manual_gann_scale_is_frozen_at_anchor():
+    from app.services.three_theories import _gann
+
+    start = date(2025, 1, 1)
+    bars = [{"date": (start + timedelta(days=i)).isoformat(),
+             "high": 20 + abs(i % 16 - 8), "low": 19 + abs(i % 16 - 8),
+             "close": 19.5 + abs(i % 16 - 8)} for i in range(100)]
+    anchor = start + timedelta(days=63)
+    first = _gann(bars[:64], anchor, "low", None, [], "day")
+    later = _gann(bars, anchor, "low", None, [], "day")
+    assert first is not None and later is not None
+    assert first["scale"] == later["scale"]

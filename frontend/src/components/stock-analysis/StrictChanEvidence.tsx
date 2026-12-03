@@ -32,7 +32,7 @@ export function StrictChanEvidence({ symbol }: { symbol: string }) {
 
   return <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs">
     <summary className="cursor-pointer font-medium">严格背驰与区间套</summary>
-    <p className="text-muted">导入带确认时刻的父级与次级走势类型，可复核每重区间套。若提供 completion_layers，还可独立复核次级走势完成证据。文件只用于本次计算。</p>
+    <p className="text-muted">导入带确认时刻的父级与次级走势类型，可复核每重区间套。若提供 completion_layers，还可独立复核次级走势完成证据。提供同价格坐标的 bars（含 closed_dt、available_dt）时，可计算辅助一类点及二三类条件点、反转轮次。文件只用于本次计算。</p>
     <label className="block">
       <span className="sr-only">导入走势证据 JSON</span>
       <input type="file" accept=".json,application/json" disabled={loading} onChange={event => {
@@ -56,6 +56,8 @@ export function StrictChanEvidence({ symbol }: { symbol: string }) {
         {chain.turn_dt && ` · ${chain.turn_dt}`}{chain.turn_price != null && ` / ${chain.turn_price}`}
         {chain.break_reason && ` · ${outcomes[chain.break_reason] ?? chain.break_reason}`}
       </p>)}
+      {result.point_chain && <p>确认走势条件点位 · 一类辅助候选 {result.point_chain.first_points.length} · 二类 {result.point_chain.second_points.length} · 三类 {result.point_chain.third_points.length} · 反转轮次 {result.rounds?.rounds.length ?? 0}</p>}
+      {result.turns?.map(turn => <p key={turn.divergence_id}>背驰转折定理 · {turn.result?.note ?? "等待首个已完成回抽走势"}</p>)}
       {result.center_lineage && <p>中枢谱系 · {result.center_lineage.centers.length} 个快照 · {result.center_lineage.events.length} 个演化事件（完整证据见下载）</p>}
       {result.zhongyin && <div>
         <p>最近完成走势后的中阴阶段 · {({ before: '中枢未成', center: '震荡中', ended: '阶段结束' } as Record<string, string>)[result.zhongyin.state.stage] ?? result.zhongyin.state.stage} · {result.zhongyin.state.center?.join('—') ?? '暂无中枢'}</p>

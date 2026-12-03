@@ -8,7 +8,8 @@ from typing import Literal
 
 from chan import (
     alignment_series, analyze_bars, avg_strength_state, boll_bands, boll_bs1_hints, boll_events, boll_state,
-    classify_gap, decompose_levels,
+    classify_fx, classify_gap, decompose_levels,
+    ma_break_state, ma_strength_class,
     find_gaps, find_kisses, find_ma_bc, find_xds, macd_below_zero, same_level_decompose, sma_series,
 )
 
@@ -119,7 +120,9 @@ def _gann(
         confirmed_at = bars[pivot.confirmed_at]["date"]
     else:
         return None
-    swings = [p for p in pivots if p.index <= index][-7:]
+    known = pivots[-1].confirmed_at if anchor is None else index
+    anchor_inputs = confirmed_pivots(bars[:known + 1], 4)
+    swings = [p for p in anchor_inputs if p.index <= index][-7:]
     slopes = [
         abs(b.price - a.price) / (b.index - a.index) for a, b in pairwise(swings)
         if b.price != a.price
@@ -131,8 +134,6 @@ def _gann(
     result["scale_mode"] = "manual" if unit is not None else "median_recent_swing"
     # Fix the pair at the selected anchor's confirmation rather than taking
     # the subsequent range up to the latest quote.
-    known = pivots[-1].confirmed_at if anchor is None else index
-    anchor_inputs = confirmed_pivots(bars[:known + 1], 4)
     if anchor is not None:
         kind = "high" if high else "low"
         anchor_prices = {kind: {"index": index, "price": price}}
@@ -147,13 +148,38 @@ def _gann(
     return result
 
 
+def _gap_snapshot(gap, inputs: list[dict]) -> dict:
+    classification = classify_gap(gap, inputs)
+    if classification["fill_dt"] is not None:
+        classification["fill_dt"] = classification["fill_dt"].isoformat()
+    return {**gap.to_dict(), **classification}
+
+
 def chan_auxiliary(inputs: list[dict], chan_result) -> dict:
     """Original-lesson auxiliary rules; all observations use the same closed prefix."""
     closes = [row["close"] for row in inputs]
     short, long = sma_series(closes, 5), sma_series(closes, 10)
     state = avg_strength_state(short, long)
     bands = boll_bands(closes)
+    fractal = None
+    if chan_result.fxs:
+        fx = chan_result.fxs[-1]
+        # FX indices refer to included bars, each retaining original indices.
+        right = chan_result.new_bars[fx.bar_index + 1]
+        after = max(right.elements) + 1
+        fractal = {"kind": fx.kind, "formed_on": inputs[after - 1]["dt"].isoformat(),
+                   "power": classify_fx(fx, chan_result.new_bars).to_dict(),
+                   "ma_break": ma_break_state(closes[after:], short[after:], fx.kind).to_dict()}
+    strength = None
+    if chan_result.bis:
+        bottom = next((bi for bi in reversed(chan_result.bis[:-1]) if bi.direction == "down"), None)
+        if bottom is not None:
+            start = max(chan_result.new_bars[bottom.end_index].elements)
+            strength = ma_strength_class(closes, start).to_dict()
+            strength["start_date"] = inputs[start]["dt"].isoformat()
     return {
+        "fractal_power": fractal,
+        "rebound_strength": strength,
         "bollinger": {"band": bands[-1] if closes else None,
                       "state": boll_state(closes[-1], bands[-1]) if closes else None,
                       "events": [{"index": i, "kind": kind} for i, kind in boll_events(closes)],
@@ -164,7 +190,7 @@ def chan_auxiliary(inputs: list[dict], chan_result) -> dict:
         "ma_divergence_candidates": find_ma_bc(short, long),
         "ma_average_divergence_candidates": find_ma_bc(short, long, use_avg=True),
         "ma_strength": state.to_dict() if state else None,
-        "gaps": [{**gap.to_dict(), **classify_gap(gap, inputs)} for gap in find_gaps(inputs)],
+        "gaps": [_gap_snapshot(gap, inputs) for gap in find_gaps(inputs)],
         "macd_below_zero": macd_below_zero(float(chan_result.dif[-1]), float(chan_result.dea[-1])) if closes else None,
     }
 

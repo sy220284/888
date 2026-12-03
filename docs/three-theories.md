@@ -90,3 +90,8 @@ tsp --session stock theories 002358.SZ --query anchor=2026-11-25 --query anchor_
 - chan-lun-core 1.2.6：直接调用 boll_bands、boll_state、boll_events、boll_bs1_hints，以及严格证据入口的 track_center_lineage、track_zhongyin、oscillation_monitor、osc_strength、zn_next_estimate。中阴分析从最近完成走势之后的确认单元开始；谱系可选 upper_level 指定升级级别。未自动生成底层确认走势。
 
 - NexusHero 同一提交的 WaveContextDeriver、WaveContextConstraint、TopDownWaveAnalyzer 移植到 elliott_top_down：月/周/日共享同一日K前缀并各自聚合，父浪有前向目标时将方向作为硬约束，浪型类别不符乘0.6、超出价格窗口（容差15%）乘0.75，另对跨父浪起始周期的细级结构降权；保留一致/张力/矛盾裁定。无前向目标时不虚构上下文。C浪内部采用推动类预期。相邻周期的精确端点、完整递归浪树仍未建立。
+
+## 回归修复与严格点位链
+
+- 缺口回补要求实际价格区间完整覆盖，反向跳空越过缺口不算回补；fill_dt 在输出边界显式 ISO 序列化。手选江恩锚点的自动斜率只消费锚点时已经确认的拐点。
+- 直接调用 chan-lun-core 的 classify_fx、ma_break_state、ma_strength_class。分型力度为包含处理后三K线近似；反弹均线类别从已固定下跌笔端点计算，属于笔级辅助。严格证据增加同坐标 OHLCV 与可用时间，接入 scan_first_points、analyze_point_chain、track_rounds、zhongyin_health 和 classify_bc_turn。严格转折只消费确认背驰、其确认时刻前的中枢谱系版本与其后已确认回抽；一类MACD辅助候选不提升为严格背驰证明。

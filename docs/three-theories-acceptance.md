@@ -7,11 +7,11 @@
 | C01 | 包含、分型、81/106课成笔 | chan.analyze_bars | 同一原始行情逐前缀对照人工标注 |
 | C02 | 特征序列线段、笔/段中枢 | chan.find_xds / analyze_bars | 线段两种破坏及中枢扩展须独立标注 |
 | C03 | 走势分类、同级分解、级别递归 | same_level_decompose / decompose_levels | 工程分类与严格走势完成分开 |
-| C04 | 趋势/盘整背驰、三类点 | analyze_bars | 笔级候选已接入，完整走势三级点待接入 |
+| C04 | 趋势/盘整背驰、三类点 | analyze_bars | 笔级候选与外部确认走势三类条件点链已接入；最低级别自动化仍待验证 |
 | C05 | 严格背驰、区间套、完成级联 | chan_strict.analyze_strict_chan | 依赖外部确认走势；最小级别自动识别待完成 |
 | C06 | 11/12/15课均线体位、吻、面积和平均力度 | three_theories.chan_auxiliary | 合成正反例、成交量证据与真实样本待补 |
 | C07 | 77课缺口、103课MACD双线负区 | three_theories.chan_auxiliary | 前缀与回补正反例；除权和停牌口径待核 |
-| C08 | 中阴、震荡、中枢谱系、转折定理、表里关系、板块和强弱 | chan_strict / chan_auxiliary | 中阴、震荡、谱系、布林辅助已接入；转折定理、表里关系、板块和强弱仍待接入 |
+| C08 | 中阴、震荡、中枢谱系、转折定理、表里关系、板块和强弱 | chan_strict / chan_auxiliary | 中阴、震荡、谱系、布林、分型力度、转折三分类、反弹均线类别已接入；双级别表里及板块聚合待接入 |
 | E01 | 双向推动、三硬规则 | elliott._shape | 形态正反例、跨级别与复权稳健性 |
 | E02 | 锯齿、平台、收敛/扩张三角 | elliott._shape | 完整内部结构与原著标注 |
 | E03 | 双重/三重组合 | elliott._correction_chain | 混合子类型、X浪内部结构及组合语法待补 |

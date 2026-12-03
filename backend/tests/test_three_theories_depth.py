@@ -162,3 +162,22 @@ def test_completion_cascade_is_separate_from_nested_divergence():
     assert result["completion_cascades"]
     assert not result["completion_cascades"][0]["complete"]
     assert result["completion_cascades"][0]["levels"][0]["status"] == "not_covered"
+
+
+def test_strict_point_chain_requires_observed_bars():
+    packet = evidence()
+    result = analyze_strict_chan(StrictChanRequest.model_validate(packet))
+    assert result["point_chain"] is None
+    assert result["rounds"] is None
+    # Real endpoint labels and as-of metadata, not inferred from supplied moves.
+    packet["bars"] = [
+        {"dt": START + timedelta(hours=i), "closed_dt": START + timedelta(hours=i),
+         "available_dt": START + timedelta(hours=i, minutes=1),
+         "open": 100, "high": 101, "low": 99, "close": 100, "volume": 1}
+        for i in range(441)
+    ]
+    result = analyze_strict_chan(StrictChanRequest.model_validate(packet))
+    assert result["point_chain"] is not None
+    assert result["first_scan"] is not None
+    assert result["rounds"] is not None
+    assert result["point_chain"]["first_points"] == []

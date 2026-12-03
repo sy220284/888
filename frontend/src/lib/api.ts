@@ -281,6 +281,10 @@ export interface StrictChanResult {
   price_basis: string
   source_version: string
   completed: unknown[]
+  turns?: { divergence_id: string; kind: string; status: string; guaranteed_gap: number | null; result: { kind: string; note: string } | null }[]
+  first_scan?: { points: unknown[]; exclusions: [string, string][] } | null
+  point_chain?: { first_points: unknown[]; second_points: unknown[]; third_points: unknown[]; formations: unknown[] } | null
+  rounds?: { rounds: unknown[]; unresolved_move_ids: string[] } | null
   center_lineage?: { centers: unknown[]; events: unknown[] }
   zhongyin?: { after_move_id: string; state: { stage: string; center: [number, number] | null; upgraded: boolean }; oscillation: { z: number; strength: string; status: string; next_range_estimate: [number, number] | null } | null } | null
   completion_cascades?: { complete: boolean; confirmed_dt: string; levels: { level: string; status: string; confirmed_dt: string | null }[] }[]
@@ -312,6 +316,8 @@ export interface TheoryResult {
     trend_bc: unknown[]
     pan_bc: unknown[]
     auxiliary?: {
+      fractal_power?: { kind: string; formed_on: string; power: Record<string, unknown>; ma_break: Record<string, unknown> } | null
+      rebound_strength?: { class_no: number | null; unconquered_period: number | null; start_date: string } | null
       ma_periods: number[]
       alignment: string | null
       kisses: { kind: string; direction: string; start_idx: number; end_idx: number; open: boolean }[]

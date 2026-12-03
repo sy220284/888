@@ -5,6 +5,12 @@ from typing import Annotated, Literal
 
 from chan import (
     ConfirmedMove,
+    analyze_point_chain,
+    classify_bc_turn,
+    guaranteed_rebound_gap,
+    scan_first_points,
+    track_rounds,
+    zhongyin_health,
     confirm_level_up,
     oscillation_monitor,
     osc_strength,
@@ -49,6 +55,26 @@ class Layer(BaseModel):
     units: list[Movement] = Field(min_length=1, max_length=160)
 
 
+class EvidenceBar(BaseModel):
+    """Observed OHLCV on the same price and time coordinates as the movements."""
+    model_config = ConfigDict(extra="forbid")
+
+    dt: AwareDatetime
+    closed_dt: AwareDatetime
+    available_dt: AwareDatetime
+    open: Price
+    high: Price
+    low: Price
+    close: Price
+    volume: Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
+    def as_bar(self) -> dict:
+        row = self.model_dump()
+        for key in ("dt", "closed_dt", "available_dt"):
+            row[key] = row[key].astimezone(UTC)
+        return row
+
+
 class StrictChanRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -62,6 +88,8 @@ class StrictChanRequest(BaseModel):
     completion_layers: list[Layer] = Field(default_factory=list, max_length=4)
     force_method: Literal["structure_only", "travel"] = "structure_only"
     upper_level: Level | None = None
+    bars: list[EvidenceBar] = Field(default_factory=list, max_length=20000)
+    zero_axis_ratio: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)] = 0.005
 
 
 def analyze_strict_chan(request: StrictChanRequest) -> dict:
@@ -84,6 +112,31 @@ def analyze_strict_chan(request: StrictChanRequest) -> dict:
     scan = scan_strict_divergence(units, as_of, request.trend_level, **force)
     completed = confirm_level_up(units, as_of, request.trend_level)
     lineage = track_center_lineage(units, as_of, request.trend_level, request.upper_level)
+    visible_units = [unit for unit in units if unit.confirmed_dt <= as_of]
+    turns = []
+    for point in scan.results:
+        if point.status != "confirmed":
+            continue
+        center = max((snap for snap in lineage.centers
+                      if snap.center_id == point.center_id and snap.confirmed_dt <= point.confirmed_dt),
+                     key=lambda snap: snap.version, default=None)
+        trend = "down" if point.kind == "buy1" else "up"
+        pull = next((unit for unit in visible_units if unit.start_dt == point.dt), None)
+        row = {"divergence_id": point.divergence_id, "kind": point.kind,
+               "center_id": point.center_id, "status": "awaiting_pull", "result": None,
+               "guaranteed_gap": guaranteed_rebound_gap(center, point.price, trend) if center else None}
+        if center is not None and pull is not None:
+            row.update(status="classified", result=classify_bc_turn(center, pull, trend),
+                       pull_id=pull.move_id, confirmed_dt=max(point.confirmed_dt, pull.confirmed_dt).isoformat())
+        turns.append(row)
+    bar_evidence = [bar.as_bar() for bar in request.bars]
+    point_chain = None
+    first_scan = None
+    rounds = None
+    if bar_evidence:
+        first_scan = scan_first_points(units, bar_evidence, as_of, request.trend_level, request.zero_axis_ratio).to_dict()
+        point_chain = analyze_point_chain(units, bar_evidence, as_of, request.trend_level, request.zero_axis_ratio).to_dict()
+        rounds = track_rounds(units, bar_evidence, as_of, request.trend_level, request.zero_axis_ratio).to_dict()
     phase = None
     if completed:
         last = completed[-1]
@@ -95,10 +148,12 @@ def analyze_strict_chan(request: StrictChanRequest) -> dict:
             formed = next(i for i, kind in zhongyin.events if kind == "center_formed")
             consumed = visible[formed:zhongyin.seg[1] + 1]
             report = oscillation_monitor(zhongyin.center, consumed)
+            phase["health"] = zhongyin_health(list(last.centers), zhongyin.center)
             phase["oscillation"] = {**report.to_dict(), "strength": osc_strength(report),
                                     "next_range_estimate": zn_next_estimate(consumed) if zhongyin.stage != "ended" else None}
     return {
         "center_lineage": lineage.to_dict(),
+        "turns": turns, "first_scan": first_scan, "point_chain": point_chain, "rounds": rounds,
         "zhongyin": phase,
         "symbol": request.symbol, "price_basis": request.price_basis,
         "source_version": request.source_version, "as_of": as_of,
