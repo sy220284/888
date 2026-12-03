@@ -119,3 +119,5 @@ tsp --session stock theories 002358.SZ --query anchor=2026-11-25 --query anchor_
 - NexusHero 21173af：移植 VolumeGuidelineChecker、MomentumDivergenceChecker、FibConfluenceCalculator，实际 K 线段成交量、Wilder RSI 作为软评分；必须有新价格极值才判断动量背离。聚集区仅在同一数浪候选内合并，避免互斥数浪重复计权。
 - chan-lun-core 1.2.6：自动 F2 级别沿同一构造链向下裁剪精确背驰区间，调用 strict_nested_chain 与 strict_completion_cascade。前者用背驰段内证据，后者保留端点之后的确认前缀，最低 F1 起点及力度代理仍明示。
 - Open-Alpha-Lab Study 447：移植 _run_lengths 和匹配持仓持续时间的随机 Markov 对照，固定 2000 次、种子447、相同留后收益掩码与交易成本，退化状态不输出 p 值。统计仍为描述性研究，不是交易成交检验。
+
+- 直接接入上游 bi_state、disease_stage 与 fractal_range_state（第91/108课）：同一可见行情前缀的月周日独立笔状态比较，未达到成笔的尾部分型保留待证；使用包含处理后三K线区间冻结分型，后续原始K线验证构造成功或失效。显示图表最后可见日期，图表周期比较保留条件口径，不将其等同于严格递归走势级别。

@@ -54,3 +54,29 @@ def test_f1_levels_use_same_bar_coordinates_and_original_point_chain():
     assert levels[0]["next_level_lineage"]["centers"]
     assert levels[0]["next_level_points"]["first_points"] == []
     assert levels[0]["next_level_scan"]["results"] == []
+
+
+def test_automatic_chain_matches_upstream_force_rejection():
+    # chan-lun-core tests/test_strict.py TestStrictNestedChain: pinned adf9cad.
+    from chan import ConfirmedMove, scan_strict_divergence
+    from app.indicators.chan_f1 import automatic_chains
+
+    start = datetime(2025,1,1)
+    def make(rows, level, begin):
+        result = []
+        for i,(a,b,hours) in enumerate(rows):
+            end = begin+timedelta(hours=hours)
+            result.append(ConfirmedMove(f"{level}-{i}",level,"up" if b>a else "down",
+                                        begin,end,a,b,min(a,b),max(a,b),end+timedelta(minutes=2)))
+            begin=end
+        return result
+    prices = [120,110,115,108,114,90,95,88,94,70,74,68,72,67,69,65,76,70,78,75,82,76,86]
+    units = make([(a,b,20) for a,b in zip(prices,prices[1:])],"base",start)
+    sub = make([(72,70,10),(70,67.5,5),(67.5,69,10),(69,68,5),(68,69.5,5),(69.5,65,25)],
+               "sub",start+timedelta(hours=240))
+    now = units[-1].confirmed_dt+timedelta(days=1)
+    scan = scan_strict_divergence(units,now,"main")
+    result = automatic_chains(scan,units,[("sub",sub)],now)
+    assert result[0]["nested"]["levels"][0]["status"] == "force_not_declining"
+    assert result[0]["nested"]["break_depth"] == 1
+    assert result[0]["completion"]["complete"] is False

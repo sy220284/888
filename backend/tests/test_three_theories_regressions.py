@@ -99,3 +99,22 @@ def test_manual_gann_scale_is_frozen_at_anchor():
     later = _gann(bars, anchor, "low", None, [], "day")
     assert first is not None and later is not None
     assert first["scale"] == later["scale"]
+
+
+def test_lesson91_chart_state_and_lesson108_frozen_fractal():
+    from datetime import datetime, timedelta
+    from chan import analyze_bars
+    from app.indicators.chan_context import compare_chart_states, latest_fractal_formation
+
+    state = compare_chart_states({"state":[-1,1]},{"state":[-1,0]})
+    assert state["stages"]["up"] == {"stage":"sick_second","severity":2}
+    assert compare_chart_states({"state":None},{"state":[-1,0]})["stages"] is None
+    start = datetime(2025,1,1)
+    bars = [{"dt":start+timedelta(days=i),"low":lo,"high":hi,"open":(lo+hi)/2,
+             "close":(lo+hi)/2,"volume":10} for i,(lo,hi) in enumerate([(8,11),(5,9),(7,10),(10,13),(11,14)])]
+    result = latest_fractal_formation(bars,analyze_bars(bars),"day")
+    assert result["status"] == "observed_prefix"
+    assert result["range"]["kind"] == "bottom"
+    assert result["state"]["phase"] == "completed"
+    prefix = bars[:3]
+    assert latest_fractal_formation(prefix,analyze_bars(prefix),"day")["state"]["phase"] == "constructing"

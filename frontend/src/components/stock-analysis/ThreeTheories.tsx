@@ -212,6 +212,8 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 {level.next_level_points && <div><p>条件点位（MACD 辅助一类锚点）</p>{[...level.next_level_points.first_points, ...level.next_level_points.second_points, ...level.next_level_points.third_points].map((point, i) => <p key={i}>{point.kind} · {point.dt.slice(0, 10)} · {formatPrice(point.price)}</p>)}</div>}
               </details>)}
             </details>}
+            {chan.fractal_formation?.range && <p className="text-xs">分型区间构造 · {chan.fractal_formation.range.kind === "bottom" ? "底部" : "顶部"} {formatPrice(chan.fractal_formation.range.low)}—{formatPrice(chan.fractal_formation.range.high)} · {chan.fractal_formation.state?.phase} · 冻结 {chan.fractal_formation.range.confirmed_dt}</p>}
+            {chan.chart_context && <details className="space-y-1 text-xs"><summary>两重表里关系（按已收盘图表观察）</summary>{Object.entries(chan.chart_context.states).map(([period,item]) => <p key={period}>{period} · {item.latest_bar} · {item.state?.join(",") ?? "尾部待证"}</p>)}{chan.chart_context.comparisons.map(item => <p key={item.higher}>{item.higher}/{item.lower} · {item.stages ? Object.entries(item.stages).map(([direction,stage]) => `${direction === "up" ? "原上涨" : "原下跌"} ${stage.stage}`).join(" / ") : "证据不足"}</p>)}</details>}
             {chan.segment_decomposition && <details className="space-y-2 text-xs text-muted">
               <summary className="cursor-pointer font-medium">同级别分解与逐级上推</summary>
               <p>以已完成线段为输入。分解中的级别随走势结构递归，和日线、周线选项各自计算。</p>

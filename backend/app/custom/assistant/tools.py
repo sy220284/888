@@ -437,6 +437,9 @@ def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         if structures else None
     )
     if structures:
+        result["chan"]["fractal_formation"] = structures["fractal_formation"]
+        result["chan"]["tail_state"] = structures["tail_state"]
+        result["chan"]["chart_context"] = structures.get("chart_context")
         auxiliary = structures["auxiliary"]
         result["chan"]["auxiliary"] = {
             **auxiliary,
@@ -451,6 +454,7 @@ def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         f1 = structures["f1"]
         result["chan"]["f1"] = {**f1, "segments": f1["segments"][-4:], "levels": [
             {**level, "movements": level["movements"][-3:],
+             "automatic_chains": level["automatic_chains"][-3:],
              "next_level_lineage": ({**level["next_level_lineage"],
                                       "centers": level["next_level_lineage"]["centers"][-4:],
                                       "events": level["next_level_lineage"]["events"][-4:]}

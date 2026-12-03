@@ -344,6 +344,9 @@ export interface TheoryResult {
     f1?: { status: string; origin: string; confirmation_basis: string; source_version: string;
       segments: { id: string; confirmed_dt: string }[];
       levels: { level: string; movements: { move_id: string; kind: string; start_dt: string; end_dt: string; confirmed_dt: string; centers: [number, number][] }[]; automatic_chains?: { divergence_id: string; nested: { depth: number; complete: boolean; levels: { level: string; status: string }[] } | null; completion: { depth: number; complete: boolean } }[]; next_level_scan: { results: { kind: string; status: string; reason: string }[] } | null; next_level_lineage?: { centers: unknown[]; events: unknown[] } | null; next_level_points?: { first_points: { kind: string; dt: string; price: number }[]; second_points: { kind: string; dt: string; price: number }[]; third_points: { kind: string; dt: string; price: number }[]; formations: unknown[] } | null }[] }
+    fractal_formation?: { status: string; range: { kind: string; low: number; high: number; confirmed_dt: string } | null; state: { phase: string; end_dt: string | null } | null } | null
+    tail_state?: { status: string; state: [number, number] | null }
+    chart_context?: { states: Record<string, { status: string; state: [number, number] | null; latest_bar: string | null }>; comparisons: { higher: string; lower: string; status: string; stages: Record<string, { stage: string; severity: number | null }> | null }[] }
     segment_decomposition?: {
       same_level: ChanDecompositionMove[]
       recursive_levels: { level: number; count: number; moves: ChanDecompositionMove[] }[]

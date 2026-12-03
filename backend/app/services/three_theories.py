@@ -15,6 +15,7 @@ from chan import (
 )
 
 from app.indicators.chan_f1 import analyze_f1
+from app.indicators.chan_context import compare_chart_states, latest_fractal_formation, tail_state
 from app.indicators.elliott import confirmed_pivots, wave_analysis
 from app.indicators.elliott_grammar import parse_wave_grammar
 from app.indicators.elliott_cross_period import reconcile_period
@@ -275,6 +276,8 @@ def analyze_three_theories(
     confirmed_segments = [segment for segment in find_xds(chan_result.bis[:-1]) if segment.complete]
     chan = chan_result.to_dict()
     chan["auxiliary"] = chan_auxiliary(inputs, chan_result)
+    chan["fractal_formation"] = latest_fractal_formation(inputs, chan_result, period)
+    chan["tail_state"] = tail_state(chan_result)
     chan["f1"] = analyze_f1(inputs, bi_standard, confirmed_segments)
     chan["segment_decomposition"] = {
         "basis": "已完成线段",
@@ -291,6 +294,7 @@ def analyze_three_theories(
         return payload
     period_counts = {period: payload["elliott"]}
     period_bars = {period: bars}
+    chart_states = {period: {**chan["tail_state"], "latest_bar": bars[-1]["date"]}}
     for other, lookback in (("month", 9000), ("week", 3000), ("day", 1100)):
         if other == period:
             continue
@@ -303,6 +307,16 @@ def analyze_three_theories(
         other_bars = [{**row, "date": row["date"].isoformat()} for row in aggregate]
         period_counts[other] = wave_analysis(other_bars)
         period_bars[other] = other_bars
+        other_inputs = [{**{key: row[key] for key in OHLC},
+                         "dt": datetime.combine(row["date"], datetime.min.time()),
+                         "volume": row["volume"] if row["volume"] is not None else 0.0}
+                        for row in aggregate]
+        chart_states[other] = {**tail_state(analyze_bars(other_inputs, bi_standard=bi_standard)),
+                               "latest_bar": other_bars[-1]["date"] if other_bars else None}
+    payload["chan"]["chart_context"] = {"states": chart_states, "comparisons": [
+        {"higher": higher, "lower": lower,
+         **compare_chart_states(chart_states[higher], chart_states[lower])}
+        for higher, lower in (("month", "week"), ("week", "day"))]}
     payload["elliott_top_down"] = top_down_analysis(period_counts)
     if period != "day" and payload["elliott_grammar"]["candidates"]:
         daily_axis = [{**row, "date": row["date"].isoformat()} for row in history]
