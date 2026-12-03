@@ -1,0 +1,134 @@
+"""Production forward evidence contract shared by the page, CLI and benchmark.
+
+No probability is assigned to a guideline score. Distinguish strict/conditional
+structures, continuation proxies and independent geometry families. A forecast
+has an observation time, actual close origin, source anchor and a replacement
+or invalidation boundary where available. No subsequent market data enters.
+"""
+from math import isfinite
+from app.indicators.gann import gann_swing_indicator
+
+
+def build_forecast(payload,active_counts,context,post_bars):
+    bars=payload["bars"]
+    period=payload["period"]
+    cutoff=payload["cutoff"]
+    last=bars[-1]
+    origin=(post_bars[-1] if post_bars else last)
+    close=float(origin["close"])
+    def result(source,method,direction,anchor,known,*,targets=(),invalidation=None,scope="conditional",duration=None):
+        if direction not in ("up","down") or not anchor or not known or known[:10]>cutoff[:10]:
+            return None
+        d=1 if direction=="up" else -1
+        clean=sorted({float(p) for p in targets if p is not None and isfinite(float(p)) and float(p)>0 and d*(float(p)-close)>0},key=lambda p:abs(p-close))
+        if invalidation is not None and (not isfinite(float(invalidation)) or d*(close-float(invalidation))<=0):
+            return None
+        return {"source":source,"method":method,"direction":direction,"anchor_date":anchor,
+                "evidence_known_at":known,"observed_at":cutoff,"origin_close":close,
+                "targets":clean,"invalidation":invalidation,"scope":scope,"duration_reference":duration}
+    chan=payload.get("chan") or {}
+    candidates=[]
+    # Strict F1 ancestry point chains have actual confirmation timestamps;
+    # the MACD-origin chain remains explicitly conditional.
+    levels=(chan.get("f1") or {}).get("levels",[])
+    axis=[b["date"][:10] for b in bars]
+    # Dates are comparable within a chart. Minute candidates use full labels.
+    earliest=bars[-min(5,len(bars))]["date"][:10]
+    for level in levels:
+        chain=level.get("next_level_points") or {}
+        for kind in ("first_points","second_points","third_points"):
+            for point in chain.get(kind,[]):
+                known=point.get("confirmed_dt")
+                if not known or str(known)[:10]<earliest:
+                    continue
+                direction="up" if str(point["kind"]).startswith("buy") else "down" if str(point["kind"]).startswith("sell") else None
+                candidate=result("chan","f1_"+kind,direction,str(point["dt"]),str(known),
+                                 invalidation=point["price"],scope="conditional_f1_"+str(level["level"]))
+                if candidate:
+                    candidates.append(candidate)
+    # Ordinary pen points have no independent first-confirmation ledger.
+    # The earliest assertion is the actual observation cutoff.
+    for key,direction in (("buy_points","up"),("sell_points","down")):
+        for point in chan.get(key,[]):
+            if str(point["dt"])[:10]>=earliest:
+                candidate=result("chan","pen_point_"+str(point["type"]),direction,str(point["dt"]),cutoff,
+                                 invalidation=point["price"],scope="observed_pen_candidate")
+                if candidate:
+                    candidates.append(candidate)
+    candidates.sort(key=lambda r:(r["scope"].startswith("conditional_f1"),r["evidence_known_at"],r["anchor_date"]),reverse=True)
+    # Do not assume pen direction itself proves reversal; separate proxy.
+    tail=chan.get("tail_state") or {}
+    proxy=result("chan","pen_continuation",tail.get("pen_direction"),str(tail.get("endpoint") or last["date"]),cutoff,scope="continuation_proxy") if tail.get("status")=="observed_pen_candidate" else None
+    if proxy:
+        candidates.append(proxy)
+    active=list(active_counts.get(period,[]))
+    if context:
+        selection=next((row["candidate_index"] for row in context["counts"] if row["period"]==period),None)
+        if selection is not None and 0<=selection<len(active):
+            active=[active[selection],*active[:selection],*active[selection+1:]]
+    waves=[]
+    for item in active:
+        candidate=result("elliott","active_"+item["active_leg"],item["forecast_direction"],item["points"][-1]["date"],
+                         item["as_of"],targets=[x["price"] for x in item["targets"]],invalidation=item["invalidation"],
+                         scope="active_conditional",duration=item["duration_reference"])
+        if candidate and candidate["targets"]:
+            waves.append({**candidate,"pattern":item["pattern"],"radius":item["radius"],
+                          "points":item["points"],"structural_boundary":item["structural_boundary"]})
+    indicators=payload.get("gann_trend_indicators") or {name:gann_swing_indicator(bars,days) for name,days in (("minor",1),("main",3))}
+    gs=[]
+    for name,indicator in indicators.items():
+        for state in ("structural_break_direction","direction"):
+            direction=indicator.get(state)
+            last_turn=indicator["turns"][-1] if indicator["turns"] else None
+            if not last_turn:
+                continue
+            # Anchor a proposed stop to the relevant most recent confirmed
+            # opposite extreme, not an arbitrary price on the other side.
+            kind="bottom" if direction=="up" else "top"
+            opposite=next((p for p in reversed(indicator["turns"]) if p["kind"]==kind),None)
+            invalid=opposite["price"] if opposite else None
+            if opposite and any((b["low"]<=invalid if direction=="up" else b["high"]>=invalid)
+                                for b in [*bars,*post_bars] if b["date"]>opposite["date"]):
+                continue
+            item=result("gann",name+"_"+state,direction,last_turn["date"],last_turn["confirmed_at"],invalidation=invalid,scope="trend_state_proxy")
+            if item:
+                gs.append(item)
+    g=payload.get("gann")
+    timing=[]
+    geometry=[]
+    if g:
+        anchor=g["anchor"]
+        known=anchor.get("confirmed_at") or cutoff
+        # Treat each geometry family as a separate research projection;
+        # preserve both possible directions when no trend evidence exists.
+        for method,values in (("square_of_nine",[r[k] for r in g["square_of_nine"] for k in ("upper","lower")]),
+                              ("range_eighths",[r["price"] for r in g["range_divisions"]]),
+                              ("fan_lines",[r["price"] for r in g["fan"]])):
+            for direction in ("up","down"):
+                projection=result("gann",method,direction,anchor["date"],known,targets=values,scope="geometry_level_only")
+                if projection and projection["targets"]:
+                    geometry.append(projection)
+        def add_time(method,axis,target,source_anchor,confirmed):
+            if target and target[:10]>cutoff[:10] and confirmed[:10]<=cutoff[:10]:
+                timing.append({"method":method,"axis":axis,"date":target,"anchor_date":source_anchor,
+                               "evidence_known_at":confirmed,"observed_at":cutoff})
+        for w in g["time_windows"]:
+            for key in ("calendar_date","session_date"):
+                add_time("fixed_cycle",key,w.get(key),anchor["date"],known)
+        for row in g.get("original_squares",[]):
+            for w in row["windows"]:
+                for key in ("calendar_date","session_date"):
+                    if w.get("axis_status",{}).get(key)=="pending":
+                        add_time("price_time_"+row["kind"],key,w.get(key),row["anchor_date"],row["known_at"])
+    timing=list({(r["method"],r["axis"],r["date"],r["anchor_date"]):r for r in timing}.values())
+    timing.sort(key=lambda r:(r["date"],r["method"],r["axis"]))
+    # Do not manufacture agreement by converting level-only geometry to a
+    # directional vote. Preserve individual directions and conflicts.
+    selected={"chan":candidates[0] if candidates else None,"elliott":waves[0] if waves else None,"gann":gs[0] if gs else None}
+    directions={name:item["direction"] for name,item in selected.items() if item}
+    votes=list(directions.values())
+    verdict="unanimous" if len(votes)==3 and len(set(votes))==1 else "conflict" if len(set(votes))>1 else "partial_agreement" if len(votes)>=2 else "insufficient"
+    return {"version":"forward-evidence-v1","observed_at":cutoff,"origin_date":origin["date"],
+            "origin_close":close,"period":period,"scope":"conditional_hypotheses_not_calibrated_probability",
+            "chan":candidates[:12],"elliott":waves[:12],"gann":gs,"gann_geometry":geometry,"gann_time":timing,
+            "wave_context":context,"selected":selected,"agreement":{"directions":directions,"status":verdict}}

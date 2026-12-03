@@ -34,7 +34,8 @@ from chan import (
 from app.indicators.chan_context import compare_chart_states, latest_fractal_formation, tail_state
 from app.indicators.chan_f1 import analyze_f1
 from app.indicators.chan_strokes import BiStandard, analyze_chan_profile
-from app.indicators.elliott import confirmed_pivots, wave_analysis
+from app.indicators.elliott import confirmed_pivots, wave_scenarios
+from app.indicators.theory_forecasts import build_forecast
 from app.indicators.elliott_cross_period import reconcile_candidates, reconcile_month_through_weeks
 from app.indicators.elliott_grammar import parse_wave_grammar
 from app.indicators.elliott_top_down import top_down_analysis
@@ -403,11 +404,18 @@ def analyze_three_theories(
     }
     # Price-structure calculations and the reference MACD are independent of volume.
     payload["chan"] = {**chan, "bi_standard": bi_standard, "signal_mode": "笔级候选"}
-    payload["elliott"] = wave_analysis(bars, intraday=period == "minute")
+    def closed_suffix(chart):
+        if not chart or period == "minute":
+            return []
+        return [{**row,"date":row["date"].isoformat()} for row in history if row["date"].isoformat()>chart[-1]["date"]]
+    scenarios=wave_scenarios(bars,intraday=period=="minute",post_bars=closed_suffix(bars))
+    payload["elliott"] = scenarios["recognition"]
+    active_counts={period:scenarios["active"]}
     payload["elliott_grammar"] = parse_wave_grammar(bars)
     if period == "minute":
         payload["gann"] = _gann(bars, None, None, unit, [], period)
         payload["gann_timing_replay"] = gann_timing_replay(bars)
+        payload["forecast"] = build_forecast(payload,active_counts,None,[])
         return payload
     period_counts = {period: payload["elliott"]}
     period_bars = {period: bars}
@@ -423,7 +431,9 @@ def analyze_three_theories(
         complete, _ = _complete_input([row for row in history if row["date"] >= boundary], other, end, sessions)
         aggregate = _aggregate(complete, other, end, sessions)[-420:]
         other_bars = [{**row, "date": row["date"].isoformat()} for row in aggregate]
-        period_counts[other] = wave_analysis(other_bars)
+        other_scenarios=wave_scenarios(other_bars,post_bars=closed_suffix(other_bars))
+        period_counts[other] = other_scenarios["recognition"]
+        active_counts[other]=other_scenarios["active"]
         period_bars[other] = other_bars
         other_inputs = _chan_inputs(aggregate)
         chart_states[other] = {**tail_state(analyze_chan_profile(other_inputs, bi_standard)),
@@ -433,6 +443,7 @@ def analyze_three_theories(
          **compare_chart_states(chart_states[higher], chart_states[lower])}
         for higher, lower in (("month", "week"), ("week", "day"))]}
     payload["elliott_top_down"] = top_down_analysis(period_counts)
+    forecast_context=top_down_analysis(active_counts)
     if period != "day" and payload["elliott_grammar"]["candidates"]:
         daily_rows, axis_coverage = _complete_input(history, "day", end, sessions)
         daily_axis = [{**row, "date": row["date"].isoformat()} for row in daily_rows]
@@ -472,4 +483,5 @@ def analyze_three_theories(
                 symbol, anchor, datetime.combine(confirmed, CLOSE_READY, tzinfo=now.tzinfo),
             ),
         )
+    payload["forecast"] = build_forecast(payload,active_counts,forecast_context,closed_suffix(bars))
     return payload
