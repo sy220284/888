@@ -45,10 +45,10 @@ def constrain_candidates(context: dict, candidates: list[dict]) -> tuple[list[di
         if len(points) < 2 or points[-1]["date"] < context["earliest_start"]:
             continue
         start, end = points[0]["price"], points[-1]["price"]
-        direction = "up" if end > start else "down" if end < start else None
+        direction = candidate.get("forecast_direction") or ("up" if end > start else "down" if end < start else None)
         if direction != context["direction"]:
             continue
-        kind = "motive" if candidate["pattern"] in MOTIVE else "corrective"
+        kind = ("corrective" if candidate.get("active_leg") in ("2","4") else "motive") if candidate.get("forecast_direction") else ("motive" if candidate["pattern"] in MOTIVE else "corrective")
         class_matches = kind == context["expected_class"]
         prices = [point["price"] for point in points]
         inside = min(prices) >= context["window_low"] - tolerance and max(prices) <= context["window_high"] + tolerance
@@ -98,7 +98,7 @@ def top_down_analysis(period_counts: dict[str, list[dict]]) -> dict:
         imposed = derive_context(candidate, period) if candidate is not None else None
         counts.append({"period": period, "candidate_index": index,
                        "pattern": candidate["pattern"] if candidate else None,
-                       "direction": candidate["direction"] if candidate else None,
+                       "direction": candidate.get("forecast_direction",candidate["direction"]) if candidate else None,
                        "status": candidate["status"] if candidate else "证据不足",
                        "points": candidate["points"] if candidate else [],
                        "imposed_context": imposed})

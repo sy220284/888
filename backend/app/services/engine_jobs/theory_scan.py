@@ -36,9 +36,32 @@ def algorithm_digest():
     return h.hexdigest()
 
 
+def validate_theory_identity(reader, spec, cutoff):
+    decision = datetime.combine(cutoff, CLOSE_READY, CN_TZ)
+    query = HistoryQuery(
+        instrument_ids=tuple(item.instrument_id for item in spec.instruments),
+        effective_at=decision, as_of=spec.known_at or decision,
+    )
+    venues = {"XSHG": "SH", "XSHE": "SZ", "XBSE": "BJ"}
+    assets = {"equity": "stock", "fund": "etf", "index": "index"}
+    identities = {record.instrument_id: record for record in reader.instruments(query)}
+    if len(identities) != len(spec.instruments):
+        raise JobError("DATA_COVERAGE_INSUFFICIENT", f"{cutoff} 缺少可知的快照证券身份")
+    for item in spec.instruments:
+        record = identities.get(item.instrument_id)
+        suffix = venues.get(record.venue_id) if record else None
+        displayed = record.display_symbol.upper() if record else ""
+        authoritative = f"{displayed}.{suffix}" if suffix and displayed.isascii() and displayed.isdigit() else displayed
+        if (not record or not suffix or authoritative != item.symbol or not authoritative.endswith(f".{suffix}")
+                or assets.get(record.asset_class) != item.asset or record.quote_currency != "CNY"):
+            raise JobError("DATA_CONFLICT", f"{cutoff} 快照证券 {item.instrument_id} 的代码、市场或资产类型与请求不一致")
+    return identities
+
+
 class SnapshotTheoryRepo:
     """One bulk snapshot read per cutoff; retain raw facts and explicit gaps."""
     def __init__(self, reader, spec, cutoff):
+        validate_theory_identity(reader, spec, cutoff)
         self.spec=spec
         self.mapping={i.symbol:i for i in spec.instruments}
         self.rows={s:[] for s in self.mapping}
@@ -115,7 +138,10 @@ def execute_theory_scan(store,locked,directory,observer):
                   or spec.price_basis!="raw" and d.contents.record_type=="adjustment_factor"]
         if not any(d.contents.record_type=="bar" for d in selected) or spec.price_basis!="raw" and not any(d.contents.record_type=="adjustment_factor" for d in selected):
             raise JobError("DATA_COVERAGE_INSUFFICIENT","快照缺少原始行情或复权因子")
-        if spec.knowledge=="historical_versions" and any(d.contents.knowledge_basis!="historical_versions" for d in selected):
+        identity_datasets = [d for d in reader.datasets if d.contents.record_type == "instrument"]
+        if not identity_datasets:
+            raise JobError("DATA_COVERAGE_INSUFFICIENT", "快照缺少证券身份档案")
+        if spec.knowledge=="historical_versions" and any(d.contents.knowledge_basis!="historical_versions" for d in [*selected, *identity_datasets]):
             raise JobError("DATA_CONFLICT","快照不具备历史可知版本，必须使用明确的回溯重建模式")
         for cutoff in spec.cutoffs:
             if observer.cancelled(): raise JobError("CANCELLED","三理论研究已取消")

@@ -8,7 +8,7 @@ from hashlib import sha256
 from importlib.metadata import version
 from inspect import getfile
 from pathlib import Path
-from time import time_ns
+from time import monotonic, time_ns
 
 from chan.xd import XD
 from app.indicators import chan_f1, chan_compiled, chan_strokes
@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 _MAX_ENTRY = 4 * 1024 * 1024
 _MAX_BYTES = 64 * 1024 * 1024
 _MAX_COUNT = 256
+_CACHE_RETRY_AT = 0.0
 
 
 @lru_cache(maxsize=1)
@@ -30,39 +31,60 @@ def _version():
 def _open(root):
     path = Path(root) / "research" / "theory-checkpoints.sqlite3"
     path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(path, timeout=10)
-    connection.execute("CREATE TABLE IF NOT EXISTS checkpoints (key TEXT PRIMARY KEY, data TEXT NOT NULL, digest TEXT NOT NULL, touched INTEGER NOT NULL, size INTEGER NOT NULL)")
+    connection = sqlite3.connect(path, timeout=0.10)
+    try:
+        connection.execute("CREATE TABLE IF NOT EXISTS checkpoints (key TEXT PRIMARY KEY, data TEXT NOT NULL, digest TEXT NOT NULL, touched INTEGER NOT NULL, size INTEGER NOT NULL)")
+    except BaseException:
+        connection.close()
+        raise
     return connection
+
+
+def _cache_unavailable(exc):
+    global _CACHE_RETRY_AT
+    now = monotonic()
+    if now >= _CACHE_RETRY_AT:
+        logger.warning("F1 checkpoint cache temporarily unavailable; using uncached calculation (%s)", type(exc).__name__)
+    _CACHE_RETRY_AT = now + 30.0
 
 
 def daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard):
     root = getattr(getattr(repo, "store", None), "data_dir", None)
-    if root is None:
+    if root is None or monotonic() < _CACHE_RETRY_AT:
         return chan_f1.analyze_f1(inputs, standard)
-    key = json.dumps([_version(), symbol, price_basis, standard], separators=(",", ":"))
-    with closing(_open(root)) as connection:
-        row = connection.execute("SELECT data,digest FROM checkpoints WHERE key=?", (key,)).fetchone()
+    try:
+        key = json.dumps([_version(), symbol, price_basis, standard], separators=(",", ":"))
+        with closing(_open(root)) as connection:
+            row = connection.execute("SELECT data,digest FROM checkpoints WHERE key=?", (key,)).fetchone()
         checkpoint = {}
         if row is not None:
             data, digest = row
             if sha256(data.encode()).hexdigest() == digest:
                 checkpoint = json.loads(data)
+                if not isinstance(checkpoint, dict):
+                    checkpoint = {}
             else:
                 logger.warning("F1 checkpoint checksum mismatch; rebuilding %s", symbol)
-                with connection:
-                    connection.execute("DELETE FROM checkpoints WHERE key=?", (key,))
-        result = chan_f1.analyze_f1(inputs, standard, checkpoint=checkpoint)
-        if checkpoint:
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        _cache_unavailable(exc)
+        return chan_f1.analyze_f1(inputs, standard)
+
+    # Keep analysis outside the cache exception handler and SQLite transaction.
+    result = chan_f1.analyze_f1(inputs, standard, checkpoint=checkpoint)
+    if checkpoint:
+        try:
             data = json.dumps(checkpoint, separators=(",", ":"), allow_nan=False)
             size = len(data.encode())
             if size <= _MAX_ENTRY:
-                with connection:
+                with closing(_open(root)) as connection, connection:
                     connection.execute("INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,?,?)",
                                        (key, data, sha256(data.encode()).hexdigest(), time_ns(), size))
                     entries = connection.execute("SELECT key,size FROM checkpoints ORDER BY touched DESC,key").fetchall()
                     total = 0
-                    for i,(old_key,old_size) in enumerate(entries):
+                    for i, (old_key, old_size) in enumerate(entries):
                         total += old_size
                         if i >= _MAX_COUNT or total > _MAX_BYTES:
                             connection.execute("DELETE FROM checkpoints WHERE key=?", (old_key,))
-        return result
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            _cache_unavailable(exc)
+    return result

@@ -1,8 +1,8 @@
-import { useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { SeriesMarker, Time, UTCTimestamp } from 'lightweight-charts'
 import { FinancialPlot } from '@/components/charts/FinancialPlot'
-import { api, type TheoryPeriod, type TheoryResult, type TheoryRequest, type WaveSubdivision, type GrammarWave } from '@/lib/api'
+import { api, type TheoryPeriod, type TheoryResult, type TheoryRequest, type WaveSubdivision, type GrammarWave, type TheoryForecast, type TheoryForecastCandidate } from '@/lib/api'
 import type { PlotSeries } from '@/lib/lightweight-model'
 import { QK } from '@/lib/queryKeys'
 import { StrictChanEvidence } from './StrictChanEvidence'
@@ -18,6 +18,50 @@ const formatPrice = (price: number | null) => price == null ? '—' : price.toLo
 const labelClass = 'flex items-center gap-1.5 text-xs text-muted'
 const inputClass = 'rounded-md border border-border bg-surface px-2 py-1.5 text-xs text-foreground'
 const buttonClass = 'rounded-md border border-border px-2.5 py-1.5 text-xs'
+
+const forecastMethods: Record<string,string> = {
+  f1_first_points:'递归一类点候选', f1_second_points:'递归二类点候选', f1_third_points:'递归三类点候选',
+  pen_continuation:'笔方向延续参考', active_3:'进行中第三浪', active_4:'进行中第四浪', active_5:'进行中第五浪', active_C:'进行中C浪',
+  main_structural_break_direction:'主趋势结构突破', main_direction:'主摆动方向', minor_structural_break_direction:'次趋势结构突破', minor_direction:'次摆动方向',
+  fixed_cycle:'固定周期', price_time_high:'高点方正', price_time_low:'低点方正', price_time_range:'价差方正',
+  anniversary_calendar_years:'周年', anniversary_calendar_months:'月周年', anniversary_calendar_days:'日周年',
+}
+function methodName(method: string) {
+  return forecastMethods[method] ?? (method.startsWith('pen_point_') ? '笔级买卖点 '+method.slice(10) : method)
+}
+function geometryName(method:string) {
+  const labels: [string,string][] = [['square_of_nine','现代九方价位'],['range_eighths','八分位'],['original_divisions','原著价位分割'],['frozen_fan_levels','观察日冻结角线']]
+  const match=labels.find(([key])=>method.endsWith(key))
+  const prefix=match ? method.slice(0,-match[0].length-1) : method
+  const anchors: Record<string,string>={pivot:'自动拐点',manual:'手选锚点',main_top:'主趋势顶',main_bottom:'主趋势底',minor_top:'次趋势顶',minor_bottom:'次趋势底'}
+  return (anchors[prefix]??prefix)+' · '+(match?.[1]??'几何参考')
+}
+function ForecastRow({row}: {row:TheoryForecastCandidate}) {
+  return <div className="rounded-md border border-border/60 p-2 space-y-1">
+    <p className="font-medium">{row.pattern ?? methodName(row.method)} · {row.direction==='up'?'向上':'向下'}</p>
+    <p className="text-muted">锚点 {row.anchor_date} · 证据确认 {row.evidence_known_at}</p>
+    <p>目标 {row.targets.length?row.targets.slice(0,4).map(formatPrice).join(' / '):'未给出价格目标'} · 失效/重数边界 {formatPrice(row.invalidation)}</p>
+    {row.structural_boundary!=null && <p>结构限制 {formatPrice(row.structural_boundary)}</p>}
+    {row.duration_reference && <p>时长参考：剩余 {row.duration_reference.min_remaining_bars}–{row.duration_reference.max_remaining_bars} 根（浪间比例指引）</p>}
+    {row.scope==='continuation_proxy' && <p className="text-muted">仅方向延续参考</p>}
+  </div>
+}
+function ForecastPanel({forecast,tab}:{forecast:TheoryForecast;tab:Tab}) {
+  if(forecast.status==='unavailable') return <p role="status" className="text-xs text-muted">观察日或连续行情缺失，暂不生成预测。</p>
+  const status:Record<string,string>={unanimous:'三方方向一致（未校准）',partial_agreement:'部分方向一致',conflict:'方向有冲突',insufficient:'共同证据不足'}
+  return <section className="space-y-2 rounded-md border border-border/60 p-3 text-xs" aria-label="当前走势条件研判">
+    <header className="flex flex-wrap items-center justify-between gap-1"><h3 className="font-medium text-sm">当前走势条件研判</h3><span className="text-muted">{status[forecast.agreement.status]??'待证'}</span></header>
+    <p className="text-muted">观察 {forecast.origin_date} · 现价 {formatPrice(forecast.origin_close)} · 历史形态与当前候选独立；规则得分未经概率校准。</p>
+    <dl className="grid grid-cols-3 gap-2">{(Object.keys(tabs) as Tab[]).map(key=><div key={key}><dt className="text-muted">{tabs[key]}</dt><dd>{forecast.selected[key]?forecast.selected[key]!.direction==='up'?'向上':'向下':'证据不足'}</dd></div>)}</dl>
+    {forecast.selected[tab] ? <ForecastRow row={forecast.selected[tab]!}/> : <p className="text-muted">当前周期无符合条件的预测候选。</p>}
+    {forecast[tab].length>1 && <details className="space-y-2"><summary>备选证据（{forecast[tab].length-1}）</summary>{forecast[tab].slice(1).map((row,i)=><ForecastRow key={row.method+row.anchor_date+i} row={row}/>)}</details>}
+    {tab==='gann' && <>
+      {forecast.gann_geometry.length>0 && <details className="space-y-1"><summary>各锚点独立价格参考（{forecast.gann_geometry.length}）</summary>{forecast.gann_geometry.map((row,i)=><p key={row.method+i}>{geometryName(row.method)} · {row.direction==='up'?'上方':'下方'} {row.targets.slice(0,3).map(formatPrice).join(' / ')}</p>)}</details>}
+      {forecast.gann_time.length>0 && <details className="space-y-1"><summary>未来时间窗口（{forecast.gann_time.length}）</summary>{forecast.gann_time.map((row,i)=><p key={row.method+row.date+i}>{methodName(row.method)} · {row.axis==='calendar_date'?'自然日':'交易日'} {row.date} · 锚点 {row.anchor_date}</p>)}</details>}
+      <p className="text-muted">几何价位为独立参考；不把触位等同于趋势预测成功。</p>
+    </>}
+  </section>
+}
 
 function chartTime(value: string, intraday: boolean): Time {
   return intraday ? Math.floor(Date.parse(value.replace(' ', 'T') + '+08:00') / 1000) as UTCTimestamp : value.slice(0, 10)
@@ -65,6 +109,8 @@ const crossPeriodReasons: Record<string, string> = {
   parent_grammar_unavailable: '当前父浪缺少适用的子浪语法',
   shared_daily_endpoints_and_parent_grammar: '日线端点与整组父子浪语法已核对',
   direct_children_match_parent_but_finer_subdivision_unproved: '子浪几何吻合，更细部分未取得证明',
+  adaptive_scale_geometry:'固定端点的多尺度几何候选，细浪待证',
+  adaptive_scale_children_require_finer_proof:'多尺度子浪满足全行情价格规则，完整细浪树待证',
 }
 const adjacentStatuses: Record<string, string> = {
   exact_month_week_day: '月、周、日逐层吻合',
@@ -77,11 +123,11 @@ const f1OriginLimits: Record<string, string> = {
   archive_start: '从可用行情起点回放',
   minute_session: '以经日线核验的完整分钟会话为起点',
 }
-const grammarNames: Record<string, string> = { recursive_pass: '可观测递归语法通过', leaf_grain: '最细粒度价格结构', review_only: '研究待核' }
+const grammarNames: Record<string, string> = { recursive_pass: '可观测递归语法通过', leaf_grain: '最细粒度价格结构', scale_geometry:'多尺度几何 · 细浪待证', review_only: '研究待核' }
 function GrammarTree({ node }: { node: GrammarWave }) {
   return <details className="ml-1 border-l border-border pl-2 text-xs">
     <summary className="cursor-pointer">{familyNames[node.family] ?? node.family} · {node.subtype ?? '未分型'} · {grammarNames[node.status] ?? node.status}{node.score != null ? ` · 排序 ${(node.score*100).toFixed(1)}` : ""} · {node.endpoints[0]?.date}—{node.endpoints.at(-1)?.date}</summary>
-    <p className="text-muted">证据就绪 {node.confirmed_at} · 可用父位 {node.compatible_parent_roles.join(' / ')}</p>
+    <p className="text-muted">证据就绪 {node.confirmed_at}{node.lattice_radius ? ` · 搜索半径 ${node.lattice_radius}` : ""} · 可用父位 {node.compatible_parent_roles.join(' / ')}</p>
     <p>{node.endpoints.map(p => `${p.date} ${formatPrice(p.price)}`).join(' → ')}</p>
     {node.children.map((child, i) => <GrammarTree key={i} node={child} />)}
   </details>
@@ -123,27 +169,57 @@ function CrossPeriodEvidence({ evidence }: { evidence: NonNullable<TheoryResult[
       <p key={point.period_date}>{point.period_date} → {point.date ?? '实际转折日未唯一确定'} · {formatPrice(point.price)}</p>
     )}
     {evidence.legs.map(leg => <div key={leg.start.date}>
-      <p>{leg.start.date}—{leg.end.date} · {leg.recursive_count} 个递归候选 · {leg.leaf_count ?? 0} 个最细几何候选{leg.endpoint_status && crossPeriodReasons[leg.endpoint_status] && ` · ${crossPeriodReasons[leg.endpoint_status]}`}{leg.search_bounded && ' · 搜索范围受限'}</p>
+      <p>{leg.start.date}—{leg.end.date} · {leg.recursive_count} 个递归候选 · {leg.leaf_count ?? 0} 个最细几何候选{leg.scaled_count ? ` · ${leg.scaled_count} 个多尺度候选` : ""}{leg.endpoint_status && crossPeriodReasons[leg.endpoint_status] && ` · ${crossPeriodReasons[leg.endpoint_status]}`}{leg.search_bounded && ' · 搜索范围受限'}</p>
       {leg.chosen && <GrammarTree node={leg.chosen} />}
     </div>)}
   </details>
 }
 
 export function ThreeTheories({ symbol }: { symbol: string }) {
-  const [tab, setTab] = useState<Tab>('chan')
-  const [options, setOptions] = useState<TheoryRequest>({ period: 'day' })
+  const [tab, setTab] = useState<Tab>(() => {
+    const value = new URLSearchParams(window.location.search).get('theory')
+    return value === 'elliott' || value === 'gann' ? value : 'chan'
+  })
+  const [options, setOptions] = useState<TheoryRequest>(() => {
+    const initial = new URLSearchParams(window.location.search)
+    const period = initial.get('period'), basis = initial.get('basis'), cutoff = initial.get('as_of')
+    return { period: period === 'week' || period === 'month' || period === 'minute' ? period : 'day',
+      ...(basis === 'qfq' || basis === 'hfq' ? { price_basis: basis } : {}),
+      ...(cutoff && /^\d{4}-\d{2}-\d{2}$/.test(cutoff) ? { as_of: cutoff } : {}) }
+  })
   const [scenario, setScenario] = useState(0)
   const [anchorDraft, setAnchorDraft] = useState('')
   const [side, setSide] = useState<'low' | 'high'>('low')
   const [unitDraft, setUnitDraft] = useState('')
   const [anchorPicking, setAnchorPicking] = useState(false)
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    if (url.pathname !== '/stock-analysis') return
+    url.searchParams.set('symbol', symbol)
+    url.searchParams.set('theory', tab)
+    url.searchParams.set('period', options.period)
+    url.searchParams.set('basis', options.price_basis ?? 'raw')
+    if (options.as_of) url.searchParams.set('as_of', options.as_of)
+    else url.searchParams.delete('as_of')
+    window.history.replaceState(window.history.state, '', url)
+  }, [symbol, tab, options.period, options.price_basis, options.as_of])
   const request = { ...options, section: tab }
   const result = useQuery({
     queryKey: QK.stockTheories(symbol, request),
-    queryFn: () => api.stockTheories(symbol, request),
+    queryFn: ({ signal }) => api.stockTheories(symbol, request, signal),
     staleTime: 60_000,
   })
   const data = result.data
+  const client = useQueryClient()
+  const observation = useMutation({
+    mutationFn: api.createResearchObservation,
+    onSuccess: () => { void client.invalidateQueries({ queryKey: QK.todayResearch }) },
+  })
+  const candidate = data?.forecast?.status === 'available' && data.forecast.selected[tab] || null
+  const draftSignature = candidate && data?.provenance ? [symbol, data.cutoff, options.period, options.price_basis ?? 'raw',
+    options.bi_standard ?? '81', tab, candidate.method, candidate.anchor_date, data.provenance.input_bars_sha256,
+    data.provenance.raw_daily_sha256, data.provenance.visible_sessions_sha256].join('|') : null
+  const [observationDraft, setObservationDraft] = useState<{signature: string; threshold: string} | null>(null)
   const wave = data?.elliott[scenario]
   const gann = data?.gann
   const chan = data?.chan
@@ -257,7 +333,9 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
         </div>
         {result.isPending && <p role="status" className="py-10 text-sm text-muted">正在计算行情结构…</p>}
         {result.isError && <div role="alert" className="flex gap-3 text-sm text-muted">
-          {result.error.message}{options.anchor && <button className={buttonClass} onClick={() => changeWindow(options.period, options.as_of ?? '')}>清除锚点</button>}<button className={buttonClass} onClick={() => result.refetch()}>重试</button>
+          {result.error.message}
+          {/复权因子|档案/.test(result.error.message) && <a className={buttonClass} href="/data">前往数据页补齐复权因子</a>}
+          {options.anchor && <button className={buttonClass} onClick={() => changeWindow(options.period, options.as_of ?? '')}>清除锚点</button>}<button className={buttonClass} onClick={() => result.refetch()}>重试</button>
         </div>}
         {data?.minute_coverage?.status === 'previous_complete_block' && <p role="status" className="text-xs text-muted">
           最新交易日分钟数据不完整，当前展示截至 {data.minute_coverage.effective_date} 的连续完整行情。
@@ -273,7 +351,15 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
           缺少 {data.daily_coverage.missing_count} 个已知交易日的日 K，仅分析最近缺口之后的完整行情。
           最近缺失日 {data.daily_coverage.missing_dates.at(-1)}
         </p>}
-        {data?.bars.length === 0 && <p className="py-8 text-sm text-muted">截止当日没有可用的完整已收盘行情，请同步对应周期数据或调整回放日期。</p>}
+        {data?.daily_coverage?.calendar_tail_unverified && <p role="status" className="text-xs text-warning">交易日历未覆盖所选截止日，暂不提供当前研判。</p>}
+        {data?.historical_preview && <div className="rounded-md border border-border p-3">
+          <p role="status" className="text-sm text-warning">旧行情预览 · 最后一根 {data.historical_preview.latest_bar}；当前截面缺档，不生成当前研判。</p>
+          <FinancialPlot scope={`${symbol}-historical-preview-${data.historical_preview.as_of}`} series={[{ id: 'preview-price', type: 'Candlestick', pane: 0,
+            data: data.historical_preview.bars.map(row => ({ time: chartTime(row.date, false), open: row.open, high: row.high, low: row.low, close: row.close })) }]}
+            height={320} paneHeights={[320]} mainTimeAxis visibleBars={90} />
+          <button className={buttonClass} onClick={() => changeWindow(options.period, data.historical_preview!.as_of)}>按该日重新分析</button>
+        </div>}
+        {data?.bars.length === 0 && !data.historical_preview && <p className="py-8 text-sm text-muted">截止当日没有可用的完整已收盘行情，请同步对应周期数据或调整回放日期。</p>}
         {tab === 'chan' && <StrictChanEvidence key={symbol} symbol={symbol} />}
         {data && data.bars.length > 0 && <>
           <p className="text-xs text-muted">{data.price_basis} · 截至 {data.cutoff} · 最后 K 线 {data.latest_bar}</p>
@@ -291,6 +377,35 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 : gannAnchor ? `锚点 ${gannAnchor.date} · ${formatPrice(gannAnchor.price)}` : '窗口证据待补'}
             </dd></div>
           </dl>
+          {options.as_of && data.forecast && <p className="text-xs text-muted">历史截面条件复算，不计入前瞻观察。</p>}
+          {data.forecast && <ForecastPanel forecast={data.forecast} tab={tab}/>}
+          {!options.as_of && options.period !== 'minute' && (options.price_basis ?? 'raw') === 'raw'
+            && candidate && draftSignature && data.provenance && !options.anchor && !options.verify_intraday && <>
+            {observationDraft?.signature !== draftSignature && <button className={buttonClass} onClick={() => {
+              observation.reset()
+              setObservationDraft({ signature: draftSignature, threshold: String(candidate.targets[0] ?? data.forecast?.origin_close ?? '') })
+            }}>生成次日观察草稿</button>}
+            {observationDraft?.signature === draftSignature && <form className="space-y-2 rounded border border-border p-3" onSubmit={event => {
+              event.preventDefault()
+              const proof = data.provenance
+              if (!proof || !observationDraft) return
+              const threshold = Number(observationDraft.threshold)
+              if (!Number.isFinite(threshold) || threshold <= 0) return
+              observation.mutate({ symbol, as_of: data.cutoff.slice(0,10), direction: candidate.direction === 'up' ? 'above' : 'below',
+                threshold, note: '', theory_draft: { theory: tab, period: options.period as 'day' | 'week' | 'month',
+                  bi_standard: options.bi_standard, method: candidate.method, anchor_date: candidate.anchor_date.slice(0,10),
+                  input_bars_sha256: proof.input_bars_sha256, raw_daily_sha256: proof.raw_daily_sha256,
+                  visible_sessions_sha256: proof.visible_sessions_sha256 } })
+            }}>
+              <p className="text-xs text-muted">仅限自选 A 股。下一交易日以不复权收盘价核验 {candidate.direction === 'up' ? '≥' : '≤'} 你确认的阈值。不会下单。</p>
+              <label className={labelClass}>核验阈值<input type="number" min="0.0001" step="any" required className={inputClass} value={observationDraft.threshold}
+                onChange={e => setObservationDraft({signature: draftSignature, threshold: e.target.value})} /></label>
+              <button type="submit" className={buttonClass} disabled={observation.isPending || observation.isSuccess}>确认保存观察</button>
+              <button type="button" className={buttonClass} onClick={() => setObservationDraft(null)}>取消</button>
+              {observation.isError && <p role="alert" className="text-xs text-warning">{observation.error.message}</p>}
+              {observation.isSuccess && <p role="status" className="text-xs text-muted">已保存。<a href="/today-research" className="underline">前往今日研究核对</a></p>}
+            </form>}
+          </>}
           {data.provenance && <details className="space-y-1 break-all text-xs text-muted">
             <summary>复算所用行情</summary>
             <p>分析 K 线 {data.provenance.observed_rows} 根 · {data.provenance.first_bar} 至 {data.provenance.last_bar}</p>

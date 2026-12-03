@@ -284,6 +284,7 @@ export interface WaveSubdivision {
 export interface GrammarWave {
   score?: number
   family: string; status: string; subtype: string | null; direction: string; confirmed_at: string
+  lattice_radius?: number; proof_scope?: string
   endpoints: { date: string; price: number; confirmed_at: string }[]
   compatible_parent_roles: string[]; children: GrammarWave[]
 }
@@ -330,6 +331,8 @@ interface TheoryCrossPeriodLeg {
   candidate_count: number
   recursive_count: number
   leaf_count?: number
+  scaled_count?: number
+  lattice_radius?: number
   endpoint_status?: string | null
   search_bounded?: boolean
   chosen: GrammarWave | null
@@ -364,12 +367,47 @@ interface TheoryCrossPeriod {
   }
 }
 
+export interface TheoryForecastCandidate {
+  source: 'chan' | 'elliott' | 'gann'
+  method: string
+  direction: 'up' | 'down'
+  anchor_date: string
+  evidence_known_at: string
+  observed_at: string
+  origin_close: number
+  targets: number[]
+  invalidation: number | null
+  scope: string
+  duration_reference: { basis: string; elapsed_closed_bars: number; min_remaining_bars: number; max_remaining_bars: number } | null
+  pattern?: string
+  radius?: number
+  structural_boundary?: number | null
+  anchor_profile?: string
+}
+export interface TheoryForecast {
+  version: string
+  status: 'available' | 'unavailable'
+  reason?: string
+  observed_at: string
+  origin_date: string
+  origin_close: number
+  period: TheoryPeriod
+  chan: TheoryForecastCandidate[]
+  elliott: TheoryForecastCandidate[]
+  gann: TheoryForecastCandidate[]
+  gann_geometry: TheoryForecastCandidate[]
+  gann_time: {method:string; axis:string; date:string; anchor_date:string; evidence_known_at:string; observed_at:string; anchor_profile?:string}[]
+  selected: Record<'chan' | 'elliott' | 'gann', TheoryForecastCandidate | null>
+  agreement: { directions: Partial<Record<'chan' | 'elliott' | 'gann', 'up' | 'down'>>; status: string }
+}
 export interface TheoryResult {
   section?: TheoryRequest['section']
   overview?: { f1_count: number; elliott_count: number; cross_status: string | null; adjacent_status: string | null; gann_anchor: { date: string; price: number } | null; gann_session: { samples?: number; hits?: number; baseline_hits?: number } }
+  forecast?: TheoryForecast
   provenance?: { input_bars_sha256: string; raw_daily_sha256: string; visible_sessions_sha256: string
     observed_rows: number; source_daily_rows: number; first_bar: string | null; last_bar: string | null }
-  daily_coverage?: { status: string; calendar_start: string | null; missing_count: number; missing_dates: string[]; nontrading_count?: number; nontrading_dates?: string[]; calendar_prefix_unverified?: boolean }
+  historical_preview?: { as_of: string; latest_bar: string; bars: TheoryResult['bars'] }
+  daily_coverage?: { calendar_tail_unverified?: boolean; status: string; calendar_start: string | null; missing_count: number; missing_dates: string[]; nontrading_count?: number; nontrading_dates?: string[]; calendar_prefix_unverified?: boolean }
   minute_coverage?: { requested: number; complete: number; used: number; status?: string; effective_date?: string | null; reason?: string; period_minutes: number; rows: { date: string; status: string; source_minutes: number; closing_auction_folded?: boolean }[] }
   symbol: string
   period: TheoryPeriod
@@ -3122,6 +3160,9 @@ export interface ResearchObservationInput {
   direction: 'above' | 'below'
   threshold: number
   note: string
+  theory_draft?: { theory: 'chan' | 'elliott' | 'gann'; period: 'day' | 'week' | 'month';
+    bi_standard?: '81' | '106' | '2007-09-18'; method: string; anchor_date: string;
+    input_bars_sha256: string; raw_daily_sha256: string; visible_sessions_sha256: string }
 }
 
 interface ResearchObservation extends ResearchObservationInput {
@@ -3130,6 +3171,11 @@ interface ResearchObservation extends ResearchObservationInput {
   anchor_close: number
   status: 'pending' | 'missing' | 'hit' | 'miss'
   observed_close: number | null
+  created_at?: string
+  kind?: 'theory_close_before_open_v1'
+  evidence?: { theory: 'chan' | 'elliott' | 'gann'; period: 'day' | 'week' | 'month';
+    provenance: TheoryResult['provenance'] & { bi_standard?: '81' | '106' | '2007-09-18' };
+    candidate: TheoryForecastCandidate }
 }
 
 interface TodayResearch {
@@ -5055,12 +5101,12 @@ export const api = {
   stockChanStrict: (payload: unknown) => request<StrictChanResult>('/api/stock-analysis/theories/chan-strict', {
     method: 'POST', body: JSON.stringify(payload),
   }),
-  stockTheories: (symbol: string, options: TheoryRequest) => {
+  stockTheories: (symbol: string, options: TheoryRequest, signal?: AbortSignal) => {
     const query = new URLSearchParams({ symbol })
     for (const [key, value] of Object.entries(options)) {
       if (value !== undefined) query.set(key, String(value))
     }
-    return request<TheoryResult>(`/api/stock-analysis/theories?${query}`)
+    return request<TheoryResult>(`/api/stock-analysis/theories?${query}`, { signal, quiet: true })
   },
   stockAnalysisLevels: (symbol: string, days = 120) =>
     request<StockLevels>(`/api/stock-analysis/levels?symbol=${encodeURIComponent(symbol)}&days=${days}`),

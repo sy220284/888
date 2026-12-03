@@ -7,6 +7,7 @@ from math import log
 from datetime import datetime
 
 from app.indicators.elliott_grammar import geometry
+from app.indicators.elliott_active import active_projection
 from app.indicators.elliott_guidelines import guideline_score, project_channels
 from app.indicators.wavecycle_targets import calculate
 from app.indicators.theory_compute import price_axis
@@ -176,6 +177,7 @@ def _record(points: Sequence[Pivot], shape: Shape, bars: Sequence[dict], radius:
         "as_of": bars[confirmation]["date"], "score": round(score, 6),
         "invalidation": invalid, "targets": targets,
         "active_leg": str(len(points)) if shape.developing else None,
+        "developing": shape.developing,
         "extension_leg": _extension(points) if shape.name == "五浪推动" else None,
         "points": [
             {"date": bars[p.index]["date"], "price": p.price, "label": label,
@@ -294,7 +296,7 @@ def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], b
     return evidence
 
 
-def wave_analysis(bars: Sequence[dict], *, intraday: bool = False) -> list[dict]:
+def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: Sequence[dict] = ()) -> dict:
     from app.indicators.elliott_market_guidelines import market_guidelines, momentum_series, scenario_zones
 
     rsi = momentum_series([bar['close'] for bar in bars])
@@ -343,7 +345,23 @@ def wave_analysis(bars: Sequence[dict], *, intraday: bool = False) -> list[dict]
         unique.setdefault(key, record)
     indexes = {bar["date"]: i for i, bar in enumerate(bars)}
     # Only expand the bounded set eligible for display; keep alternate hypotheses inspectable.
-    candidates = list(unique.values())[:24]
+    recognition = list(unique.values())[:24]
+    # Independently admit active hypotheses before the historical display cap.
+    # A fixed per-(leg,scale) quota avoids one family monopolizing the pool.
+    active_records = {}
+    quota = {}
+    for key, record in unique.items():
+        candidate = active_projection(record, bars, post_bars)
+        if candidate is None:
+            continue
+        family = (candidate["active_leg"], candidate["radius"])
+        if quota.get(family,0)>=3:
+            continue
+        quota[family]=quota.get(family,0)+1
+        active_records[key]=candidate
+    def identity(record):
+        return record["pattern"],tuple(p["date"] for p in record["points"])
+    candidates = list({identity(r):r for r in [*recognition,*[unique[k] for k in active_records]]}.values())
     for record in candidates:
         points = [Pivot(indexes[p["date"]], p["price"], p["price"] > record["points"][i - 1]["price"]
                         if i else record["direction"] == "下行", indexes[p["confirmed_at"]])
@@ -384,7 +402,21 @@ def wave_analysis(bars: Sequence[dict], *, intraday: bool = False) -> list[dict]
         record["fib_zones"] = scenario_zones(record)
         labels = [point["label"] for point in record["points"]]
         record["channels"] = project_channels(record["points"]) if labels[:3] == ["0", "1", "2"] else []
-    return sorted(candidates, key=lambda record: (
+    historical = sorted(recognition, key=lambda record: (
         record["status"] != "价格结构与直接细分符合",
         -(record["score"] + record["guidelines"].get("score", 0) * .5), record["radius"],
     ))[:12]
+    active=[]
+    for key, projected in active_records.items():
+        enriched=unique[key]
+        active.append({**enriched,**{field:projected[field] for field in (
+            "forecast_direction","targets","invalidation","structural_boundary","observed_close",
+            "duration_reference","forecast_status","forecast_scope")}})
+    active.sort(key=lambda r:(-(r["score"]+r["guidelines"].get("score",0)*.5),r["radius"],r["points"][-1]["date"]))
+    return {"recognition":historical,"active":active[:24],"active_eligible":len(active),
+            "active_search_quota":3}
+
+
+def wave_analysis(bars: Sequence[dict], *, intraday: bool = False) -> list[dict]:
+    """Compatibility recognition list; prediction consumers use wave_scenarios."""
+    return wave_scenarios(bars,intraday=intraday)["recognition"]

@@ -39,7 +39,7 @@ export default function TodayResearch() {
       {data && <>
         <section aria-label="盘后简报" className={panel}>
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="text-base font-semibold">盘后简报</h2>
+            <h2 className="text-[16px] font-semibold leading-6 text-foreground">盘后简报</h2>
             <span className="text-xs text-secondary">行情日期：{data.as_of ?? '暂无'} · 不依赖 AI</span>
           </div>
           {data.expected_as_of && (!data.as_of || data.as_of < data.expected_as_of) &&
@@ -55,7 +55,7 @@ export default function TodayResearch() {
 
         <section className={panel} aria-label="自选研究">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h2 className="text-base font-semibold">自选研究</h2>
+            <h2 className="text-[16px] font-semibold leading-6 text-foreground">自选研究</h2>
             <span className="text-xs text-secondary">{data.data_basis} · 对比日 {data.previous ?? '未覆盖'}</span>
           </div>
           {data.candidates.length === 0 && <p className="mt-3 text-sm text-secondary">{data.as_of ? '暂无支持的自选股票。' : '等待本地日 K 数据。'} <Link className="underline" to="/watchlist">查看自选</Link></p>}
@@ -65,6 +65,7 @@ export default function TodayResearch() {
             {data.candidates.map(item => <li key={item.symbol} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
               <div className="min-w-28 flex-1">
                 <button className="rounded-btn text-left font-mono text-sm text-accent hover:underline" onClick={() => openStockPreview({ symbol: item.symbol })}>{item.symbol}</button>
+                <Link className="ml-2 text-xs text-accent underline" to={`/stock-analysis?symbol=${encodeURIComponent(item.symbol)}&view=theories`}>三理论分析</Link>
                 {item.note && <p className="break-words text-xs text-secondary">{item.note}</p>}
               </div>
               <span className="text-xs tabular-nums text-secondary">{item.close == null ? '当日缺数' : `收盘 ${formatPrice(item.close)} · ${formatPct(item.change_pct)}`}</span>
@@ -77,7 +78,7 @@ export default function TodayResearch() {
         </section>
 
         {form && <section className={panel} aria-label="新增观察">
-          <h2 className="text-base font-semibold">观察 {form.candidate.symbol}</h2>
+          <h2 className="text-[16px] font-semibold leading-6 text-foreground">观察 {form.candidate.symbol}</h2>
           <p className="mt-1 text-xs text-secondary">基于 {form.day}，以紧接的交易日原始收盘验证。不会下单。</p>
           <form key={form.candidate.symbol} className="mt-3 flex flex-wrap items-end gap-3" onSubmit={event => {
             event.preventDefault()
@@ -105,12 +106,19 @@ export default function TodayResearch() {
         </section>}
 
         <section className={panel} aria-label="观察记录">
-          <h2 className="text-base font-semibold">观察记录</h2>
+          <h2 className="text-[16px] font-semibold leading-6 text-foreground">观察记录</h2>
           {!data.observations.length && <p className="mt-3 text-sm text-secondary">还没有观察记录。从自选标的保存一条条件开始。</p>}
           <ul className="mt-2 divide-y divide-border">
             {data.observations.map(item => <li key={item.id} className="flex flex-wrap items-center gap-3 py-3">
               <div className="min-w-52 flex-1">
                 <p className="text-sm font-medium">{item.symbol} · {label[item.direction]} {formatPrice(item.threshold)}</p>
+                <p className="text-xs text-muted">{item.kind === 'theory_close_before_open_v1' ? '盘前登记 · 理论候选的次日原始收盘核验' : item.created_at ? '手工观察 · 不计入预测评测' : '旧手工观察 · 创建时间未知'}</p>
+                {item.evidence && <details className="mt-1 space-y-1 text-xs text-secondary">
+                  <summary className="cursor-pointer">查看已保存的原始判断</summary>
+                  <p>观察日 {item.as_of} · {item.evidence.candidate.pattern ?? item.evidence.candidate.method} · 锚点 {item.evidence.candidate.anchor_date}</p>
+                  <p>目标 {item.evidence.candidate.targets.join(' / ') || '未给出'} · 失效 {formatPrice(item.evidence.candidate.invalidation)}</p>
+                  <Link className="underline" to={`/stock-analysis?symbol=${encodeURIComponent(item.symbol)}&view=theories&theory=${item.evidence.theory}&period=${item.evidence.period}&basis=raw&as_of=${item.as_of}`}>按该日期重新计算图表</Link>
+                </details>}
                 <p className="mt-1 break-words text-xs text-secondary">验证日 {item.due} · {labels[item.status]}{item.observed_close == null ? '' : ` · 收盘 ${formatPrice(item.observed_close)}`}{item.note ? ` · ${item.note}` : ''}</p>
               </div>
               {removing === item.id ? <>

@@ -119,7 +119,7 @@ def configured_market():
         market_id="cn.equity",
         asset_class="equity",
         instrument_type="common_stock",
-        display_symbol="A",
+        display_symbol="600000.SH",
         name="Synthetic",
         quote_currency="CNY",
         settlement_currency="CNY",

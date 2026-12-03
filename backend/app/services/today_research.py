@@ -119,27 +119,39 @@ def _connect(root: Path):
     return conn
 
 
+def _created_column(conn):
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not any(row[1] == "created_at" for row in conn.execute("PRAGMA table_info(observations)")):
+            conn.execute("ALTER TABLE observations ADD COLUMN created_at TEXT")
+
+
 def list_items(root: Path) -> list[dict]:
     if not (root / "user_data" / "today_research.sqlite3").exists():
         return []
     with closing(_connect(root)) as conn:
-        return [{"id": key, **json.loads(payload)} for key, payload in conn.execute(
-            "SELECT id, payload FROM observations ORDER BY rowid DESC"
-        )]
+        has_created = any(row[1] == "created_at" for row in conn.execute("PRAGMA table_info(observations)"))
+        created_field = "created_at" if has_created else "NULL"
+        return [{**json.loads(payload), "id": key, **({"created_at": stamp} if stamp else {})}
+                for key, payload, stamp in conn.execute(
+                    f"SELECT id, payload, {created_field} FROM observations ORDER BY rowid DESC"
+                )]
 
 
-def save(root: Path, item: dict) -> dict:
+def save(root: Path, item: dict, *, created_at: datetime | None = None) -> dict:
     payload = json.dumps(item, sort_keys=True, ensure_ascii=False, allow_nan=False)
     with closing(_connect(root)) as conn, conn:
+        _created_column(conn)
         conn.execute("BEGIN IMMEDIATE")
-        existing = conn.execute("SELECT id FROM observations WHERE payload = ?", (payload,)).fetchone()
+        existing = conn.execute("SELECT id,created_at FROM observations WHERE payload = ?", (payload,)).fetchone()
         if existing:
-            return {"id": existing[0], **item}
+            return {"id": existing[0], **item, **({"created_at": existing[1]} if existing[1] else {})}
         if conn.execute("SELECT count(*) FROM observations").fetchone()[0] >= MAX_ITEMS:
             raise ValueError("跟踪已达上限，请先清理一条旧记录")
         key = uuid.uuid4().hex
-        conn.execute("INSERT INTO observations VALUES (?, ?)", (key, payload))
-        return {"id": key, **item}
+        stamp = created_at.isoformat() if created_at is not None else None
+        conn.execute("INSERT INTO observations (id,payload,created_at) VALUES (?,?,?)", (key, payload, stamp))
+        return {"id": key, **item, **({"created_at": stamp} if stamp else {})}
 
 
 def delete(root: Path, key: str) -> bool:

@@ -530,9 +530,19 @@ def _summarize_theories(result: dict[str, Any]) -> dict[str, Any]:
     for name, value in extras.items():
         if value:
             summary[name] = value
+    forecast = result.get("forecast")
+    if forecast:
+        summary["forecast"] = {
+            **fields(forecast,"status","observed_at","origin_date","origin_close","agreement","scope","reason"),
+            "selected": {key: (fields(row,"method","direction","anchor_date","evidence_known_at","targets","invalidation","scope","duration_reference","pattern") if row else None)
+                         for key,row in forecast["selected"].items()},
+            "alternative_wave_count": len(forecast["elliott"]),
+            "geometry_count": len(forecast["gann_geometry"]),
+            "next_time_windows": forecast["gann_time"][:3],
+        }
     # Keep the compact evidence even if dates and nested windows are unusually
     # verbose; remove whole optional sections, never truncate JSON or numbers.
-    for name in (*reversed(extras), "gann", "elliott_grammar", "elliott", "chan", "minute_coverage"):
+    for name in (*reversed(extras), "gann", "elliott_grammar", "elliott", "chan", "minute_coverage", "forecast"):
         if serialized_size(summary) <= THEORY_RESULT_BYTES:
             break
         if name in summary:

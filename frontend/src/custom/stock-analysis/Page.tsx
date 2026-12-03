@@ -1,5 +1,6 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useSearchParams } from 'react-router-dom'
 import { Sparkles, LineChart, History as HistoryIcon, Loader2, ExternalLink, Bell, AlertTriangle } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { EmptyState } from '@/components/EmptyState'
@@ -27,13 +28,21 @@ import {
  *  - 报告胶囊用蓝色系,与财务分析(紫色)并存
  */
 export function StockAnalysis() {
-  const [symbol, setSymbol] = useState<string>('')
+  const [params, setParams] = useSearchParams()
+  const requestedSymbol = params.get('symbol') ?? ''
+  const explicitSymbol = /^\d{6}\.(SH|SZ|BJ)$/.test(requestedSymbol) ? requestedSymbol : ''
+  const [selectedSymbol, setSymbol] = useState<string>('')
+  const symbol = explicitSymbol || selectedSymbol
+  const reportRequest = useRef(0)
+  const currentSymbol = useRef(symbol)
+  currentSymbol.current = symbol
   const [name, setName] = useState<string>('')
   const [checking, setChecking] = useState(false)
   const [confirmReport, setConfirmReport] = useState<{ id: string; created_at: string; focus: string } | null>(null)
   const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
   const [showPriceAlerts, setShowPriceAlerts] = useState(false)
-  const [researchView, setResearchView] = useState<'levels' | 'theories'>('levels')
+  const researchView = params.get('view') === 'theories' ? 'theories' : 'levels'
+  const setResearchView = (view: 'levels' | 'theories') => setParams(previous => { const next = new URLSearchParams(previous); next.set('view', view); if (symbol) next.set('symbol', symbol); return next })
   const { last: lastStock, remember: rememberStock } = useLastStock('stock-analysis')
 
   // 进入页面立即加载历史报告(供右侧常驻列表)。store 内部有 historyLoaded 去重, 重复调用安全。
@@ -49,6 +58,14 @@ export function StockAnalysis() {
   }, [])
 
   const onSelect = (sym: string, nm: string) => {
+    reportRequest.current++
+    setChecking(false)
+    currentSymbol.current = sym
+    setParams(previous => {
+      const next = new URLSearchParams(previous)
+      next.set('symbol', sym)
+      return next
+    })
     setSymbol(sym)
     setName(nm)
     setConfirmReport(null)
@@ -58,19 +75,22 @@ export function StockAnalysis() {
 
   const handleAnalyze = async () => {
     if (!symbol || checking) return
+    const id = ++reportRequest.current
+    const stillCurrent = () => reportRequest.current === id && currentSymbol.current === symbol
     setChecking(true)
     try {
       // 当日已分析过 → 二次确认(查看今日报告 / 重新分析)
       const today = await findTodayReport(symbol)
+      if (!stillCurrent()) return
       if (today) {
         setConfirmReport({ id: today.id, created_at: today.created_at, focus: today.focus })
       } else {
         await doAnalysis()
       }
     } catch {
-      await doAnalysis()
+      if (stillCurrent()) await doAnalysis()
     } finally {
-      setChecking(false)
+      if (reportRequest.current === id) setChecking(false)
     }
   }
 
@@ -95,7 +115,7 @@ export function StockAnalysis() {
         {/* 搜索栏 */}
         <div className="flex flex-wrap items-center gap-3">
           <div className="w-72">
-            <StockFinancialSearch onSelect={onSelect} assetTypes="stock,index" />
+            <StockFinancialSearch onSelect={onSelect} assetTypes="stock,etf,index" />
           </div>
           {symbol && (
             <>

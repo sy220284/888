@@ -36,7 +36,8 @@ from app.indicators.theory_compute import bind_axis, theory_scope
 from app.indicators.chan_context import compare_chart_states, latest_fractal_formation, tail_state
 from app.indicators.chan_f1 import analyze_f1
 from app.indicators.chan_strokes import BiStandard, analyze_chan_profile
-from app.indicators.elliott import confirmed_pivots, wave_analysis
+from app.indicators.elliott import confirmed_pivots, wave_scenarios
+from app.indicators.theory_forecasts import build_forecast
 from app.indicators.elliott_cross_period import reconcile_candidates, reconcile_month_through_weeks
 from app.indicators.elliott_grammar import parse_wave_grammar
 from app.indicators.elliott_top_down import top_down_analysis
@@ -167,6 +168,23 @@ def _complete_input(rows: list[dict], period: Period, cutoff: date, sessions: li
         "missing_count": len(missing),
         "missing_dates": [day.isoformat() for day in missing[-20:]],
     }
+
+
+def _last_complete_preview(history, period, end, sessions, nontrading, coverage):
+    if not history or period == "minute" or not coverage["missing_dates"]:
+        return None
+    missing = date.fromisoformat(coverage["missing_dates"][-1])
+    candidates = [day for day in sessions if day < missing and day <= end]
+    if not candidates:
+        return None
+    cutoff = candidates[-1]
+    earlier = [row for row in history if row["date"] <= cutoff]
+    contiguous, _ = _complete_input(earlier, period, cutoff, sessions, nontrading)
+    preview = _aggregate(contiguous, period, cutoff, sessions)[-420:]
+    if not preview:
+        return None
+    return {"as_of": cutoff.isoformat(), "latest_bar": preview[-1]["date"].isoformat(),
+            "bars": [{**row, "date": row["date"].isoformat()} for row in preview]}
 
 
 def _read_bars(repo, symbol: str, start: date, end: date, nontrading=None) -> list[dict]:
@@ -369,6 +387,7 @@ def _analyze_three_theories(
     status_reader = getattr(repo, "get_daily_nontrading_evidence", None)
     nontrading = status_reader(symbol, history_start, end) if status_reader is not None else {}
     raw_history = _read_bars(repo, symbol, history_start, end, nontrading)
+    factors = []
     history = raw_history
     basis_meta = {"mode": "raw", "availability": "current_archive_closed_prefix"}
     basis_label = PRICE_BASIS
@@ -418,9 +437,26 @@ def _analyze_three_theories(
                "latest_bar": bars[-1]["date"] if bars else None, "bars": bars, "daily_coverage": daily_coverage,
                "chan": None, "elliott": [], "elliott_grammar": None, "elliott_cross_period": None, "elliott_top_down": None, "gann": None, "gann_timing_replay": None,
                "gann_calendar_replay": None, "gann_trend_indicators": None, "gann_weekly_trend": None, "gann_intraday_evidence": None, "gann_angle_holdout": None, "gann_hilo_holdout": None}
+    calendar = calendar_days(VENUES[symbol.rsplit(".", 1)[-1]], end.year)
+    calendar_record = next((record for record in calendar if record.trading_date == end), None)
+    daily_coverage["calendar_tail_unverified"] = calendar_record is None or calendar_record.available_at > calendar_now
     if coverage is not None:
         payload["minute_coverage"] = coverage
     if not rows:
+        preview_input = [row for row in history if row["date"] >= start]
+        preview = None if daily_coverage["calendar_tail_unverified"] else _last_complete_preview(
+            preview_input, period, end, sessions, nontrading, daily_coverage)
+        if preview and price_basis != "raw":
+            preview_end = date.fromisoformat(preview["as_of"])
+            try:
+                historical, _ = project_prices([row for row in raw_history if row["date"] >= start],
+                                               factors, symbol, preview_end, price_basis)
+            except ValueError:
+                preview = None
+            else:
+                preview = _last_complete_preview(historical, period, end, sessions, nontrading, daily_coverage)
+        if preview:
+            payload["historical_preview"] = preview
         if anchor is not None:
             raise ValueError("当前周期没有可供选取的江恩锚点")
         return payload
@@ -488,11 +524,24 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
     }
     # Price-structure calculations and the reference MACD are independent of volume.
     payload["chan"] = {**chan, "bi_standard": bi_standard, "signal_mode": "笔级候选"}
-    payload["elliott"] = _cached_chart(bars, "wave", lambda: wave_analysis(bars, intraday=period == "minute"), period == "minute")
+    def closed_suffix(chart):
+        if not chart or period == "minute":
+            return []
+        return [{**row,"date":row["date"].isoformat()} for row in history if row["date"].isoformat()>chart[-1]["date"]]
+    def cached_scenarios(chart, intraday=False):
+        suffix = closed_suffix(chart)
+        return _cached_chart(chart, "wave_scenarios",
+                             lambda: wave_scenarios(chart, intraday=intraday, post_bars=suffix),
+                             intraday, _content_digest(suffix))
+
+    scenarios = cached_scenarios(bars, period == "minute")
+    payload["elliott"] = scenarios["recognition"]
+    active_counts={period:scenarios["active"]}
     payload["elliott_grammar"] = _cached_chart(bars, "grammar", lambda: parse_wave_grammar(bars))
     if period == "minute":
         payload["gann"] = _gann(bars, None, None, unit, [], period)
         payload["gann_timing_replay"] = gann_timing_replay(bars)
+        payload["forecast"] = build_forecast(payload,active_counts,None,[],gap=bool(daily_coverage["calendar_tail_unverified"] or (payload.get("minute_coverage") or {}).get("status") == "previous_complete_block"))
         return payload
     period_counts = {period: payload["elliott"]}
     period_bars = {period: bars}
@@ -509,7 +558,9 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
         aggregate = _aggregate(complete, other, end, sessions)[-420:]
         other_bars = [{**row, "date": row["date"].isoformat()} for row in aggregate]
         bind_axis(other_bars, symbol)
-        period_counts[other] = _cached_chart(other_bars, "wave", lambda: wave_analysis(other_bars), False)
+        other_scenarios=cached_scenarios(other_bars)
+        period_counts[other] = other_scenarios["recognition"]
+        active_counts[other]=other_scenarios["active"]
         period_bars[other] = other_bars
         other_inputs = _chan_inputs(aggregate)
         chart_states[other] = {**_cached_chart(other_bars, "chan_tail",
@@ -520,6 +571,7 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
          **compare_chart_states(chart_states[higher], chart_states[lower])}
         for higher, lower in (("month", "week"), ("week", "day"))]}
     payload["elliott_top_down"] = top_down_analysis(period_counts)
+    forecast_context=top_down_analysis(active_counts)
     if period != "day" and payload["elliott_grammar"]["candidates"]:
         daily_rows, axis_coverage = _complete_input(history, "day", end, sessions, nontrading)
         daily_axis = [{**row, "date": row["date"].isoformat()} for row in daily_rows]
@@ -561,6 +613,10 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
                 symbol, anchor, datetime.combine(confirmed, CLOSE_READY, tzinfo=now.tzinfo),
             ),
         )
+    suffix=closed_suffix(bars)
+    expected_suffix={d.isoformat() for d in sessions if bars[-1]["date"]<d.isoformat()<=end.isoformat()}
+    actual_suffix={row["date"] for row in suffix}
+    payload["forecast"] = build_forecast(payload,active_counts,forecast_context,suffix,gap=bool(expected_suffix-actual_suffix or daily_coverage["calendar_tail_unverified"]),sessions=sessions)
     return payload
 
 
@@ -601,6 +657,14 @@ def theory_response_section(payload: dict, section: str) -> dict:
         "gann_anchor": gann.get("anchor"),
         "gann_session": {key: session[key] for key in ("samples", "hits", "baseline_hits") if key in session},
     }
+    forecast = payload.get("forecast")
+    if forecast:
+        result["forecast"] = {**forecast}
+        for name in ("chan", "elliott", "gann", "gann_geometry", "gann_time", "joint_paths"):
+            if name in forecast and name != section and not (section == "gann" and name.startswith("gann_")):
+                result["forecast"][name] = []
+        if section != "elliott":
+            result["forecast"].pop("wave_context", None)
     for key in payload:
         owner = next((name for name in ("chan", "elliott", "gann")
                       if key == name or key.startswith(name + "_")), None)

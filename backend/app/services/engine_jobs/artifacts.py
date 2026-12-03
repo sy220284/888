@@ -53,8 +53,11 @@ def read_input_run(store, relative):
 
 def lock_input(store, request, prior=None):
     if request.theory is not None:
-        from .theory_scan import algorithm_digest
+        from .theory_scan import algorithm_digest, validate_theory_identity
         bundle = SnapshotBundle.model_validate_json(read_document(store.path(f"inputs/{request.snapshot}/bundle.json")))
+        with PortableSnapshotReader(store.path("inputs/" + request.snapshot), snapshot_id=bundle.snapshot.snapshot_id) as reader:
+            for cutoff in request.theory.cutoffs:
+                validate_theory_identity(reader, request.theory, cutoff)
         return LockedInput(request=request,snapshot_id=bundle.snapshot.snapshot_id,bundle_id=fingerprint(bundle),theory_code_sha256=algorithm_digest())
     if request.prepare is not None or request.capture is not None:
         from .preparation import freeze

@@ -17,12 +17,24 @@ from app.services import watchlist
 router = APIRouter(prefix="/api/today-research", tags=["today-research"])
 
 
+class TheoryObservationDraft(BaseModel):
+    theory: Literal["chan", "elliott", "gann"]
+    period: Literal["day", "week", "month"]
+    bi_standard: Literal["81", "106", "2007-09-18"] = "81"
+    input_bars_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    raw_daily_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    visible_sessions_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    method: str = Field(min_length=1, max_length=120)
+    anchor_date: date
+
+
 class ObservationRequest(BaseModel):
     symbol: str = Field(pattern=r"^[0-9]{6}\.(SH|SZ|BJ)$")
     as_of: date
     direction: Literal["above", "below"]
     threshold: float = Field(gt=0, allow_inf_nan=False)
     note: str = Field(default="", max_length=240)
+    theory_draft: TheoryObservationDraft | None = None
 
 
 @router.get("")
@@ -82,9 +94,44 @@ def create(request: Request, body: ObservationRequest):
     close = research.read_prices(repo, [body.symbol], body.as_of, body.as_of).get((body.symbol, body.as_of))
     if close is None:
         raise HTTPException(409, "所选标的缺少该日原始收盘价")
-    item = {**body.model_dump(mode="json"), "note": body.note.strip(), "due": due.isoformat(), "anchor_close": close}
+    item = {**body.model_dump(mode="json", exclude={"theory_draft"}), "note": body.note.strip(),
+            "due": due.isoformat(), "anchor_close": close}
+    if body.theory_draft:
+        if now.date() == due and now.time() >= time(9, 15):
+            raise HTTPException(409, "验证交易日已进入竞价，当前候选不能登记为盘前观察")
+        if body.as_of != research.expected_day(now):
+            raise HTTPException(409, "只有最近一个已收盘、数据完整的交易日可以生成理论观察")
+        from app.services.engine_jobs.theory_scan import algorithm_digest
+        from app.services.shared_work import WorkBusyError
+        from app.services.three_theories import analyze_three_theories
+
+        draft = body.theory_draft
+        try:
+            result = analyze_three_theories(repo, body.symbol, draft.period, now, as_of=body.as_of,
+                                            bi_standard=draft.bi_standard, price_basis="raw")
+        except WorkBusyError as exc:
+            raise HTTPException(503, "研究计算繁忙，请稍后重试", headers={"Retry-After": "1"}) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        proof = result.get("provenance") or {}
+        matches = all(proof.get(k) == getattr(draft, k) for k in
+                      ("input_bars_sha256", "raw_daily_sha256", "visible_sessions_sha256"))
+        forecast = result.get("forecast") or {}
+        candidate = (forecast.get("selected") or {}).get(draft.theory)
+        if (not matches or forecast.get("status") != "available" or not candidate
+                or candidate.get("method") != draft.method or candidate.get("anchor_date") != str(draft.anchor_date)):
+            raise HTTPException(409, "图上的结构证据已变化，请刷新个股分析后重新确认")
+        if candidate.get("direction") not in ("up", "down") or body.direction != (
+            "above" if candidate["direction"] == "up" else "below"
+        ):
+            raise HTTPException(422, "观察方向必须与保存的理论候选一致")
+        if result.get("daily_coverage", {}).get("calendar_tail_unverified"):
+            raise HTTPException(409, "日历覆盖待核验，暂不能登记理论观察")
+        item["kind"] = "theory_close_before_open_v1"
+        item["evidence"] = {"algorithm_sha256": algorithm_digest(), "theory": draft.theory, "period": draft.period,
+                            "candidate": candidate, "provenance": proof, "basis": "raw"}
     try:
-        return research.save(repo.store.data_dir, item)
+        return research.save(repo.store.data_dir, item, created_at=now)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
 

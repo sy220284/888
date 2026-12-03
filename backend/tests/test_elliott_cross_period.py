@@ -134,3 +134,21 @@ def test_month_week_day_uses_same_daily_extreme_and_latest_confirmation(monkeypa
     assert mismatch["status"] == "unresolved"
     assert mismatch["reason"] == "weekly_extreme_mismatch"
     assert mismatch["confirmed_at"] is None
+
+
+def test_scaled_endpoint_lattice_never_claims_fine_recursive_proof():
+    from app.indicators.elliott import pivot_events
+    ranges=[(25,13),(23,8),(22,14),(21,10),(25,18),(23,15),(30,20),(28,19)]
+    bars=[{"date":str(i),"high":hi,"low":lo} for i,(hi,lo) in enumerate(ranges)]
+    query=({"date":"3","price":10},{"date":"6","price":30})
+    events=list(pivot_events(bars,1))
+    # Even if the selected lattice is identical, explicitly coarse
+    # queries may not promote their result to fine recursive proof.
+    result=parse_wave_grammar(bars,endpoint_query=query,confirmed_events=events,
+                              interior_events=events,lattice_radius=2)
+    assert result["search_bounded"]
+    assert result["candidates"]
+    assert all(c["status"]=="scale_geometry" and c["lattice_radius"]==2 for c in result["candidates"])
+    invalid=parse_wave_grammar(bars,endpoint_query=({"date":"0","price":19.9},query[1]),
+                               confirmed_events=events,interior_events=events,lattice_radius=2)
+    assert not invalid["candidates"]

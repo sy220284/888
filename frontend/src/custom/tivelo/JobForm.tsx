@@ -159,7 +159,7 @@ export function JobForm({
       }
       if (mode === 'backtest' && !run) invalid.run = '请选择回测归档。'
       if (!snapshot) {
-        invalid.snapshot = '请选择与回测归档匹配的数据快照。'
+        invalid.snapshot = mode === 'theory' ? '请选择含证券身份及所需行情的数据快照。' : '请选择与回测归档匹配的数据快照。'
       }
       if (
         !Number.isSafeInteger(Number(memory)) ||
