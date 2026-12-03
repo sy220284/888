@@ -207,6 +207,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 <summary>{level.level} · 完整走势 {level.movements.length}</summary>
                 {level.movements.map(move => <p key={move.move_id}>{moveNames[move.kind] ?? move.kind} · {move.start_dt.slice(0,10)}—{move.end_dt.slice(0,10)} · 确认 {move.confirmed_dt.slice(0,10)} · 中枢 {move.centers.map(c => c.map(formatPrice).join('—')).join(' / ')}</p>)}
                 {level.next_level_scan && <p>上一级结构及行程力度背驰证据 {level.next_level_scan.results.filter(r => r.status === 'confirmed').length} 项</p>}
+                {level.automatic_chains?.map(chain => <p key={chain.divergence_id}>自动区间套 · {chain.nested?.levels.map(item => `${item.level} ${item.status}`).join(" / ") || "证据不足"} · 完成级联 {chain.completion.complete ? "通过" : "待证"}（窗口起点条件、行程力度）</p>)}
                 {level.next_level_lineage && <p>上级中枢谱系 · {level.next_level_lineage.centers.length} 个快照 · {level.next_level_lineage.events.length} 个演化事件</p>}
                 {level.next_level_points && <div><p>条件点位（MACD 辅助一类锚点）</p>{[...level.next_level_points.first_points, ...level.next_level_points.second_points, ...level.next_level_points.third_points].map((point, i) => <p key={i}>{point.kind} · {point.dt.slice(0, 10)} · {formatPrice(point.price)}</p>)}</div>}
               </details>)}
@@ -259,7 +260,10 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 <summary className="cursor-pointer text-xs">展开子浪与逐层校验</summary>
                 <WaveTree rows={wave.subdivision} />
               </details>}
-              {wave.guidelines?.score != null && <p>软规则匹配 {(wave.guidelines.score * 100).toFixed(1)}%（排序分，非成功概率） · {Object.entries(wave.guidelines.components ?? {}).map(([key, value]) => `${({ fib: '斐波那契', time: '时间比例', alternation: '交替', channel: '通道' } as Record<string, string>)[key]} ${(value * 100).toFixed(0)}`).join(' · ')}</p>}
+              {wave.guidelines?.score != null && <p>软规则匹配 {(wave.guidelines.score * 100).toFixed(1)}%（排序分，非成功概率） · {Object.entries(wave.guidelines.components ?? {}).map(([key, value]) => `${({ fib: '斐波那契', time: '时间比例', alternation: '交替', channel: '通道', volume: '成交量', momentum: '动量背离' } as Record<string, string>)[key]} ${(value * 100).toFixed(0)}`).join(' · ')}</p>}
+              {wave.market_guidelines?.volume && <p>量能规则 · {wave.market_guidelines.volume.status} · {Object.entries(wave.market_guidelines.volume.legs).map(([leg, v]) => `${leg} ${v ?? "缺失"}`).join(" / ")}</p>}
+              {wave.market_guidelines?.momentum && <p>动量背离 · {wave.market_guidelines.momentum.status} · RSI {formatPrice(wave.market_guidelines.momentum.reference_rsi)} → {formatPrice(wave.market_guidelines.momentum.final_rsi)}</p>}
+              {wave.fib_zones?.map((zone,i) => <p key={i}>同数浪斐波那契聚集区 {formatPrice(zone.low)}—{formatPrice(zone.high)} · {zone.contributions.length} 个价位</p>)}
               {wave.channels?.map(channel => <p key={channel.kind}>{channel.kind === 'base' ? '0–2 基准通道' : '2–4 加速通道'} · 每{data.period === "minute" ? "自然分钟" : "自然日"}斜率 {formatPrice(channel.slope)}{channel.target_date && ` · ${channel.target_date} 投影区间 ${formatPrice(channel.target_low)}—${formatPrice(channel.target_high)}`}</p>)}
               {wave.targets.length > 0 && <p>投影目标 {wave.targets.map(item => `${item.ratio} → ${formatPrice(item.price)}`).join(' · ')}</p>}
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
@@ -301,6 +305,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               {data.gann_angle_holdout.samples > 0 ? <>
                 <p>校准至 {data.gann_angle_holdout.calibration_end} · 留后从 {data.gann_angle_holdout.holdout_start} 起 · {data.gann_angle_holdout.samples} 个收益观测</p>
                 <p>模型收益 {data.gann_angle_holdout.strategy_return == null ? '—' : `${(data.gann_angle_holdout.strategy_return * 100).toFixed(2)}%`} · 持有基准 {data.gann_angle_holdout.benchmark_return == null ? '—' : `${(data.gann_angle_holdout.benchmark_return * 100).toFixed(2)}%`} · HAC t {formatPrice(data.gann_angle_holdout.hac_t ?? null)}</p>
+                {data.gann_angle_holdout.placebo && <p>随机时点对照 · {data.gann_angle_holdout.placebo.p_value == null ? "样本状态变化不足" : `p=${data.gann_angle_holdout.placebo.p_value.toFixed(3)} · ${data.gann_angle_holdout.placebo.draws} 次`}</p>}
                 <p className="text-muted">前收盘信号、收盘到收盘假设收益，单边成本 {data.gann_angle_holdout.cost_bps} 基点；未模拟涨跌停、滑点和真实成交。</p>
               </> : <p>历史不足或校准区间无价格变动。</p>}
             </details>}

@@ -343,7 +343,7 @@ export interface TheoryResult {
     }
     f1?: { status: string; origin: string; confirmation_basis: string; source_version: string;
       segments: { id: string; confirmed_dt: string }[];
-      levels: { level: string; movements: { move_id: string; kind: string; start_dt: string; end_dt: string; confirmed_dt: string; centers: [number, number][] }[]; next_level_scan: { results: { kind: string; status: string; reason: string }[] } | null; next_level_lineage?: { centers: unknown[]; events: unknown[] } | null; next_level_points?: { first_points: { kind: string; dt: string; price: number }[]; second_points: { kind: string; dt: string; price: number }[]; third_points: { kind: string; dt: string; price: number }[]; formations: unknown[] } | null }[] }
+      levels: { level: string; movements: { move_id: string; kind: string; start_dt: string; end_dt: string; confirmed_dt: string; centers: [number, number][] }[]; automatic_chains?: { divergence_id: string; nested: { depth: number; complete: boolean; levels: { level: string; status: string }[] } | null; completion: { depth: number; complete: boolean } }[]; next_level_scan: { results: { kind: string; status: string; reason: string }[] } | null; next_level_lineage?: { centers: unknown[]; events: unknown[] } | null; next_level_points?: { first_points: { kind: string; dt: string; price: number }[]; second_points: { kind: string; dt: string; price: number }[]; third_points: { kind: string; dt: string; price: number }[]; formations: unknown[] } | null }[] }
     segment_decomposition?: {
       same_level: ChanDecompositionMove[]
       recursive_levels: { level: number; count: number; moves: ChanDecompositionMove[] }[]
@@ -356,6 +356,8 @@ export interface TheoryResult {
     subdivision: WaveSubdivision[]
     extension_leg?: number | null
     guidelines?: { score?: number; components?: Record<string, number> }
+    market_guidelines?: { volume?: { status: string; legs: Record<string, number | null> }; momentum?: { status: string; reference_rsi: number | null; final_rsi: number | null } }
+    fib_zones?: { low: number; high: number; score: number; kind: string; contributions: { label: string; ratio: number }[] }[]
     channels?: { kind: string; origin: string; slope: number; baseline: number; parallel: number; target_date: string | null; target_low: number | null; target_high: number | null }[]
   }[]
   elliott_grammar?: { profile: string; search_bounded: boolean; partitions_examined: number; primary: GrammarWave | null; root_role: string; candidates: GrammarWave[]; candidate_count: number } | null
@@ -365,7 +367,7 @@ export interface TheoryResult {
     links: { parent: TheoryPeriod; child: TheoryPeriod; verdict: string; reason: string; survivors: number; context: { parent_leg: string; direction: string; expected_class: string; window_low: number; window_high: number; earliest_start: string } }[]
     scope: string
   } | null
-  gann_angle_holdout?: { samples: number; reason?: string; calibration_end?: string; holdout_start?: string; slope?: number; cost_bps?: number; strategy_return?: number | null; benchmark_return?: number | null; hac_t?: number | null; exposure?: number | null } | null
+  gann_angle_holdout?: { samples: number; reason?: string; calibration_end?: string; holdout_start?: string; slope?: number; cost_bps?: number; strategy_return?: number | null; benchmark_return?: number | null; hac_t?: number | null; exposure?: number | null; placebo?: { status: string; p_value: number | null; draws?: number; placebo_mean_annual_spread?: number } } | null
   gann_intraday_evidence?: { status: string; ordered_count?: number; requested_count?: number; reason?: string; rows: { date: string; status: string; order: string | null }[] } | null
   gann_weekly_trend?: { direction: string | null; structural_break_direction: string | null } | null
   gann_trend_indicators?: Record<'minor' | 'main', {

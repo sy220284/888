@@ -80,3 +80,37 @@ def test_top_down_rejects_wrong_direction_and_penalizes_mismatch():
     assert result["counts"][1]["candidate_index"] == 2
     assert result["links"][0]["verdict"] == "consistent"
     assert constrain_candidates(ctx, finer[:1])[1] == "contradiction"
+
+
+def test_volume_momentum_and_fib_clusters():
+    from app.indicators.elliott_market_guidelines import fib_zones, market_guidelines, momentum_series
+
+    points = [{"date":str(i),"price":p} for i,p in enumerate([100,120,109,144,130,150])]
+    bars = [{"date":str(i),"volume":v} for i,v in enumerate([100,10,20,50,20,30])]
+    idx = {b["date"]:i for i,b in enumerate(bars)}
+    evidence = market_guidelines("五浪推动",points,bars,[None,None,None,80,None,60],idx)
+    assert evidence["volume"]["status"] == "pass"
+    assert evidence["momentum"]["status"] == "pass"
+    bars[5]["volume"] = None
+    assert market_guidelines("五浪推动",points,bars,[None]*6,idx)["volume"]["status"] == "indeterminate"
+    points[-1]["price"] = 140
+    assert market_guidelines("失败五浪",points,bars,[None,None,None,80,None,60],idx)["momentum"]["status"] == "indeterminate"
+    assert momentum_series(list(range(20)))[14] == 100
+    zones = fib_zones([{"start":100,"end":120,"weight":1,"label":"a"},
+                       {"start":100,"end":120,"weight":2,"label":"b"}],"entry")
+    assert zones[0]["score"] == 3
+    assert len(zones[0]["contributions"]) == 2
+
+
+def test_placebo_is_seeded_and_handles_degenerate_regimes():
+    from app.indicators.gann_angle_study import holdout_placebo
+    n = 20
+    positions = pd.Series([0,1,1,0]*5)
+    returns = pd.Series([.01,-.01]*10)
+    bt = {"pos":positions,"ret":returns,"spread":(positions-1)*returns,"cost_bps":2}
+    valid = pd.Series([False]*10+[True]*10)
+    first = holdout_placebo(bt,valid,n_draws=100)
+    assert first == holdout_placebo(bt,valid,n_draws=100)
+    assert 0 < first["p_value"] <= 1
+    bt["pos"] = pd.Series([0]*n)
+    assert holdout_placebo(bt,valid)["p_value"] is None

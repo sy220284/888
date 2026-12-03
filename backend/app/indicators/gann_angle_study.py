@@ -178,6 +178,55 @@ def hac_t(x: np.ndarray) -> float:
     return float(mu / se) if se > 0 else float("nan")
 
 
+def _run_lengths(pos: np.ndarray) -> tuple[float, float]:
+    """Average on-run and off-run length of a 0/1 position (for a fair placebo)."""
+    pos = np.asarray(pos, dtype=int)
+    if pos.size == 0:
+        return 1.0, 1.0
+    on_runs, off_runs, cur, val = [], [], 1, pos[0]
+    for p in pos[1:]:
+        if p == val:
+            cur += 1
+        else:
+            (on_runs if val == 1 else off_runs).append(cur)
+            cur, val = 1, p
+    (on_runs if val == 1 else off_runs).append(cur)
+    return (float(np.mean(on_runs)) if on_runs else 1.0,
+            float(np.mean(off_runs)) if off_runs else 1.0)
+
+def holdout_placebo(bt, valid, n_draws=2000, seed=447):
+    """Study 447 Markov placebo, adapted to exactly the frozen holdout mask.
+
+    Match run lengths on evaluated positions; vectorize the independent draws.
+    Degenerate all-cash/all-invested paths have no informative random timing null.
+    """
+    mask = np.asarray(valid, dtype=bool)
+    real = bt["pos"].to_numpy()[mask]
+    if len(real)<6 or len(np.unique(real))<2:
+        return {"status":"insufficient_variation","p_value":None}
+    on_len,off_len = _run_lengths(real)
+    p_stay_on = max(0.,1.-1./max(on_len,1.))
+    p_go_on = min(1.,1./max(off_len,1.))
+    rng = np.random.default_rng(seed)
+    ret = bt["ret"].to_numpy()
+    state = np.zeros(n_draws,dtype=bool)
+    previous = state.copy()
+    held = state.copy()
+    total = np.zeros(n_draws)
+    for t,r in enumerate(ret):
+        if mask[t]:
+            total += previous*r - np.abs(previous.astype(int)-held.astype(int))*bt["cost_bps"]/1e4 - r
+        held = previous.copy()
+        # State for signal at close t, used for return at t+1.
+        state = rng.random(n_draws)<np.where(state,p_stay_on,p_go_on)
+        previous = state.copy()
+    obs = float(bt["spread"].to_numpy()[mask].mean()*ANN)
+    means = total / mask.sum()*ANN
+    return {"status":"evaluated","p_value":float((1+(means>=obs).sum())/(n_draws+1)),
+            "draws":n_draws,"seed":seed,"observed_annual_spread":obs,
+            "placebo_mean_annual_spread":float(means.mean()),"on_run":on_len,"off_run":off_len}
+
+
 def angle_holdout(bars: list[dict]) -> dict:
     """Freeze calibration on the first 60%, evaluate only later returns."""
     split = len(bars) * 3 // 5
@@ -202,5 +251,6 @@ def angle_holdout(bars: list[dict]) -> dict:
         "strategy_sharpe": finite(_sharpe(strat)), "benchmark_sharpe": finite(_sharpe(bh)),
         "hac_t": finite(hac_t(spread.to_numpy())),
         "exposure": finite(bt["pos"][valid].mean()),
+        "placebo": holdout_placebo(bt, valid),
         "execution_model": "previous_close_signal_close_to_close_hypothetical",
     }

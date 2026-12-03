@@ -297,6 +297,9 @@ def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], b
 
 
 def wave_analysis(bars: Sequence[dict]) -> list[dict]:
+    from app.indicators.elliott_market_guidelines import market_guidelines, momentum_series, scenario_zones
+
+    rsi = momentum_series([bar['close'] for bar in bars])
     scenarios = []
     fine_by_radius = {radius: confirmed_pivots(bars, radius) for radius in (1, 2, 4, 8)}
     for radius in (2, 4, 8, 16):
@@ -370,6 +373,18 @@ def wave_analysis(bars: Sequence[dict]) -> list[dict]:
             record["pattern"], [point["price"] for point in record["points"]], days,
             [row.get("pattern") if row["status"] == "细分符合" else None for row in record["subdivision"]],
         )
+        record["market_guidelines"] = market_guidelines(record["pattern"], record["points"], bars, rsi, indexes)
+        evidence = record["market_guidelines"]
+        if evidence:
+            components = record["guidelines"].get("components", {})
+            score = record["guidelines"].get("score")
+            known = [float(evidence[k]["status"] == "pass") for k in ("volume", "momentum")
+                     if evidence[k]["status"] != "indeterminate"]
+            if known and score is not None:
+                record["guidelines"]["score"] = (score + .1 * sum(known)) / (1 + .1 * len(known))
+                components.update({k: float(evidence[k]["status"] == "pass") for k in ("volume", "momentum")
+                                   if evidence[k]["status"] != "indeterminate"})
+        record["fib_zones"] = scenario_zones(record)
         labels = [point["label"] for point in record["points"]]
         record["channels"] = project_channels(record["points"]) if labels[:3] == ["0", "1", "2"] else []
     return sorted(candidates, key=lambda record: (

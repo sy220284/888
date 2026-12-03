@@ -10,7 +10,8 @@ import json
 
 from chan import (
     ConfirmedMoveType, analyze_bars, analyze_point_chain, confirm_level_up, find_xds,
-    scan_strict_divergence, track_center_lineage, travel_force,
+    scan_strict_divergence, strict_completion_cascade, strict_nested_chain,
+    track_center_lineage, travel_force,
 )
 from chan.recurse import _level_up_traced
 
@@ -94,6 +95,40 @@ def freeze_f1(batches: Iterable, level="L1"):
     return frozen, evidence, "conditional_on_window_origin" if frozen else "insufficient_complete_structure"
 
 
+def automatic_chains(scan, units, lower_levels, as_of):
+    """Reuse the exact F2 ancestry. Nested comparison uses a clipped interval;
+    completion cascade uses the full visible finer prefix, including confirmation.
+    """
+    if not lower_levels:
+        return []
+    force = {"force_fn": lambda a,b: (travel_force(a),travel_force(b)),
+             "force_method": "unit_travel"}
+    rows = []
+    parent = {u.move_id: u for u in units}
+    for item in scan.results:
+        if not item.leave_ids or item.status == "rejected":
+            continue
+        leave = [parent[key] for key in item.leave_ids]
+        start,end = leave[0].start_dt,leave[-1].end_dt
+        clipped = []
+        nested = None
+        for name,finer in lower_levels:
+            window = [u for u in finer if u.start_dt>=start and u.end_dt<=end]
+            clipped.append((name,window))
+            nested = strict_nested_chain(item,units,clipped,as_of,**force)
+            last = nested.levels[-1] if nested.levels else None
+            if last is None or last.status not in ("bc","force_missing","force_unavailable") or not last.leave_ids:
+                break
+            index = {u.move_id:u for u in window}
+            start,end = index[last.leave_ids[0]].start_dt,index[last.leave_ids[-1]].end_dt
+        cascade = strict_completion_cascade(item,units,lower_levels,as_of)
+        rows.append({"divergence_id":item.divergence_id,
+                     "nested":nested.to_dict() if nested is not None else None,
+                     "completion":cascade.to_dict(),
+                     "scope":"conditional_f1_ancestry_unit_travel"})
+    return rows
+
+
 def analyze_movement_levels(base, inputs, max_levels=8):
     """Apply upstream f2, lineage and conditional point chain on the same prefix.
 
@@ -106,21 +141,25 @@ def analyze_movement_levels(base, inputs, max_levels=8):
     observed = [{**bar, "closed_dt": bar["dt"], "available_dt": bar["dt"]} for bar in inputs]
     levels = []
     units = base
+    lower_levels = []
     for i in range(1, max_levels + 1):
         if not units:
             break
         level = f"L{i}"
         row = {"level": level, "movements": [u.to_dict() for u in units],
-               "next_level_scan": None, "next_level_lineage": None, "next_level_points": None}
+               "next_level_scan": None, "next_level_lineage": None, "next_level_points": None,
+               "automatic_chains": []}
         levels.append(row)
         if len(units) < 3 or i == max_levels:
             break
         next_level = f"L{i+1}"
-        row["next_level_scan"] = scan_strict_divergence(
+        scan = scan_strict_divergence(
             units, as_of, next_level,
             force_fn=lambda a, b: (travel_force(a), travel_force(b)),
             force_method="unit_travel",
-        ).to_dict()
+        )
+        row["next_level_scan"] = scan.to_dict()
+        row["automatic_chains"] = automatic_chains(scan, units, list(reversed(lower_levels)), as_of)
         row["next_level_lineage"] = track_center_lineage(
             units, as_of, next_level, f"L{i+2}",
         ).to_dict()
@@ -129,6 +168,7 @@ def analyze_movement_levels(base, inputs, max_levels=8):
         row["next_level_points"] = analyze_point_chain(
             units, observed, as_of, next_level,
         ).to_dict()
+        lower_levels.append((level, units))
         units = confirm_level_up(units, as_of, next_level)
     return levels
 
