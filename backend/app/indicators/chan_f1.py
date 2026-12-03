@@ -7,6 +7,7 @@ The window's initial segment premise is conditional on supplied history.
 import json
 from collections.abc import Iterable
 from hashlib import sha256
+from chan.xd import XD
 
 from chan import (
     BAR_KEYS,
@@ -239,37 +240,81 @@ def _structure_prefixes(raw, standard, *, changed_only=False):
     yield from compiled_prefixes(raw, standard, changed_only=changed_only)
 
 
-def analyze_f1(inputs, bi_standard="81", final_segments=None):
-    """Daily/weekly/minute bar labels define the close-observation model.
+def _prefix_digest(inputs):
+    return sha256(json.dumps(inputs, default=str, sort_keys=True).encode()).hexdigest()
 
-    No claim of actual data-vendor publication times; no unfinished segment
-    can enter f1. Only the visible prefix is hashed and consumed.
+
+def _encode_xd(s, index):
+    return [s.direction, [index[s.start_dt], s.start_value, s.start_index],
+            [index[s.end_dt], s.end_value, s.end_index], s.mode, s.high, s.low,
+            s.evidence_end_index, index[s.evidence_dt]]
+
+
+def _decode_xd(row, raw):
+    direction, start, end, mode, high, low, evidence_index, evidence_dt = row
+    return XD(direction, (raw[start[0]]["dt"], *start[1:]), (raw[end[0]]["dt"], *end[1:]),
+              mode, gg=high, dd=low, complete=True, evidence_end_index=evidence_index,
+              evidence_dt=raw[evidence_dt]["dt"])
+
+
+def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None):
+    """Use only the identical closed input prefix for a persisted checkpoint.
+
+    Revisions, shortened/sliding windows or changed rules rebuild from zero.
+    Only confirmed-segment observations are persisted, never future segments.
     """
     if not inputs:
         return {"status": "insufficient_complete_structure", "levels": [], "segments": []}
     validate_bars(inputs)
     raw = [{key: (bar[key] if key == "dt" else float(bar[key])) for key in BAR_KEYS} for bar in inputs]
+    count = 0
+    saved = []
+    if checkpoint is not None:
+        if final_segments is not None:
+            raise ValueError("F1 日线检查点不接受外部末端线段")
+        old = checkpoint.get("count", 0)
+        if (0 < old <= len(raw) and checkpoint.get("standard") == bi_standard
+                and checkpoint.get("prefix") == _prefix_digest(inputs[:old])):
+            count = old
+            saved = list(checkpoint["batches"])
+        checkpoint.clear()
+    index = {b["dt"]: i for i,b in enumerate(raw)}
+    finished = False
 
     def batches():
-        previous = ()
+        nonlocal finished
+        previous = None
         segments = []
-        for i, strokes in _structure_prefixes(raw, bi_standard, changed_only=True):
-            visible = strokes[:-1]
-            # XD only reads these stroke coordinates and range. A changed
-            # unconfirmed tail cannot alter an earlier output or its date.
-            signature = tuple((b.direction, b.start_index, b.end_index, b.start_dt, b.end_dt,
-                               b.start_value, b.end_value, b.low, b.high) for b in visible)
-            if i == len(inputs) - 1 and final_segments is not None:
-                segments = final_segments
-            elif signature != previous:
-                segments = [segment for segment in find_xds(visible) if segment.complete]
-            elif i != len(inputs) - 1:
-                # An unchanged visible stroke prefix cannot change XD or its
-                # first observed confirmation date. Avoid revalidating it.
-                continue
-            previous = signature
+        encoded = None
+        for i, records in saved:
+            segments = [_decode_xd(record, raw) for record in records]
+            encoded = records
             yield inputs[i]["dt"], segments
+        if count < len(raw):
+            for i, strokes in _structure_prefixes(raw, bi_standard, changed_only=True):
+                if i < count:
+                    continue
+                visible = strokes[:-1]
+                signature = tuple((b.direction, b.start_index, b.end_index, b.start_dt, b.end_dt,
+                                   b.start_value, b.end_value, b.low, b.high) for b in visible)
+                if i == len(inputs) - 1 and final_segments is not None:
+                    segments = final_segments
+                elif signature != previous:
+                    segments = [segment for segment in find_xds(visible) if segment.complete]
+                elif i != len(inputs) - 1:
+                    continue
+                previous = signature
+                if checkpoint is not None:
+                    records = [_encode_xd(segment, index) for segment in segments]
+                    if records != encoded:
+                        saved.append([i, records])
+                        encoded = records
+                yield inputs[i]["dt"], segments
+        finished = True
     base, segments, status = freeze_f1(batches())
+    if checkpoint is not None and finished:
+        checkpoint.update(count=len(inputs), prefix=_prefix_digest(inputs),
+                          standard=bi_standard, batches=saved)
     levels = analyze_movement_levels(base, inputs)
     return {"status": status, "origin": "window_start_unknown",
             "confirmation_basis": "closed_bar_prefix_model",

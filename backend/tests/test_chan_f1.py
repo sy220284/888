@@ -175,3 +175,35 @@ def test_long_prefix_replay_matches_reference_and_reports_cold_cost():
             t = perf_counter()
             result = analyze_f1(rows[:size], standard)
             print(f"F1 cold {standard} {size}: {(perf_counter()-t)*1000:.1f} ms; {len(result['segments'])} segments")
+
+
+def test_persistent_f1_append_and_revision(tmp_path, monkeypatch):
+    from math import sin
+    from types import SimpleNamespace
+    from app.indicators import chan_f1
+    from app.services.theory_checkpoints import daily_f1_checkpoint
+
+    rows = [{"dt": datetime(2020, 1, 1) + timedelta(days=i), "open": p,
+             "high": p+.2, "low": p-.2, "close": p, "volume": 1000.}
+            for i in range(900) for p in [30+4*sin(i/4)+3*sin(i/23)+i/150]]
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    for standard in ("81", "106", "2007-09-18"):
+        expected = chan_f1.analyze_f1(rows, standard)
+        base = daily_f1_checkpoint(repo, "600000.SH", "qfq", rows[:870], standard)
+        assert base == chan_f1.analyze_f1(rows[:870], standard)
+        calls = []
+        original = chan_f1.find_xds
+        def counted(*args, **kwargs):
+            calls.append(1)
+            return original(*args, **kwargs)
+        with monkeypatch.context() as patch:
+            patch.setattr(chan_f1, "find_xds", counted)
+            assert daily_f1_checkpoint(repo, "600000.SH", "qfq", rows, standard) == expected
+            assert len(calls) < 30
+            calls.clear()
+            assert daily_f1_checkpoint(repo, "600000.SH", "qfq", rows, standard) == expected
+            assert not calls
+        revised = [dict(b) for b in rows]
+        revised[10]["volume"] = 2000.
+        assert daily_f1_checkpoint(repo, "600000.SH", "qfq", revised, standard) == chan_f1.analyze_f1(revised, standard)
+        assert daily_f1_checkpoint(repo, "600000.SH", "qfq", revised[1:], standard) == chan_f1.analyze_f1(revised[1:], standard)

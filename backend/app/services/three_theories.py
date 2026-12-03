@@ -53,6 +53,7 @@ from app.indicators.gann_intraday import intraday_evidence
 from app.indicators.gann_original import original_analysis, reverse_swing_observation
 from app.services.theory_minute import read_minutes
 from app.services.shared_work import SharedWork
+from app.services.theory_checkpoints import daily_f1_checkpoint
 from app.services.theory_price_basis import project_prices
 from app.services.today_research import CLOSE_READY, VENUES, calendar_days, closed_through
 
@@ -85,10 +86,10 @@ def _cached_chart(bars, kind, calculate, *options):
     return deepcopy(_CHART_WORK.run(key, calculate, ttl_s=300))
 
 
-def _cached_daily_f1(inputs, standard):
+def _cached_daily_f1(inputs, standard, repo=None, symbol=None, price_basis=None):
     # Key the whole observed prefix, including revisions, volume and standard.
     key = (standard, sha256(json.dumps(inputs, default=str, sort_keys=True).encode()).hexdigest())
-    return deepcopy(_F1_WORK.run(key, lambda: analyze_f1(inputs, standard), ttl_s=300))
+    return deepcopy(_F1_WORK.run(key, lambda: daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard), ttl_s=300))
 
 
 def _period_key(day: date, period: Period) -> tuple[int, int]:
@@ -468,7 +469,7 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
     # Never join across a missing session or give the first segment a proven origin.
     f1_rows, f1_coverage = _complete_input(history, "day", end, sessions, nontrading) if period == "day" else (rows, daily_coverage)
     f1_inputs = _chan_inputs(f1_rows[-MAX_DAILY_F1_BARS:]) if period == "day" else inputs
-    f1 = (_cached_daily_f1(f1_inputs, bi_standard) if period == "day"
+    f1 = (_cached_daily_f1(f1_inputs, bi_standard, repo, symbol, price_basis) if period == "day"
           else analyze_f1(f1_inputs, bi_standard, confirmed_segments))
     if len(f1_rows) > len(f1_inputs) or (period != "day" and len(rows) == 420):
         origin_limit = "lookback_limit"
