@@ -262,3 +262,44 @@ def test_backtest_stream_requires_and_outputs_final_result(event, expected, caps
     else:
         assert invoke(argv, handler) == 0
         assert json.loads(capsys.readouterr().out)["returns"] == expected
+
+
+
+def test_real_http_json_response_is_read_before_decoding(capsys):
+    """MockTransport preloads response.json(); a real streamed socket does not."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/api/openapi.json?tier=a":
+                value = {"paths": {"/api/overview/market": {"get": {}}}}
+            elif self.path == "/api/overview/market":
+                assert self.headers["Authorization"] == "Bearer tsp-test"
+                value = {"rows": [{"close": 10.5}]}
+            else:
+                self.send_error(404)
+                return
+            payload = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *_args):
+            return
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            args = parser().parse_args([
+                "--base", f"http://127.0.0.1:{server.server_port}",
+                "--format", "json", "market", "overview",
+            ])
+            assert dispatch(args) == 0
+            assert json.loads(capsys.readouterr().out) == {"rows": [{"close": 10.5}]}
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)

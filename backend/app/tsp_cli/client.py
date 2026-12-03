@@ -272,6 +272,9 @@ def consume(wb, response, *, fmt="text", sink=None, expect_done=False, terminal_
             raise CliError(f"流式任务未收到完成事件（{terminal_kind}），结果不完整")
         return {"content": "".join(content), **context}
     if media == "application/json" or media.endswith("+json"):
+        # httpx.Client.stream leaves real HTTP bodies unread until requested.
+        # Read ordinary JSON responses here; keep NDJSON/SSE and file downloads incremental.
+        response.read()
         value = response.json()
         emit(json_text(value, compact=fmt == "json") + "\n", sink)
         if isinstance(value, dict) and value.get("ok") is False:
