@@ -316,7 +316,7 @@ interface ChanExtremeCoordinate {
 }
 export interface TheoryResult {
   daily_coverage?: { status: string; calendar_start: string | null; missing_count: number; missing_dates: string[] }
-  minute_coverage?: { requested: number; complete: number; used: number; status?: string; reason?: string; period_minutes: number; rows: { date: string; status: string; source_minutes: number }[] }
+  minute_coverage?: { requested: number; complete: number; used: number; status?: string; reason?: string; period_minutes: number; rows: { date: string; status: string; source_minutes: number; closing_auction_folded?: boolean }[] }
   symbol: string
   period: TheoryPeriod
   cutoff: string

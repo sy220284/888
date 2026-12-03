@@ -116,3 +116,25 @@ def test_daily_service_feeds_verified_minute_order_to_gann_swing():
     assert verified["gann_intraday_evidence"]["ordered_count"] == 1
     assert verified["gann_trend_indicators"]["minor"]["direction"] == "down"
     assert verified["gann_trend_indicators"]["minor"]["turns"][0]["price"] == 12
+
+
+def test_closing_auction_grid_preserves_ohlcv_without_inventing_minute_bars():
+    full = session_minutes(minute_rows(DAY))
+    last = full[-1]
+    auction = {**last, **dict.fromkeys(("open", "high", "low", "close"), last["close"])}
+    sparse = [*full[:-3], auction]
+    assert session_minutes(sparse) is None
+    normalized = session_minutes(sparse, allow_closing_auction=True)
+    assert len(normalized) == 238
+    assert normalized[-1]["closing_auction"]
+    assert session_minutes(sparse[1:], allow_closing_auction=True) is None
+    assert session_minutes([*full[:-3], last], allow_closing_auction=True) is None
+    minutes = aggregate_minutes(normalized, 1)
+    assert minutes[-1]["closing_auction"]
+    assert len(minutes) == 238
+    for size in (5, 15, 30, 60):
+        bars = aggregate_minutes(normalized, size)
+        assert len(bars) == 240 // size
+        assert bars[-1]["date"].strftime("%H:%M") == "15:00"
+        assert bars[-1]["close"] == auction["close"]
+        assert sum(bar["volume"] for bar in bars) == sum(bar["volume"] for bar in sparse)

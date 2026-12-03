@@ -6,11 +6,11 @@ from app.services.minute_adjust import MinutePriceBasisError
 from app.services.theory_minute import local_stamp, session_minutes
 
 
-def extreme_order(day, minutes):
+def extreme_order(day, minutes, *, allow_closing_auction=False):
     result = {"date": day["date"], "status": "insufficient_data", "order": None}
     if not minutes:
         return result
-    minutes = session_minutes(minutes)
+    minutes = session_minutes(minutes, allow_closing_auction=allow_closing_auction)
     if minutes is None:
         return result
     equal = lambda a,b: isclose(a,b,rel_tol=1e-10,abs_tol=1e-8)
@@ -41,6 +41,7 @@ def intraday_evidence(repo, symbol, daily_rows, ambiguous_dates):
     groups = defaultdict(list)
     for row in frame.to_dicts():
         groups[local_stamp(row["datetime"]).date()].append(row)
-    rows = [extreme_order({**r,"date":r["date"].isoformat()},groups[r["date"]]) for r in selected]
+    rows = [extreme_order({**r, "date": r["date"].isoformat()}, groups[r["date"]],
+                          allow_closing_auction=symbol.endswith((".SH", ".SZ"))) for r in selected]
     return {"status":"observed","rows":rows,"ordered_count":sum(r["status"]=="ordered" for r in rows),
             "requested_count":len(selected),"basis":"raw_minute_vs_raw_daily"}

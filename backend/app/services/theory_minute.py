@@ -1,6 +1,6 @@
 """Closed exchange-session minutes for all three theory engines."""
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from math import isclose, isfinite
 from zoneinfo import ZoneInfo
 
@@ -8,15 +8,16 @@ from app.services.minute_adjust import MinutePriceBasisError
 
 OHLC = ("open", "high", "low", "close")
 PERIODS = (1, 5, 15, 30, 60)
+COMMON_CLOSING_AUCTION_START = date(2018, 8, 20)
 
 
 def local_stamp(value):
     return value.astimezone(ZoneInfo("Asia/Shanghai")).replace(tzinfo=None) if value.tzinfo else value
 
 
-def session_minutes(minutes):
-    """Exact 240-minute grid, accepting consistent open/close timestamp convention."""
-    if len(minutes) != 240:
+def session_minutes(minutes, *, allow_closing_auction=False):
+    """Normalize a complete grid or a verified single-print closing auction."""
+    if len(minutes) not in (238, 240):
         return None
     rows = sorted(({**row, "datetime": local_stamp(row["datetime"])} for row in minutes), key=lambda r:r["datetime"])
     day = rows[0]["datetime"].date()
@@ -25,8 +26,16 @@ def session_minutes(minutes):
     times = [row["datetime"] for row in rows]
     if times == grid:
         return [{**row,"datetime":row["datetime"]+timedelta(minutes=1)} for row in rows]
-    if times == [t+timedelta(minutes=1) for t in grid]:
+    close_grid = [t + timedelta(minutes=1) for t in grid]
+    if times == close_grid:
         return rows
+    # SSE and SZSE continuous trading ends at 14:57. An exact single-price
+    # 15:00 print can represent the whole auction with no 14:58/14:59 rows.
+    if (allow_closing_auction and day >= COMMON_CLOSING_AUCTION_START
+            and times == close_grid[:-3] + close_grid[-1:]
+            and rows[-1].get("close") is not None
+            and all(rows[-1].get(key) == rows[-1]["close"] for key in OHLC)):
+        return [*rows[:-1], {**rows[-1], "closing_auction": True}]
     return None
 
 
@@ -34,12 +43,19 @@ def aggregate_minutes(rows, size, ratio=1.0):
     if size not in PERIODS:
         raise ValueError("分钟周期须为 1、5、15、30 或 60")
     result = []
-    for i in range(0,240,size):
-        part = rows[i:i+size]
+    groups = defaultdict(list)
+    for row in rows:
+        stamp = row["datetime"]
+        session_start = (9 * 60 + 30) if stamp.hour < 12 else 13 * 60
+        minute = stamp.hour * 60 + stamp.minute - session_start
+        groups[(session_start, (minute - 1) // size)].append(row)
+    for part in groups.values():
         result.append({"date":part[-1]["datetime"],"open":part[0]["open"]*ratio,
                        "high":max(r["high"] for r in part)*ratio,
                        "low":min(r["low"] for r in part)*ratio,"close":part[-1]["close"]*ratio,
                        "volume":sum(r["volume"] for r in part) if all(r.get("volume") is not None for r in part) else None})
+        if size == 1 and part[-1].get("closing_auction"):
+            result[-1]["closing_auction"] = True
     return result
 
 
@@ -69,7 +85,7 @@ def read_minutes(repo, symbol, raw_history, history, size, session_count, expect
     used = 0
     for day in expected_days:
         d = daily.get(day)
-        rows = session_minutes(groups[day])
+        rows = session_minutes(groups[day], allow_closing_auction=symbol.endswith((".SH", ".SZ")))
         status = "complete"
         if d is None:
             status = "missing_daily_bar"
@@ -83,7 +99,10 @@ def read_minutes(repo, symbol, raw_history, history, size, session_count, expect
             (rows[0]["open"],d["open"]),(rows[-1]["close"],d["close"]),
             (max(r["high"] for r in rows),d["high"]),(min(r["low"] for r in rows),d["low"]))):
             status = "daily_price_mismatch"
-        coverage["rows"].append({"date":day.isoformat(),"status":status,"source_minutes":len(groups[day])})
+        coverage["rows"].append({
+            "date": day.isoformat(), "status": status, "source_minutes": len(groups[day]),
+            "closing_auction_folded": status == "complete" and bool(rows[-1].get("closing_auction")),
+        })
         if status != "complete":
             # Never bridge a missing session in a structural analysis.
             result.clear()

@@ -173,7 +173,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
         {result.isError && <div role="alert" className="flex gap-3 text-sm text-muted">
           {result.error.message}{options.anchor && <button className={buttonClass} onClick={() => changeWindow(options.period, options.as_of ?? '')}>清除锚点</button>}<button className={buttonClass} onClick={() => result.refetch()}>重试</button>
         </div>}
-        {data?.minute_coverage && <details className="text-xs space-y-1"><summary>分钟覆盖 · 连续完整 {data.minute_coverage.used} / {data.minute_coverage.requested} 日 · 最多420根</summary><p>{data.minute_coverage.reason}</p>{data.minute_coverage.rows.map(row => <p key={row.date}>{row.date} · {row.status === "complete" ? "完整" : row.status === "missing_daily_bar" ? "缺少当日日 K" : row.status} · {row.source_minutes} 根</p>)}</details>}
+        {data?.minute_coverage && <details className="text-xs space-y-1"><summary>分钟覆盖 · 连续完整 {data.minute_coverage.used} / {data.minute_coverage.requested} 日 · 最多420根</summary><p>{data.minute_coverage.reason}</p>{data.minute_coverage.rows.map(row => <p key={row.date}>{row.date} · {row.status === "complete" ? (row.closing_auction_folded ? "完整，含收盘集合竞价" : "完整") : row.status === "missing_daily_bar" ? "缺少当日日 K" : row.status} · {row.source_minutes} 根</p>)}</details>}
         {!!data?.daily_coverage?.missing_count && <p role="status" className="text-xs text-muted">
           缺少 {data.daily_coverage.missing_count} 个已知交易日的日 K，仅分析最近缺口之后的完整行情。
           最近缺失日 {data.daily_coverage.missing_dates.at(-1)}
