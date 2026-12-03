@@ -110,3 +110,9 @@ def test_missing_partial_week_stops_outcome(tmp_path):
     archive,days=fixture_archive(tmp_path)
     rows,events=archive.load("SH600519")
     assert observed_and_future([rows[0],rows[1],rows[3]],events,days[1],"raw",days,"week")==[]
+
+
+def test_observation_grid_year_bounds():
+    sessions=[date(2014,12,31),date(2019,12,31),date(2024,6,28),date(2026,12,2)]
+    assert observation_dates(sessions,"quick",2019,2024)==sessions[1:3]
+    assert observation_dates(sessions,"annual",2014,2019)==sessions[:2]

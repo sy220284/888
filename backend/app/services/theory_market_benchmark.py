@@ -32,24 +32,36 @@ def period_key(d, period):
     return d.year,d.month
 
 
-def observation_dates(sessions, profile):
+def observation_dates(sessions, profile, start_year=2000, end_year=2026):
     if profile=="quick":
-        return [max(d for d in sessions if d<=date.fromisoformat(s)) for s in ("2014-12-31","2019-12-31","2024-06-28")]
+        return [max(d for d in sessions if d<=date.fromisoformat(s)) for s in ("2014-12-31","2019-12-31","2024-06-28") if start_year<=int(s[:4])<=end_year]
     # Frozen quarterly or annual grid. No selection on realized price.
     groups=groupby(sessions,key=lambda d:(d.year,(d.month-1)//3 if profile=="quarterly" else 0))
     return [days[-1] for _,g in groups if (days:=list(g))
-            and days[-1].year>=2000 and period_key(days[-1],"month") != period_key(sessions[-1],"month")
+            and start_year<=days[-1].year<=end_year and period_key(days[-1],"month") != period_key(sessions[-1],"month")
             and (days[-1].year<2026 or profile=="quarterly" and days[-1].month<=9)]
 
 
-def future_daily(rows, events, cutoff, basis, sessions):
+def future_daily(rows, events, cutoff, basis, sessions, *, by_day=None):
     # Only the evaluator receives future factor events. The origin remains the
     # raw close at cutoff in either basis. Unknown gaps stop outcome evaluation.
     factor=1.0
     changes={e["trade_date"]:e["ex_factor"] for e in events if e["trade_date"]>cutoff}
-    by_day={r["date"]:r for r in rows}
+    by_day={r["date"]:r for r in rows} if by_day is None else by_day
     result=[]
-    for d in sessions[bisect_left(sessions,cutoff)+1:]:
+    start=bisect_left(sessions,cutoff)+1
+    # Twenty completed monthly periods are the longest score horizon.
+    # Keep the exact date grid through the end of that period, plus 72 days
+    # for timing windows, rather than scanning all future decades.
+    ends=[]
+    for key,g in groupby(sessions[start:],key=lambda d:period_key(d,"month")):
+        month=list(g)
+        if key!=period_key(cutoff,"month"):
+            ends.append(month[-1])
+        if len(ends)==max(HORIZONS):
+            break
+    limit=max(start+72,bisect_left(sessions,ends[-1])+1 if ends else start)
+    for d in sessions[start:limit]:
         if d not in by_day:
             break
         factor*=changes.get(d,1.0)
@@ -59,10 +71,10 @@ def future_daily(rows, events, cutoff, basis, sessions):
     return result
 
 
-def observed_and_future(rows, events, cutoff, basis, sessions, period):
+def observed_and_future(rows, events, cutoff, basis, sessions, period, *, daily=None):
     # Evaluate the requested number of next *complete* chart periods, while
     # retaining the daily path from the observation date for target/stop order.
-    daily=future_daily(rows,events,cutoff,basis,sessions)
+    daily=future_daily(rows,events,cutoff,basis,sessions) if daily is None else daily
     by_day={r["date"]:r for r in daily}
     after=[d for d in sessions if d>cutoff]
     future=[]
@@ -117,7 +129,9 @@ def run(args):
         if len(symbols)<4:
             raise ValueError("quick sample missing")
     assigned=[s for i,s in enumerate(symbols) if i%args.shards==args.shard]
-    dates=observation_dates(archive.sessions,args.profile)
+    dates=observation_dates(archive.sessions,args.profile,args.start_year,args.end_year)
+    if not dates:
+        raise ValueError("no observation dates in requested range")
     groups=defaultdict(counters)
     coverage=Counter()
     errors=[]
@@ -131,6 +145,7 @@ def run(args):
             continue
         coverage.update(archive.last_diagnostics)
         rowdates=[r["date"] for r in rows]
+        by_day={r["date"]:r for r in rows}
         coverage["symbols_loaded"]+=1
         for cutoff in dates:
             pos=bisect_left(rowdates,cutoff)
@@ -146,6 +161,7 @@ def run(args):
             # The future slice never enters the production service; only the
             # independent evaluator sees it after the payload is frozen.
             for basis in BASIS:
+                path=future_daily(rows,events,cutoff,basis,archive.sessions,by_day=by_day)
                 for period in PERIODS:
                     coverage["attempted"]+=1
                     try:
@@ -157,7 +173,7 @@ def run(args):
                             continue
                         # Daily timing reference: only actual contiguous sessions
                         # around cutoff, with qfq factors anchored at cutoff.
-                        future=observed_and_future(rows,events,cutoff,basis,archive.sessions,period)
+                        future=observed_and_future(rows,events,cutoff,basis,archive.sessions,period,daily=path)
                         last=date.fromisoformat(payload["bars"][-1]["date"][:10])
                         # Retain the last closed chart even if the current week
                         # or month is unfinished. Score from the actual cutoff
@@ -169,7 +185,6 @@ def run(args):
                         if period=="day" and last!=cutoff:
                             coverage["stale_daily"]+=1
                             continue
-                        path=future_daily(rows,events,cutoff,basis,archive.sessions)
                         timing_daily=[]
                         if period=="day":
                             timing_daily=[{**b,"date":date.fromisoformat(b["date"][:10])} for b in payload["bars"]]+path[:72]
@@ -187,7 +202,7 @@ def run(args):
                     except (ValueError,KeyError,TypeError,ArithmeticError) as exc:
                         coverage["analysis_error"]+=1
                         errors.append({"symbol":symbol,"cutoff":cutoff.isoformat(),"period":period,"basis":basis,"error":str(exc)[:200]})
-    result={"schema":2,"profile":args.profile,"shard":args.shard,"shards":args.shards,"archive_sha256":args.archive_sha,
+    result={"schema":3,"profile":args.profile,"start_year":args.start_year,"end_year":args.end_year,"shard":args.shard,"shards":args.shards,"archive_sha256":args.archive_sha,
             "commit":args.commit,"coverage":dict(coverage),"assigned_symbols":len(assigned),
             "label_records":len(labels),"label_sha256":label_sha,"metrics":{k:{name:dict(m) for name,m in v.items()} for k,v in groups.items()},
             "errors":errors[:100],"scope":"retrospective current archive; no historical publication vintages; no intraday"}
@@ -203,7 +218,7 @@ def merge(args):
     if not reports:
         raise ValueError("no shard reports")
     first=reports[0]
-    identity=("schema","profile","archive_sha256","commit","shards","label_sha256")
+    identity=("schema","profile","archive_sha256","commit","shards","label_sha256","start_year","end_year")
     if any(any(r[k]!=first[k] for k in identity) for r in reports) or sorted(r["shard"] for r in reports)!=list(range(first["shards"])):
         raise ValueError("missing, duplicate, or inconsistent shards")
     coverage=Counter()
@@ -234,7 +249,7 @@ def merge(args):
 def compare(args):
     old=json.loads(Path(args.baseline).read_text())
     new=json.loads(Path(args.current).read_text())
-    for key in ("schema","profile","archive_sha256","label_sha256","shards","assigned_symbols"):
+    for key in ("schema","profile","archive_sha256","label_sha256","shards","assigned_symbols","start_year","end_year"):
         if old[key]!=new[key]:
             raise ValueError(f"incomparable benchmark: {key}")
     fields=("point_precision","point_recall","mean_point_time_error_bars","mean_point_price_relative_error",
@@ -266,6 +281,8 @@ def main():
     p.add_argument("--archive-sha",required=True)
     p.add_argument("--commit",required=True)
     p.add_argument("--labels")
+    p.add_argument("--start-year",type=int,default=2000)
+    p.add_argument("--end-year",type=int,default=2026)
     p.add_argument("--output",required=True)
     m=sub.add_parser("merge")
     m.add_argument("--reports",required=True)
@@ -278,6 +295,8 @@ def main():
     if args.command=="run":
         if not 0<=args.shard<args.shards:
             parser.error("invalid shard")
+        if not 2000<=args.start_year<=args.end_year<=2026:
+            parser.error("invalid observation years")
         run(args)
     elif args.command=="merge":
         merge(args)
