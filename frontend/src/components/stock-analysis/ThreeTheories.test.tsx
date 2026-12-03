@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import type { TheoryRequest, TheoryResult } from '@/lib/api'
+import { QK } from '@/lib/queryKeys'
 import { ThreeTheories } from './ThreeTheories'
 
 const { fetchTheories, plot } = vi.hoisted(() => ({ fetchTheories: vi.fn(), plot: vi.fn() }))
@@ -88,6 +89,7 @@ it('exposes the original-course decomposition, extension and square evidence', a
   }
   fetchTheories.mockResolvedValue(expanded)
   const client = new QueryClient()
+  client.setQueryData(QK.stockTheories('600000.SH', { period: 'day' }), expanded)
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
   const click = async (name: string) => {
@@ -96,7 +98,7 @@ it('exposes the original-course decomposition, extension and square evidence', a
   }
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><ThreeTheories symbol="600000.SH" /></QueryClientProvider>))
-    await act(async () => { await vi.waitFor(() => expect(host.textContent).toContain('同级别分解与逐级上推')) })
+    expect(host.textContent).toContain('同级别分解与逐级上推')
     expect(host.textContent).toContain('已闭合 · 中枢 1')
     await click('波浪理论')
     expect(host.textContent).toContain('第 3 浪符合延长幅度指引')
