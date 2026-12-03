@@ -11,9 +11,9 @@ on:
   workflow_dispatch:
     inputs:
       profile:
-        description: 快速回归 / 36标的扩展诊断 / 全市场年度 / 全市场季度
+        description: 快速回归 / 36标的诊断 / 150标的仅前复权 / 全市场年度 / 全市场季度
         type: choice
-        options: [quick, sample, annual, quarterly]
+        options: [quick, sample, sample150, annual, quarterly]
         default: quick
       start_year:
         description: 观察起始年（2000—2026）
@@ -44,7 +44,7 @@ jobs:
     steps:
       - id: plan
         env:
-          PROFILE: ${{ inputs.profile || (contains(github.event.head_commit.message, '[market-sample]') && 'sample' || 'quick') }}
+          PROFILE: ${{ inputs.profile || (contains(github.event.head_commit.message, '[market-sample150]') && 'sample150' || (contains(github.event.head_commit.message, '[market-sample]') && 'sample' || 'quick')) }}
           START_YEAR: ${{ inputs.start_year || '2000' }}
           END_YEAR: ${{ inputs.end_year || '2026' }}
         run: |
@@ -52,6 +52,7 @@ jobs:
           case "$PROFILE" in
             quick) shards=1 ;;
             sample) shards=12 ;;
+            sample150) shards=50 ;;
             annual) shards=96 ;;
             quarterly) shards=256 ;;
             *) exit 1 ;;
@@ -67,7 +68,7 @@ jobs:
     needs: plan
     strategy:
       fail-fast: false
-      max-parallel: 32
+      max-parallel: 50
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ubuntu-latest
     timeout-minutes: 350

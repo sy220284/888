@@ -32,7 +32,7 @@ def period_key(d, period):
     return d.year,d.month
 
 
-def sample_symbols(instruments):
+def sample_symbols(instruments, per_exchange=12):
     """Deterministic exchange-balanced sample, with historical-ended intervals.
     Selection uses only archived symbol IDs/lifecycle metadata, never returns.
     This is a diagnostic sample, not a market-weighted estimate.
@@ -45,16 +45,21 @@ def sample_symbols(instruments):
         ordered=sorted(eligible,key=lambda s:sha256(("benchmark-sample-v1:"+s).encode()).hexdigest())
         fixed=[s for s in QUICK if s in eligible]
         ended=[s for s in ordered if s not in fixed and max(b for a,b in instruments[s])<date(2026,12,2)]
+        # Preserve the original 36-symbol sample as a nested core.
         chosen=fixed+ended[:min(3,12-len(fixed))]
         chosen.extend([s for s in ordered if s not in chosen][:12-len(chosen)])
-        if len(chosen)!=12:
+        if per_exchange>12:
+            historical=[s for s in ended if s not in chosen]
+            chosen.extend(historical[:min(max(0,per_exchange//4-sum(max(b for a,b in instruments[s])<date(2026,12,2) for s in chosen)),per_exchange-len(chosen))])
+            chosen.extend([s for s in ordered if s not in chosen][:per_exchange-len(chosen)])
+        if len(chosen)!=per_exchange:
             raise ValueError(f"insufficient sample universe {exchange}")
         result.extend(chosen)
     return sorted(result)
 
 
 def observation_dates(sessions, profile, start_year=2000, end_year=2026):
-    if profile=="sample":
+    if profile in ("sample","sample150"):
         # Fixed quarter-end grid covering major historical regimes, independent
         # of individual securities' subsequent outcomes.
         targets=("2007-09-30","2008-09-30","2015-06-30","2018-12-31",
@@ -155,8 +160,9 @@ def run(args):
         symbols=[s for s in QUICK if s in archive.instruments]
         if len(symbols)<4:
             raise ValueError("quick sample missing")
-    elif args.profile=="sample":
-        symbols=sample_symbols(archive.instruments)
+    elif args.profile in ("sample","sample150"):
+        symbols=sample_symbols(archive.instruments,50 if args.profile=="sample150" else 12)
+    bases=("qfq",) if args.profile=="sample150" else BASIS
     assigned=[s for i,s in enumerate(symbols) if i%args.shards==args.shard]
     dates=observation_dates(archive.sessions,args.profile,args.start_year,args.end_year)
     if not dates:
@@ -189,7 +195,7 @@ def run(args):
                 regime="up" if ret>=.10 else "down" if ret<=-.10 else "range"
             # The future slice never enters the production service; only the
             # independent evaluator sees it after the payload is frozen.
-            for basis in BASIS:
+            for basis in bases:
                 path=future_daily(rows,events,cutoff,basis,archive.sessions,by_day=by_day)
                 for period in PERIODS:
                     coverage["attempted"]+=1
@@ -327,7 +333,7 @@ def main():
     sub=parser.add_subparsers(dest="command",required=True)
     p=sub.add_parser("run")
     p.add_argument("--data",required=True)
-    p.add_argument("--profile",choices=["quick","sample","annual","quarterly"],required=True)
+    p.add_argument("--profile",choices=["quick","sample","sample150","annual","quarterly"],required=True)
     p.add_argument("--shards",type=int,default=1)
     p.add_argument("--shard",type=int,default=0)
     p.add_argument("--archive-sha",required=True)
