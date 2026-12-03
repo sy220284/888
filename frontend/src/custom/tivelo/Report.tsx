@@ -179,11 +179,21 @@ function TheoryScanReport({ summary }: { summary: Record<string, unknown> }) {
   const rows = list(summary.rows).map(record)
   const [page, setPage] = useState(0)
   const [filter, setFilter] = useState('')
-  const filtered = rows.filter(r => text(r.symbol,'').includes(filter.trim()))
+  const [structure, setStructure] = useState('all')
+  const filtered = rows.filter(r => {
+    const overview = record(r.overview)
+    return text(r.symbol,'').includes(filter.trim()) && (structure === 'all' ||
+      (structure === 'f1' && typeof overview.f1_count === 'number' && overview.f1_count > 0) ||
+      (structure === 'elliott' && typeof overview.elliott_count === 'number' && overview.elliott_count > 0) ||
+      (structure === 'both' && typeof overview.f1_count === 'number' && overview.f1_count > 0 &&
+        typeof overview.elliott_count === 'number' && overview.elliott_count > 0))
+  })
   return <div className="space-y-3">
     <h4 className="font-medium">三理论历史结构研究</h4>
     <p className="text-sm text-secondary">{rows.length} 个分析截面 · {summary.knowledge === 'historical_versions' ? '历史可知版本' : '指定档案时间回溯'} · 快照 {text(summary.snapshot_id)}</p>
     <label className="block text-sm">筛选证券<input className={inputClass} value={filter} onChange={e => { setFilter(e.target.value); setPage(0) }} placeholder="证券代码" /></label>
+    <label className="block text-sm">结构筛选<select id="theory-structure-filter" className={inputClass} value={structure} onChange={e => { setStructure(e.target.value); setPage(0) }}><option value="all">全部</option><option value="f1">存在条件完整 F1 走势</option><option value="elliott">存在波浪候选</option><option value="both">两类结构均存在</option></select></label>
+    <p className="text-sm text-secondary">匹配 {filtered.length} 个截面。结构条件仅作研究筛选。</p>
     <div className="overflow-x-auto"><table className="w-full text-left text-sm">
       <thead><tr>{['证券','截面','周期','最新K线','覆盖状态','结构概览'].map(x => <th key={x} className="px-2 py-2 whitespace-nowrap">{x}</th>)}</tr></thead>
       <tbody>{filtered.slice(page*25,(page+1)*25).map((r,i) => <tr key={text(r.evidence,String(i))} className="border-t border-border">{[r.symbol,r.cutoff,r.period,r.latest_bar,r.coverage].map((v,j) => <td key={j} className="px-2 py-2 whitespace-nowrap">{text(v)}</td>)}<td className="px-2 py-2"><details><summary>查看结构</summary><pre className="whitespace-pre-wrap break-all">{JSON.stringify(r.overview,null,2)}</pre></details></td></tr>)}</tbody>

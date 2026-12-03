@@ -250,7 +250,7 @@ export function JobForm({
           {!imported && (
             <>
               <label className="block text-sm">研究类型
-                <select className={inputClass} value={mode} onChange={event => { resetReview(); setMode(event.target.value as typeof mode); setRun(null); setSnapshot(null) }}>
+                <select id="engine-research-mode" className={inputClass} value={mode} onChange={event => { resetReview(); setMode(event.target.value as typeof mode); setRun(null); setSnapshot(null) }}>
                   <option value="backtest">单次回测</option><option value="theory">三理论批量研究</option>
                 </select>
               </label>
@@ -343,10 +343,10 @@ export function JobForm({
               {mode === 'backtest' && variantControl(selected, snapshot)}
               {mode === 'theory' && <div className="space-y-3">
                 <label className="block text-sm">证券映射（每行：快照证券 ID,代码,资产类型）
-                  <textarea className={inputClass} rows={4} value={instrumentText} placeholder="cn-stock-600519.sh,600519.SH,stock" onChange={e => { resetReview(); setInstrumentText(e.target.value) }} />
+                  <textarea id="theory-instruments" className={inputClass} rows={4} value={instrumentText} placeholder="cn-stock-600519.sh,600519.SH,stock" onChange={e => { resetReview(); setInstrumentText(e.target.value) }} />
                 </label>
                 <label className="block text-sm">历史截面（日期，以空格或逗号分隔）
-                  <textarea className={inputClass} rows={2} value={cutoffText} placeholder="2024-12-31,2025-12-31" onChange={e => { resetReview(); setCutoffText(e.target.value) }} />
+                  <textarea id="theory-cutoffs" className={inputClass} rows={2} value={cutoffText} placeholder="2024-12-31,2025-12-31" onChange={e => { resetReview(); setCutoffText(e.target.value) }} />
                 </label>
                 <fieldset className="flex gap-4"><legend className="text-sm">分析周期</legend>
                   {(['day','week','month'] as const).map(p => <label key={p} className="text-sm"><input type="checkbox" checked={periods.includes(p)} onChange={e => { resetReview(); setPeriods(old => e.target.checked ? [...old,p] : old.filter(x => x !== p)) }} /> {({day:'日线',week:'周线',month:'月线'})[p]}</label>)}

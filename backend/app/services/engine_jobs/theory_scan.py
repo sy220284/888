@@ -3,6 +3,8 @@ from datetime import datetime, time, timedelta
 from decimal import Context, localcontext
 from hashlib import sha256
 from pathlib import Path
+from importlib.metadata import version
+from inspect import getfile
 
 import polars as pl
 from tivelo_backtest.snapshot import PortableSnapshotReader
@@ -21,7 +23,14 @@ def algorithm_digest():
     app = Path(__file__).resolve().parents[2]
     paths = sorted((app/"indicators").glob("*.py")) + sorted((app/"services").glob("theory*.py"))
     paths += [app/"services"/"three_theories.py", app/"services"/"today_research.py", Path(__file__), Path(__file__).with_name("theory_scan_models.py")]
+    from tivelo_backtest.research import matrix, matrix_features
+    from chan.xd import XD
     h = sha256()
+    for package in ("chan-lun-core", "numpy", "numba", "tivelo-backtest", "tivelo-contracts", "polars"):
+        h.update(package.encode()+b"\0"+version(package).encode()+b"\0")
+    for module in (matrix, matrix_features, XD, PortableSnapshotReader):
+        path=Path(getfile(module))
+        h.update(path.name.encode()+b"\0"+path.read_bytes()+b"\0")
     for p in paths:
         h.update(str(p.relative_to(app)).encode()+b"\0"+p.read_bytes()+b"\0")
     return h.hexdigest()
