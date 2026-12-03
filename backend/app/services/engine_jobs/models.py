@@ -6,6 +6,7 @@ from pydantic import Field, StringConstraints, model_serializer, model_validator
 from tivelo_backtest.study_models import StudyRequest
 from tivelo_contracts.base import Contract, Digest, RelativePath, fingerprint
 
+from .theory_scan import TheoryScan
 from .preparation_models import CaptureRequest, LockedCapture, LockedPreparation, PreparationRequest
 
 NodeId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,39}$")]
@@ -17,13 +18,17 @@ class ResearchNode(Contract):
     run: RelativePath | None = None
     snapshot: RelativePath | None = None
     study: StudyRequest | None = None
+    theory: TheoryScan | None = Field(default=None, exclude_if=lambda value: value is None)
     depends_on: tuple[NodeId, ...] = ()
     prepare: PreparationRequest | None = None
     capture: CaptureRequest | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def input_mode(self) -> Self:
-        if self.capture is not None:
+        if self.theory is not None:
+            if self.snapshot is None or any(value is not None for value in (self.run,self.study,self.prepare,self.capture)):
+                raise ValueError("theory research requires only a frozen snapshot")
+        elif self.capture is not None:
             if any(
                 value is not None for value in (self.prepare, self.run, self.snapshot, self.study)
             ):
@@ -103,11 +108,18 @@ class LockedInput(Contract):
     snapshot_id: Digest | None = None
     bundle_id: Digest | None = None
     preparation: LockedPreparation | LockedCapture | None = None
+    theory_code_sha256: Digest | None = Field(default=None,exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def input_mode(self) -> Self:
         references = (self.run_archive_id, self.lock_id, self.snapshot_id, self.bundle_id)
         specification = self.request.prepare or self.request.capture
+        if self.request.theory is not None:
+            if self.preparation is not None or self.run_archive_id is not None or self.lock_id is not None or any(v is None for v in (self.snapshot_id,self.bundle_id,self.theory_code_sha256)):
+                raise ValueError("theory research requires a frozen snapshot and code identity")
+            return self
+        if self.theory_code_sha256 is not None:
+            raise ValueError("unexpected theory version")
         if specification is None:
             if self.preparation is not None or any(value is None for value in references):
                 raise ValueError("existing input requires its complete content references")
@@ -135,6 +147,8 @@ class LockedInput(Contract):
 
 
 def plan_format(inputs):
+    if any(item.request.theory is not None for item in inputs):
+        return "1.6"
     if any(
         spec.versions for item in inputs if (spec := item.request.prepare or item.request.capture)
     ):
@@ -158,7 +172,7 @@ def plan_format(inputs):
 
 
 class JobPlan(Contract):
-    plan_version: Literal["1.0", "1.1", "1.2", "1.3", "1.4", "1.5"] = "1.0"
+    plan_version: Literal["1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6"] = "1.0"
     request: JobRequest
     inputs: tuple[LockedInput, ...]
     effective_budget: ExecutionBudget | None = None
@@ -204,6 +218,7 @@ class ArtifactReference(Contract):
         "dataset",
         "snapshot",
         "preparation",
+        "theory_scan",
     ]
     identity: Digest
     path: RelativePath

@@ -1513,3 +1513,29 @@ def build(*, parameters_json, dependencies):
     )
     assert failure["nodes"]["tape.execute"]["artifact"] is None
     assert failure["nodes"]["tape.report"]["artifact"] is None
+
+def test_native_theory_scan_uses_snapshot_and_verified_export(make_manager):
+    from app.services.engine_jobs.artifacts import read_published_report
+    from app.services.engine_jobs.result_export import prepare_result_zip
+    from zipfile import ZipFile
+    manager=make_manager()
+    request=JobRequest(idempotency_key="theory-native",nodes=(ResearchNode(
+        node_id="theory",snapshot="snapshot",theory={"instruments":[{"instrument_id":"A","symbol":"600000.SH"}],
+        "cutoffs":["2025-01-06"],"periods":["day"],"price_basis":"raw"}),))
+    job_id=manager.submit(request)["job_id"]
+    assert manager.store.plan(job_id).plan_version=="1.6"
+    state=drain(manager,job_id)
+    assert state["status"]=="succeeded",state
+    report=read_published_report(manager.store,job_id,"theory")
+    assert report.execution.kind=="theory_scan"
+    assert report.summary["observations"]==1
+    assert report.summary["rows"][0]["latest_bar"]=="2025-01-06"
+    stream,_=prepare_result_zip(manager.store,report)
+    with stream,ZipFile(stream) as z:
+        evidence=json.loads(z.read("output/evidence/000000.json"))
+        assert evidence["symbol"]=="600000.SH"
+        assert evidence["bars"][-1]["date"]=="2025-01-06"
+    path=manager.store.path(report.execution.path,"evidence/000000.json")
+    path.write_bytes(path.read_bytes()+b" ")
+    with pytest.raises(JobError,match="摘要"):
+        read_published_report(manager.store,job_id,"theory")

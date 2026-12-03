@@ -52,6 +52,10 @@ def read_input_run(store, relative):
 
 
 def lock_input(store, request, prior=None):
+    if request.theory is not None:
+        from .theory_scan import algorithm_digest
+        bundle = SnapshotBundle.model_validate_json(read_document(store.path(f"inputs/{request.snapshot}/bundle.json")))
+        return LockedInput(request=request,snapshot_id=bundle.snapshot.snapshot_id,bundle_id=fingerprint(bundle),theory_code_sha256=algorithm_digest())
     if request.prepare is not None or request.capture is not None:
         from .preparation import freeze
 
@@ -98,6 +102,10 @@ def input_paths(store, locked, plan=None):
 def verify_input(store, locked, plan=None):
     if locked.preparation is None and lock_input(store, locked.request) != locked:
         raise JobError("DATA_CONFLICT", "任务输入已改变，请创建新的任务")
+    if locked.request.theory is not None:
+        with PortableSnapshotReader(store.path("inputs/"+locked.request.snapshot),snapshot_id=locked.snapshot_id) as reader:
+            reader.verify()
+        return None
     run, snapshot = input_paths(store, locked, plan)
     archive, _ = inspect_archive(run)
     if locked.preparation is None and archive.archive_id != locked.run_archive_id:
@@ -136,6 +144,18 @@ def inspect_attempt(store, plan, node_id, attempt):
     if role in ROLES:
         return inspect_node(store, plan, node_id, attempt)
     directory = store.attempt_directory(plan.plan_id, node_id, attempt["number"])
+    if role == "execute" and locked.request.theory is not None:
+        from .theory_scan import TheoryScanArchive
+        output = store.path((directory/"output").relative_to(store.root).as_posix())
+        archive = TheoryScanArchive.model_validate_json(read_document(store.path(output.relative_to(store.root).as_posix(),"manifest.json")))
+        contents=archive.contents
+        if (contents.snapshot_id,contents.bundle_id,contents.algorithm_sha256,contents.request)!=(locked.snapshot_id,locked.bundle_id,locked.theory_code_sha256,locked.request.theory):
+            raise JobError("DATA_CONFLICT","三理论研究制品不属于该输入")
+        for f in contents.files:
+            path=store.path(output.relative_to(store.root).as_posix(),f.path)
+            if path.stat().st_size!=f.size_bytes or hashlib.sha256(read_document(path,4*1024**2)).hexdigest()!=f.sha256:
+                raise JobError("ARTIFACT_CORRUPT","三理论证据与摘要不一致")
+        return ArtifactReference(kind="theory_scan",identity=archive.archive_id,path=output.relative_to(store.root).as_posix())
     if role == "execute":
         expected_lock_id = locked.lock_id
         if locked.preparation is not None:
@@ -228,6 +248,10 @@ def execute_node(store, plan, node_id, attempt, observer):
         publish_document(
             store, directory / "receipt.json", _receipt(plan, node_id, locked), observer
         )
+    elif role == "execute" and locked.request.theory is not None:
+        from .theory_scan import execute_theory_scan
+        verify_input(store,locked,plan)
+        execute_theory_scan(store,locked,directory/"output",observer)
     elif role == "execute":
         verify_input(store, locked, plan)
         run, snapshot = input_paths(store, locked, plan)
@@ -251,6 +275,12 @@ def execute_node(store, plan, node_id, attempt, observer):
     else:
         execution = verify_completed(store, plan, parents[0])
         path = store.path(execution.path)
+        if execution.kind == "theory_scan":
+            import json
+            summary=json.loads(read_document(path/"summary.json",4*1024**2))
+            report=ResearchReport(plan_id=plan.plan_id,node_id=node_id,execution=execution,summary=summary)
+            publish_document(store,directory/"report.json",report,observer)
+            return inspect_attempt(store,plan,node_id,attempt)
         if execution.kind == "study":
             _, study, report = read_study(path)
             summary = {
