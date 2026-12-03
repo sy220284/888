@@ -1,0 +1,60 @@
+name: 导出本地真实行情复验样本
+on:
+  push:
+    branches: [test/pr7-paired-3527c32]
+    paths: ['.github/workflows/pr7-local-market-transfer.yml']
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 下载固定摘要行情包
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/input"
+          cd "$RUNNER_TEMP/input"
+          curl --fail --location --retry 3 --connect-timeout 30 --max-time 480 -o qlib_bin.tar.gz https://github.com/chenditc/investment_data/releases/download/2026-12-02/qlib_bin.tar.gz
+          echo 'c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3  qlib_bin.tar.gz' | sha256sum --check
+          python - <<'PY'
+          import tarfile,pathlib
+          with tarfile.open("qlib_bin.tar.gz","r:gz") as archive:
+              if any(pathlib.PurePosixPath(m.name).is_absolute() or ".." in pathlib.PurePosixPath(m.name).parts or not (m.isfile() or m.isdir()) for m in archive.getmembers()):
+                  raise SystemExit("unsafe archive")
+              archive.extractall(filter="data")
+          PY
+      - name: 导出固定分层样本及复验工具
+        run: |
+          python - <<'PY'
+          import pathlib, os, shutil
+          from hashlib import sha256
+          source=pathlib.Path(os.environ["RUNNER_TEMP"])/"input/qlib_bin"
+          out=pathlib.Path(os.environ["RUNNER_TEMP"])/"market-sample"
+          (out/"instruments").mkdir(parents=True)
+          (out/"features").mkdir()
+          shutil.copytree(source/"calendars",out/"calendars")
+          lines=(source/"instruments/all.txt").read_text().splitlines()
+          symbols=sorted({s.split()[0] for s in lines})
+          chosen=[]
+          for prefix in ("SH","SZ","BJ"):
+              pool=[s for s in symbols if s.upper().startswith(prefix)]
+              pool.sort(key=lambda s:sha256(("local-theory-validation-v1:"+s).encode()).hexdigest())
+              chosen.extend(pool[:50])
+          chosen=set(chosen)
+          (out/"instruments/all.txt").write_text("\n".join(s for s in lines if s.split()[0] in chosen)+"\n")
+          dirs={p.name.upper():p for p in (source/"features").iterdir() if p.is_dir()}
+          for s in chosen:
+              shutil.copytree(dirs[s.upper()],out/"features"/dirs[s.upper()].name)
+          for name in ("theory_archive.py","theory_market_benchmark.py","theory_benchmark_metrics.py"):
+              shutil.copyfile(pathlib.Path("backend/app/services")/name,out/name)
+          (out/"source.txt").write_text("c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: local-market-sample
+          path: ${{ runner.temp }}/market-sample
+          retention-days: 1
