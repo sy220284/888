@@ -47,7 +47,7 @@ def read_minutes(repo, symbol, raw_history, history, size, session_count):
     asset = repo.resolve_asset_type(symbol)
     if asset not in ("stock","etf"):
         raise ValueError("分钟三理论分析目前支持股票与 ETF")
-    if size not in PERIODS or not isinstance(session_count,int) or not 1 <= session_count <= 20:
+    if size not in PERIODS or type(session_count) is not int or not 1 <= session_count <= 20:
         raise ValueError("分钟周期无效或交易日数超出 1–20")
     daily = raw_history[-session_count:]
     ratios = {r["date"]:r["close"] for r in history}
@@ -88,5 +88,6 @@ def read_minutes(repo, symbol, raw_history, history, size, session_count):
         coverage["complete"]+=1
         used+=1
         result.extend(aggregate_minutes(rows,size,ratios[day]/d["close"]))
-    coverage.update(used=used,status="complete_suffix" if result else "insufficient_data")
+    coverage.update(used=used,status="complete_suffix" if result else "insufficient_data",
+                    bars_before_limit=len(result),bars_returned=min(len(result),420))
     return result[-420:],coverage

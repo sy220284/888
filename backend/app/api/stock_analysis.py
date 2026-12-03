@@ -162,9 +162,11 @@ def get_theories(
     bi_standard: Literal["81", "106"] = "81",
     price_basis: Literal["raw", "qfq", "hfq"] = "raw",
     verify_intraday: bool = False,
-    minutes: Literal[1, 5, 15, 30, 60] = 5,
+    minutes: int = Query(5, ge=1, le=60),
     session_count: int = Query(10, ge=1, le=20),
 ):
+    if minutes not in (1, 5, 15, 30, 60):
+        raise HTTPException(422, "分钟周期须为 1、5、15、30 或 60")
     if (anchor is None) != (anchor_side is None):
         raise HTTPException(422, "锚点日期与高低点类型必须同时填写")
     try:

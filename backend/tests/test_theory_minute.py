@@ -4,7 +4,6 @@ import json
 from zoneinfo import ZoneInfo
 
 import polars as pl
-import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 

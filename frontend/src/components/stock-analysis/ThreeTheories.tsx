@@ -160,11 +160,11 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
           {result.error.message}{options.anchor && <button className={buttonClass} onClick={() => changeWindow(options.period, options.as_of ?? '')}>清除锚点</button>}<button className={buttonClass} onClick={() => result.refetch()}>重试</button>
         </div>}
         {data?.minute_coverage && <details className="text-xs space-y-1"><summary>分钟覆盖 · 连续完整 {data.minute_coverage.used} / {data.minute_coverage.requested} 日 · 最多420根</summary><p>{data.minute_coverage.reason}</p>{data.minute_coverage.rows.map(row => <p key={row.date}>{row.date} · {row.status === "complete" ? "完整" : row.status} · {row.source_minutes} 根</p>)}</details>}
-        {data?.bars.length === 0 && <p className="py-8 text-sm text-muted">截止当日没有已收盘的行情，请同步日 K 或调整回放日期。</p>}
+        {data?.bars.length === 0 && <p className="py-8 text-sm text-muted">截止当日没有可用的完整已收盘行情，请同步对应周期数据或调整回放日期。</p>}
         {tab === 'chan' && <StrictChanEvidence key={symbol} symbol={symbol} />}
         {data && data.bars.length > 0 && <>
           <p className="text-xs text-muted">{data.price_basis} · 截至 {data.cutoff} · 最后 K 线 {data.latest_bar}</p>
-          <FinancialPlot scope={`${symbol}-${options.period}-${data.cutoff}-theories`} series={chart.series}
+          <FinancialPlot scope={`${symbol}-${options.period}-${options.minutes ?? 5}-${options.session_count ?? 10}-${options.price_basis ?? "raw"}-${data.cutoff}-theories`} series={chart.series}
             markers={chart.markers} intraday={data.period === "minute"} height={390} paneHeights={[390]} mainTimeAxis visibleBars={105}
             onSelect={data.period !== 'minute' && anchorPicking && tab === 'gann' ? time => { setAnchorDraft(time); setAnchorPicking(false) } : undefined} />
           {tab === 'chan' && chan && <div className="space-y-3 text-sm">
