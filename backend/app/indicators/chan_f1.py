@@ -27,6 +27,7 @@ from chan import (
 from chan.recurse import _level_up_traced
 
 from app.indicators.chan_strokes import advance_stroke
+from app.indicators.chan_compiled import compiled_prefixes
 
 
 def _segment_id(segment):
@@ -188,7 +189,7 @@ def analyze_movement_levels(base, inputs, max_levels=8):
     return levels
 
 
-def _structure_prefixes(raw, standard, *, changed_only=False):
+def _reference_structure_prefixes(raw, standard, *, changed_only=False):
     """Update the unstable tail using the pinned upstream inclusion and fractal rules."""
     groups, fractals, aligned_ma = [], [], []
     strokes = []
@@ -232,6 +233,10 @@ def _structure_prefixes(raw, standard, *, changed_only=False):
             # Checkpoint rollback can only replace the last retained stroke
             # or later strokes. Skip an unchanged confirmed prefix entirely.
             yield index, list(strokes)
+
+
+def _structure_prefixes(raw, standard, *, changed_only=False):
+    yield from compiled_prefixes(raw, standard, changed_only=changed_only)
 
 
 def analyze_f1(inputs, bi_standard="81", final_segments=None):

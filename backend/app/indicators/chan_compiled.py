@@ -1,0 +1,153 @@
+"""Compiled reversible Chan stroke construction for closed-bar F1 replay.
+
+81/106 reproduce chan-lun-core 1.2.6; 2007-09-18 retains the local raw
+extreme distance rule.  Only the unstable right edge is rolled back.
+Each observation emits a bounded tail delta, never a full prefix matrix.
+Segment/movement proof stays in the original upstream analyzers.
+"""
+import numpy as np
+from chan import BI, sma_series
+from chan.fx import FX
+from tivelo_backtest.research.matrix_features import njit
+
+
+@njit(cache=True, nogil=True)
+def _stroke_events(high, low, ma, standard):
+    n = len(high)
+    gh = np.empty(n)
+    gl = np.empty(n)
+    gs = np.empty(n, np.int64)
+    ge = np.empty(n, np.int64)
+    hs = np.empty(n, np.int64)
+    ls = np.empty(n, np.int64)
+    # At most two recalculated fractals per observation, each immutable.
+    meta = np.empty((2*n, 6), np.int64)
+    values = np.empty((2*n, 2))
+    stack = np.empty(n, np.int64)
+    # checkpoint after each stable fractal: last, count, last BI endpoints
+    cp = np.zeros((n+1, 4), np.int64)
+    cp[0, 0] = -1
+    starts = np.empty(n, np.int64)
+    ends = np.empty(n, np.int64)
+    # Delta: retained prefix, resulting length, up to 3 changed strokes.
+    delta = np.full((n, 8), -1, np.int64)
+    ng = nf = ne = count = 0
+    for i in range(n):
+        h, l = high[i], low[i]
+        append = ng == 0
+        if ng:
+            j = ng-1
+            append = not ((gh[j] >= h and gl[j] <= l) or
+                          (h >= gh[j] and l <= gl[j]))
+        if append:
+            j = ng
+            ng += 1
+            gh[j], gl[j] = h, l
+            gs[j], ge[j], hs[j], ls[j] = i, i, i, i
+        else:
+            up = gh[j] >= gh[j-1] if ng >= 2 else h >= gh[j]
+            if (up and h > gh[j]) or (not up and h < gh[j]):
+                gh[j], hs[j] = h, i
+            if (up and l > gl[j]) or (not up and l < gl[j]):
+                gl[j], ls[j] = l, i
+            ge[j] = i
+        unstable = max(1, ng-(3 if append else 2))
+        while nf and meta[stack[nf-1], 1] >= unstable:
+            nf -= 1
+        old_count = count
+        last, count, a, b = cp[nf]
+        offset = max(0, count-1)
+        if count:
+            starts[count-1], ends[count-1] = a, b
+        for j in range(unstable, ng-1):
+            top = (gh[j] > gh[j-1] and gh[j] > gh[j+1] and
+                   gl[j] > gl[j-1] and gl[j] > gl[j+1])
+            bot = (gh[j] < gh[j-1] and gh[j] < gh[j+1] and
+                   gl[j] < gl[j-1] and gl[j] < gl[j+1])
+            if not (top or bot):
+                continue
+            e = ne
+            ne += 1
+            kind = 1 if top else -1
+            meta[e,0], meta[e,1], meta[e,2] = kind, j, ge[j]
+            meta[e,3], meta[e,4], meta[e,5] = gs[j-1], ge[j+1], hs[j] if top else ls[j]
+            values[e,0] = gh[j] if top else max(gh[j-1],gh[j],gh[j+1])
+            values[e,1] = min(gl[j-1],gl[j],gl[j+1]) if top else gl[j]
+            if last < 0:
+                last = e
+            else:
+                current = values[e,0] if top else values[e,1]
+                previous = values[last,0] if meta[last,0] == 1 else values[last,1]
+                further = current > previous if top else current < previous
+                if meta[last,0] == kind:
+                    if further:
+                        if count and ends[count-1] == last:
+                            ends[count-1] = e
+                        last = e
+                elif further and j-meta[last,1] >= (4 if standard == 81 else 3):
+                    valid = True
+                    if standard == 106:
+                        valid = False
+                        for k in range(meta[last,1],j+1):
+                            m = ma[ge[k]]
+                            if np.isfinite(m) and ((top and gh[k] >= m) or
+                                                  (not top and gl[k] <= m)):
+                                valid = True
+                                break
+                    elif standard == 2007:
+                        valid = meta[e,5]-meta[last,5] >= 4
+                    if valid:
+                        starts[count], ends[count] = last, e
+                        count += 1
+                        last = e
+            stack[nf] = e
+            nf += 1
+            cp[nf,0], cp[nf,1] = last, count
+            if count:
+                cp[nf,2], cp[nf,3] = starts[count-1], ends[count-1]
+        # A stable prefix can only retain all strokes except its trailing BI.
+        # Two reprocessed fractals can append at most two more BIs.
+        if count != old_count or offset < count:
+            if count-offset > 3:
+                raise ValueError("unexpected Chan tail width")
+            delta[i,0], delta[i,1] = offset, count
+            for k in range(offset,count):
+                delta[i,2+2*(k-offset)] = starts[k]
+                delta[i,3+2*(k-offset)] = ends[k]
+    return meta[:ne], values[:ne], delta
+
+
+def compiled_prefixes(raw, standard, *, changed_only=False):
+    if standard not in ("81", "106", "2007-09-18"):
+        raise ValueError("unsupported stroke standard")
+    if not raw:
+        return
+    high = np.asarray([b["high"] for b in raw], dtype=np.float64)
+    low = np.asarray([b["low"] for b in raw], dtype=np.float64)
+    ma = np.asarray(sma_series([b["close"] for b in raw],5), dtype=np.float64) if standard == "106" else np.empty(0)
+    meta, values, delta = _stroke_events(high,low,ma,2007 if standard == "2007-09-18" else int(standard))
+    objects = {}
+    def fractal(e):
+        if e not in objects:
+            kind, j, dt, first, end, _ = meta[e]
+            objects[e] = FX("top" if kind == 1 else "bottom", raw[dt]["dt"],
+                            float(values[e,0]), float(values[e,1]), int(j),
+                            list(range(first,end+1)))
+        return objects[e]
+    strokes = []
+    signature = ()
+    for i, row in enumerate(delta):
+        offset, count = row[:2]
+        if offset >= 0:
+            del strokes[offset:]
+            for k in range(count-offset):
+                a,b = fractal(row[2+2*k]),fractal(row[3+2*k])
+                strokes.append(BI("up" if b.kind == "top" else "down",a,b,a.bar_index,b.bar_index))
+        if not changed_only:
+            yield list(strokes)
+            continue
+        visible = tuple((b.start_index,b.end_index,b.start_dt,b.end_dt,b.start_value,b.end_value)
+                        for b in strokes[:-1])
+        if visible != signature or i == len(raw)-1:
+            signature = visible
+            yield i,list(strokes)

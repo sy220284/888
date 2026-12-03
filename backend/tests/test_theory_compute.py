@@ -166,3 +166,23 @@ def test_full_analysis_cache_validates_new_input_and_returns_independent_values(
     assert c["provenance"]["raw_daily_sha256"]!=b["provenance"]["raw_daily_sha256"]
     assert _ANALYSIS_WORK.cache_info()["entries"]==2
     _ANALYSIS_WORK.clear()
+
+@pytest.mark.parametrize("standard",["81","106","2007-09-18"])
+@pytest.mark.parametrize("seed",[1,42,2026])
+def test_compiled_chan_matches_pinned_oracle_on_every_prefix(standard,seed):
+    from datetime import datetime
+    from app.indicators.chan_f1 import _reference_structure_prefixes
+    from app.indicators.chan_strokes import stroke_structure
+    rng=np.random.default_rng(seed)
+    prices=30+np.cumsum(rng.integers(-3,4,420)*.1)
+    raw=[{"dt":datetime(2000,1,1)+timedelta(days=i),"open":float(p),
+          "close":float(p),"high":float(p+rng.integers(0,6)*.1),
+          "low":float(p-rng.integers(0,6)*.1),"volume":100.}
+         for i,p in enumerate(prices)]
+    def dump(strokes):
+        return [(b.to_dict(),b.fx_a.to_dict(),b.fx_b.to_dict()) for b in strokes]
+    for i,(actual,reference) in enumerate(zip(_structure_prefixes(raw,standard),
+                                               _reference_structure_prefixes(raw,standard),strict=True)):
+        assert dump(actual)==dump(reference), i
+        if i%23==0 or i==len(raw)-1:
+            assert dump(actual)==dump(stroke_structure(raw[:i+1],standard)[2]), i
