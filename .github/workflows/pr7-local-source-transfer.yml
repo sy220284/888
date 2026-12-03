@@ -1,0 +1,52 @@
+name: PR7 本地开发源码与离线依赖导出
+on:
+  push:
+    branches: [test/pr7-paired-3527c32]
+    paths: ['.github/workflows/pr7-local-source-transfer.yml']
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5340c9dcf8c04fa5277afd72b3f158e6bbbfbecb
+          persist-credentials: false
+      - run: |
+          git archive --format=tar.gz --output="$RUNNER_TEMP/888-source.tar.gz" HEAD
+          git rev-parse HEAD > "$RUNNER_TEMP/source-commit.txt"
+          sha256sum "$RUNNER_TEMP/888-source.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: local-source-5340c9d
+          path: |
+            ${{ runner.temp }}/888-source.tar.gz
+            ${{ runner.temp }}/source-commit.txt
+          retention-days: 1
+          compression-level: 0
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5340c9dcf8c04fa5277afd72b3f158e6bbbfbecb
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v3
+      - run: uv python install 3.13
+      - working-directory: backend
+        run: |
+          uv sync --python 3.13 --extra dev --frozen
+          tar -C .venv/lib/python3.13/site-packages -czf "$RUNNER_TEMP/dependencies.tar.gz" .
+          split -b 40M "$RUNNER_TEMP/dependencies.tar.gz" "$RUNNER_TEMP/dep-part-"
+          sha256sum "$RUNNER_TEMP/dependencies.tar.gz" | cut -d' ' -f1 > "$RUNNER_TEMP/dependencies.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: local-deps-py313-5340c9d
+          path: |
+            ${{ runner.temp }}/dep-part-*
+            ${{ runner.temp }}/dependencies.sha256
+          retention-days: 1
+          compression-level: 0
