@@ -1,0 +1,300 @@
+"""Recursive rule profile ew-888-cash-v1, PR #8 framework §§5.3,6.1.
+
+Rule validation is independent of candidate generation. Partition search
+memoizes interval/family states (NexusHero WaveGrammarParser approach).
+The root is conditional until its parent position is supplied.
+"""
+from fractions import Fraction
+from functools import lru_cache
+from itertools import product, pairwise
+
+from app.indicators.elliott import confirmed_pivots
+
+PROFILE = "ew-888-cash-v1"
+R = ("Z", "F", "T", "MZ", "CMB")
+NO_T = tuple(k for k in R if k != "T")
+FAMILIES = ("I", "L", "E", *R)
+
+
+def child_templates(kind, count, final=True):
+    if kind == "I" and count == 5:
+        return [(("I", "L"), NO_T, ("I",), R, ("I", "E"))]
+    if kind == "L" and count == 5:
+        return [(("Z",),)*5, (("I",), ("Z",), ("I",), ("Z",), ("I",))]
+    if kind == "E" and count == 5:
+        return [(("Z",),)*5] if final else []
+    if kind == "Z" and count == 3:
+        return [(("I", "L"), R, ("I", "E") if final else ("I",))]
+    if kind == "F" and count == 3:
+        return [(NO_T, R, ("I", "E") if final else ("I",))]
+    if kind == "T" and count == 5:
+        base = [("Z",)]*5
+        result = [tuple(base)]
+        for i in range(5):
+            result.append(tuple(("MZ",) if j == i else x for j,x in enumerate(base)))
+        result.append(tuple(base[:4]+[("T",)]))
+        return result
+    if kind in ("MZ", "CMB") and count in (3,5):
+        action = ("Z",) if kind == "MZ" else ("Z","F")
+        last = ("Z",) if kind == "MZ" else ("Z","F","T")
+        return [tuple(action if i % 2 == 0 else R if i == count-2 else NO_T
+                      for i in range(count-1))+(last,)]
+    return []
+
+
+def valid_children(kind, children, final=True):
+    if not any(all(c in options for c, options in zip(children, template, strict=True))
+               for template in child_templates(kind, len(children), final)):
+        return False
+    if kind == "CMB":
+        actions = children[::2]
+        return actions.count("Z") <= 1 and actions.count("T") <= 1
+    return True
+
+
+def allowed_parent(kind, role):
+    if role is None:
+        return None
+    parent, slot = role.split(".")
+    if parent == "I":
+        index = int(slot)-1
+        return 0 <= index < 5 and kind in child_templates("I",5)[0][index]
+    if parent in ("Z","F"):
+        return slot in "ABC" and kind in child_templates(parent,3)[0]["ABC".index(slot)]
+    if parent == "T":
+        return slot in "ABCDE" and (kind in ("Z","MZ") or slot == "E" and kind == "T")
+    if parent in ("L","E"):
+        return slot in ("1","2","3","4","5") and any(
+            kind in tpl[int(slot)-1] for tpl in child_templates(parent,5))
+    if parent in ("MZ","CMB"):
+        if slot in ("X1","X"):
+            return kind in NO_T
+        if slot == "Xfinal":
+            return kind in R
+        if parent == "MZ":
+            return slot in ("W","Y","Z") and kind == "Z"
+        return slot in ("W","Y","Z","final") and (kind in ("Z","F") or slot == "final" and kind == "T")
+    return False
+
+
+def geometry(kind, prices, times=None, extrema=None):
+    """Exact price ratios and line intersections, with explicit interval extrema."""
+    p = tuple(Fraction(str(x)) for x in prices)
+    n = len(p)-1
+    if not child_templates(kind,n) or any(x <= 0 for x in p):
+        return {"status":"invalid","reason":"shape_length_or_price"}
+    t = tuple(range(len(p))) if times is None else tuple(times)
+    if len(t) != len(p) or any(a >= b for a,b in pairwise(t)):
+        return {"status":"invalid","reason":"time_order"}
+    sign = 1 if p[1]>p[0] else -1
+    q = tuple(sign*x for x in p)
+    lengths = tuple((b-a)*(1 if i%2==0 else -1) for i,(a,b) in enumerate(pairwise(q)))
+    if any(x <= 0 for x in lengths):
+        return {"status":"invalid","reason":"direction_order"}
+    ranges = [tuple(sorted((a,b))) for a,b in pairwise(q)]
+    if extrema is not None:
+        if len(extrema)!=n:
+            raise ValueError("每段均须提供极值")
+        ranges = [tuple(sorted((sign*Fraction(str(lo)),sign*Fraction(str(hi))))) for lo,hi in extrema]
+        if any(lo>min(a,b) or hi<max(a,b) for (lo,hi),(a,b) in zip(ranges,pairwise(q),strict=True)):
+            raise ValueError("区间极值必须覆盖端点")
+    lo = [x[0] for x in ranges]
+    hi = [x[1] for x in ranges]
+    def invalid(reason):
+        return {"status":"invalid","reason":reason}
+    def line(a,b,x):
+        return q[a]+(q[b]-q[a])*Fraction(x-t[a],t[b]-t[a])
+    status, subtype = "geometry_pass", None
+    if kind in ("I","L","E"):
+        if lo[1]<=q[0] or lo[3]<=q[2] or q[3]<=q[1]:
+            return invalid("EW-R01:retracement_or_wave3_endpoint")
+        ratios = [lengths[i]/p[i] for i in (0,2,4)]
+        if ratios[1]<=min(ratios[0],ratios[2]):
+            return invalid("EW-R01:wave3_not_strictly_longer")
+        if kind=="I":
+            if lo[3]<=hi[0]:
+                return invalid("EW-R01:wave1_wave4_overlap")
+            if q[5]<=q[3]:
+                subtype="touch" if q[5]==q[3] else "short"
+                if hi[4]>q[3]:
+                    subtype,status="terminal_extreme_differs","review_only"
+            else:
+                subtype="regular"
+        else:
+            if not q[0]<lo[3]<hi[0]:
+                return invalid("EW-R03:diagonal_overlap")
+            g0=line(1,3,t[2])-line(2,4,t[2])
+            g1=line(1,3,t[5])-line(2,4,t[5])
+            if min(g0,g1)<=0:
+                return invalid("EW-R03:crossed_wedge")
+            if g1<g0 and lengths[0]>lengths[2]>lengths[4] and lengths[1]>lengths[3]:
+                subtype="contracting"
+            elif g1>g0 and lengths[0]<lengths[2]<lengths[4] and lengths[1]<lengths[3]:
+                subtype="expanding"
+                if kind=="E":
+                    status="review_only"
+            else:
+                return invalid("EW-R03:wedge_shape")
+            if q[5]<=q[3]:
+                status="review_only"
+    elif kind=="Z":
+        if lo[1]<=q[0]:
+            return invalid("EW-R04:B_origin")
+        subtype="regular" if q[3]>q[1] else "short_C"
+        if subtype!="regular":
+            status="review_only"
+    elif kind=="F":
+        b=lengths[1]/lengths[0]
+        if b>=Fraction(9,10) and q[3]>q[1]:
+            subtype="expanded" if b>1 else "regular"
+        elif b>1 and q[0]<q[3]<q[1]:
+            subtype,status="running","review_only"
+        else:
+            subtype="unresolved"
+        if (q[2]>=q[0] and lo[1]<q[0]):
+            status="review_only"
+    elif kind=="T":
+        g0=line(1,3,t[2])-line(2,4,t[2])
+        g1=line(1,3,t[5])-line(2,4,t[5])
+        if min(g0,g1)<=0 or q[5]<=q[0] or any(
+                min(hi[i],hi[i+2])<=max(lo[i],lo[i+2]) for i in range(3)):
+            return invalid("EW-R06:triangle_geometry")
+        if q[3]<q[1] and q[2]<=q[4]<q[5]<q[3]:
+            subtype="barrier" if q[2]==q[4] else "contracting"
+        elif q[3]>q[1] and q[4]<q[2] and q[5]>q[3]:
+            subtype="expanding"
+        else:
+            return invalid("EW-R06:triangle_variant")
+    elif kind in ("MZ","CMB"):
+        if q[-1]<=q[0]:
+            return invalid("EW-R07:net_correction")
+        subtype="double" if n==3 else "triple"
+        if kind=="CMB" and n==5:
+            status="review_only"
+    return {"status":status,"subtype":subtype,"direction":"up" if sign>0 else "down",
+            "running_triangle":kind=="T" and q[2]<q[0]}
+
+
+def validate_pattern(kind, prices, children, parent_role=None, times=None, extrema=None, final=True):
+    result=geometry(kind,prices,times,extrema)
+    if result["status"]=="invalid":
+        return result
+    if allowed_parent(kind,parent_role) is False:
+        return {"status":"invalid","reason":"parent_role"}
+    if children is None:
+        return {**result,"status":"insufficient","reason":"child_evidence"}
+    if len(children)!=len(prices)-1 or not valid_children(kind,tuple(children),final):
+        return {"status":"invalid","reason":"EW-G:child_grammar"}
+    if kind=="I" and result["subtype"] in ("short","touch") and children[-1]!="I":
+        return {"status":"invalid","reason":"EW-R02:truncated_fifth_requires_impulse"}
+    if result["status"]=="review_only":
+        return result
+    return {**result,"status":"confirmed" if parent_role is not None else "insufficient",
+            "reason":None if parent_role is not None else "parent_role_unknown"}
+
+
+def parse_wave_grammar(bars, pivot_limit=45, budget=18000):
+    """Search coherent trees on a shared fine-pivot lattice, not independent labels."""
+    all_pivots=confirmed_pivots(bars,1)
+    pivots=all_pivots[-pivot_limit:]
+    examined=0
+    bounded=len(all_pivots)>pivot_limit
+    exhausted=False
+    def node(kind, indices, result, children):
+        points=[pivots[i] for i in indices]
+        return {"family":kind,"status":result["status"],"subtype":result["subtype"],
+                "direction":result["direction"],
+                "endpoints":[{"date":bars[x.index]["date"],"price":x.price,
+                              "confirmed_at":bars[x.confirmed_at]["date"]} for x in points],
+                "children":children}
+    @lru_cache(None)
+    def interval(a,b):
+        x,y=pivots[a],pivots[b]
+        interior=bars[x.index+1:y.index]
+        return (min([x.price,y.price]+[v["low"] for v in interior]),
+                max([x.price,y.price]+[v["high"] for v in interior]))
+    def partitions(a,b,n):
+        if n==1:
+            if (b-a)%2==1:
+                yield (a,b)
+            return
+        for mid in range(a+1,b-n+2,2):
+            for rest in partitions(mid,b,n-1):
+                yield (a,*rest)
+    @lru_cache(None)
+    def parse(kind,a,b,final=True):
+        nonlocal examined,exhausted
+        if exhausted or b-a<3 or (b-a)%2==0:
+            return None
+        best=None
+        for count in (3,5):
+            templates=child_templates(kind,count,final)
+            if not templates or count>b-a:
+                continue
+            for indices in partitions(a,b,count):
+                examined+=1
+                if examined>budget:
+                    exhausted=True
+                    return best
+                pts=[pivots[i] for i in indices]
+                result=geometry(kind,[x.price for x in pts],[x.index for x in pts],
+                                [interval(x,y) for x,y in pairwise(indices)])
+                if result["status"]=="invalid":
+                    continue
+                if b-a==count:
+                    if kind in ("MZ","CMB"):
+                        continue
+                    candidate=node(kind,indices,{**result,"status":"leaf_grain"},[])
+                    if best is None:
+                        best=candidate
+                    continue
+                if any(y-x<3 for x,y in pairwise(indices)):
+                    continue
+                for template in templates:
+                    choices=[]
+                    for j,((x,y),options) in enumerate(zip(pairwise(indices),template,strict=True)):
+                        # E is only allowed at the last action component of a compound correction.
+                        child_final=final and (kind not in ("MZ","CMB") or j==count-1)
+                        options=tuple(k for k in options if k!="E" or child_final)
+                        found=[c for k in options if (c:=parse(k,x,y,child_final)) is not None
+                               and c["status"]!="review_only"]
+                        if not found:
+                            break
+                        choices.append(found)
+                    if len(choices)!=count:
+                        continue
+                    for children in product(*choices):
+                        kinds=tuple(c["family"] for c in children)
+                        if not valid_children(kind,kinds,final):
+                            continue
+                        if kind=="I" and result["subtype"] in ("short","touch") and kinds[-1]!="I":
+                            continue
+                        candidate=node(kind,indices,{**result,"status":
+                            "review_only" if result["status"]=="review_only" else "recursive_pass"},list(children))
+                        if best is None or best["status"]=="leaf_grain":
+                            best=candidate
+                        if best["status"]=="recursive_pass":
+                            return best
+        return best
+    candidates=[]
+    for end in range(len(pivots)-1,max(-1,len(pivots)-4),-1):
+        # Most recent endpoints, short intervals first so children are reusable.
+        for start in range(end-3,-1,-2):
+            for kind in FAMILIES:
+                candidate=parse(kind,start,end)
+                if candidate:
+                    candidates.append(candidate)
+                if exhausted:
+                    break
+            if exhausted:
+                break
+        if exhausted:
+            break
+    candidates.sort(key=lambda c:(c["status"]!="recursive_pass",
+                                  c["status"]=="review_only"))
+    return {"profile":PROFILE,"pivot_radius":1,"pivot_count":len(pivots),
+            "search_bounded":bounded or exhausted,"partitions_examined":min(examined,budget),
+            "primary":None,"root_role":"unknown",
+            "candidates":candidates[:12],
+            "candidate_count":len(candidates),
+            "selection":"conditional_candidates_at_declared_leaf_grain"}

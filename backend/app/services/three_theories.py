@@ -15,6 +15,7 @@ from chan import (
 
 from app.indicators.chan_f1 import analyze_f1
 from app.indicators.elliott import confirmed_pivots, wave_analysis
+from app.indicators.elliott_grammar import parse_wave_grammar
 from app.indicators.elliott_top_down import top_down_analysis
 from app.indicators.gann import (
     gann_calendar_replay, gann_geometry, gann_swing_indicator, gann_timing_replay, price_time_squares,
@@ -245,6 +246,7 @@ def analyze_three_theories(
     # Price-structure calculations and the reference MACD are independent of volume.
     payload["chan"] = {**chan, "bi_standard": bi_standard, "signal_mode": "笔级候选"}
     payload["elliott"] = wave_analysis(bars)
+    payload["elliott_grammar"] = parse_wave_grammar(bars)
     period_counts = {period: payload["elliott"]}
     for other, lookback in (("month", 9000), ("week", 3000), ("day", 1100)):
         if other == period:
