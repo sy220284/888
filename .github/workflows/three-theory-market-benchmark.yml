@@ -1,0 +1,148 @@
+name: 三理论真实行情实测
+on:
+  push:
+    branches: [main, feat/three-theory-analysis, feat/three-theory-market-benchmark]
+    paths:
+      - 'backend/app/indicators/**'
+      - 'backend/app/services/three_theories.py'
+      - 'backend/app/services/theory_*.py'
+      - 'backend/tests/test_theory_market_benchmark.py'
+      - '.github/workflows/three-theory-market-benchmark.yml'
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: 快速回归 / 全市场年度 / 全市场季度（季度为高成本研究）
+        type: choice
+        options: [quick, annual, quarterly]
+        default: quick
+permissions:
+  contents: read
+concurrency:
+  group: three-theory-market-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      profile: ${{ steps.plan.outputs.profile }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - id: plan
+        env:
+          PROFILE: ${{ inputs.profile || 'quick' }}
+        run: |
+          set -euo pipefail
+          case "$PROFILE" in
+            quick) shards=1 ;;
+            annual) shards=96 ;;
+            quarterly) shards=256 ;;
+            *) exit 1 ;;
+          esac
+          echo "profile=$PROFILE" >> "$GITHUB_OUTPUT"
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "matrix=$(jq -nc --argjson n "$shards" '{shard:[range(0;$n)]}')" >> "$GITHUB_OUTPUT"
+  replay:
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 32
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    # GitHub draft release assets require push access. This job runs only for
+    # trusted repository pushes and explicit manual dispatch, never forks/PRs.
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PROFILE: ${{ needs.plan.outputs.profile }}
+      SHARDS: ${{ needs.plan.outputs.shards }}
+      SHARD: ${{ matrix.shard }}
+      ARCHIVE_SHA: c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v3
+      - name: 安装生产依赖并执行专项回归
+        working-directory: backend
+        run: |
+          uv sync --extra dev --frozen
+          if [[ "$SHARD" == 0 ]]; then
+            uv run --frozen pytest --noconftest tests/test_theory_market_benchmark.py -q
+          fi
+      - name: 下载888已归档的固定版本数据
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/market-input"
+          cd "$RUNNER_TEMP/market-input"
+          gh api "repos/$GITHUB_REPOSITORY/releases/467428771" | jq -e '.draft == true and .tag_name == "pr7-market-data-20261202"' > /dev/null
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/826222330" > qlib_bin.tar.gz
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/826223482" > qlib_bin.manifest.json
+          printf '%s  %s\n' "$ARCHIVE_SHA" qlib_bin.tar.gz e8be5856369eabce7b0dde0d394d63ec5b5ce7bfbeadee73594e7597ec5d928f qlib_bin.manifest.json | sha256sum --check
+          test "$(stat -c %s qlib_bin.tar.gz)" = 573855585
+          # The archive identity was already audited on upload; exact digest
+          # ensures this extraction receives that same trusted archive.
+          tar -xzf qlib_bin.tar.gz --no-same-owner --no-same-permissions
+      - name: 冻结观察日并运行真实行情分析
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/market-reports"
+          options=()
+          if [[ -f ../docs/three-theory-market-labels.jsonl ]]; then
+            options+=(--labels ../docs/three-theory-market-labels.jsonl)
+          fi
+          uv run --frozen python -m app.services.theory_market_benchmark run \
+            --data "$RUNNER_TEMP/market-input/qlib_bin" --profile "$PROFILE" \
+            --shards "$SHARDS" --shard "$SHARD" --archive-sha "$ARCHIVE_SHA" \
+            --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/market-reports/shard-$SHARD.json" "${options[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: theory-market-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/market-reports/shard-*.json
+          if-no-files-found: error
+          retention-days: 30
+  report:
+    if: always() && needs.plan.result == 'success'
+    needs: [plan, replay]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v3
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: theory-market-shard-*
+          path: reports
+      - name: 汇总并验证所有分片
+        working-directory: backend
+        run: |
+          uv sync --extra dev --frozen
+          uv run --frozen python -m app.services.theory_market_benchmark merge --reports ../reports --output ../benchmark-summary.json
+      - name: 汇总关键指标
+        if: always()
+        run: |
+          if test -f benchmark-summary.json; then
+            {
+              echo '### 三理论样本外历史实测（2021年以来 / 日线 / 截止日复权 / 5日）'
+              jq -r '"覆盖标的数: \(.assigned_symbols)\n\n执行统计: \(.coverage)"' benchmark-summary.json
+              echo '| 模块 | 拐点精确率 | 拐点召回率 | 方向正确率 | 动量基线 | 目标命中率 |'
+              echo '| --- | ---: | ---: | ---: | ---: | ---: |'
+              jq -r '.primary_holdout_daily_qfq_h5 | to_entries[] | select(.key != "consensus") | "| \(.key) | \(.value.point_precision // "无样本") | \(.value.point_recall // "无样本") | \(.value.direction_accuracy // "无样本") | \(.value.momentum_accuracy // "无样本") | \(.value.target_hit_rate // "无样本") |"' benchmark-summary.json
+              echo '方向为明确目标或延续研究代理；真实原著形态标签、历史数据版本、分钟行情不在本次自动确认范围内。'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: theory-market-summary
+          path: benchmark-summary.json
+          if-no-files-found: error
+          retention-days: 30
