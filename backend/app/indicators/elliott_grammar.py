@@ -202,7 +202,7 @@ def validate_pattern(kind, prices, children, parent_role=None, times=None, extre
 
 
 def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True, beam_width=4,
-                       confirmed_lattice=None, confirmed_events=None):
+                       confirmed_lattice=None, confirmed_events=None, interior_events=None, lattice_radius=1):
     """Search coherent trees on a shared fine-pivot lattice, not independent labels."""
     from app.indicators.elliott import confirmed_pivots, consolidate_pivots, pivot_events
 
@@ -230,7 +230,8 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         elif start.high == end.high:
             endpoint_status = "endpoint_direction_invalid"
         else:
-            interior = consolidate_pivots(p for p in events if start.index < p.index < end.index)
+            full_interior = consolidate_pivots(p for p in events if start.index < p.index < end.index)
+            interior = full_interior
             near_start = interior[0] if interior and interior[0].high == start.high else None
             near_end = interior[-1] if interior and interior[-1].high == end.high else None
 
@@ -242,6 +243,13 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             if exceeds(near_start, start) or exceeds(near_end, end):
                 endpoint_status = "anchored_extreme_overrun"
             else:
+                # Exact endpoints and full-resolution overrun checks remain
+                # unchanged even on a coarser candidate lattice. Every edge
+                # below is still checked against ALL intervening OHLC.
+                if interior_events is not None:
+                    interior = consolidate_pivots(p for p in interior_events if start.index < p.index < end.index)
+                    near_start = interior[0] if interior and interior[0].high==start.high else None
+                    near_end = interior[-1] if interior and interior[-1].high==end.high else None
                 pivots = [start, *interior[int(near_start is not None):len(interior) - int(near_end is not None)], end]
                 bounded = len(pivots) > pivot_limit
                 endpoint_status = "pivot_limit" if bounded else "insufficient_fine_pivots" if len(pivots) < 4 else "exact"
@@ -424,7 +432,16 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
          "partial_start": label(visit["partial_start"]) if visit["partial_start"] is not None else None}
         for end, visit in coverage.items()
     ]
-    return {"profile":PROFILE,"pivot_radius":1,"pivot_count":len(pivots),
+    if lattice_radius>1 and endpoint_query is not None:
+        def annotate(node):
+            return {**node,"status":"scale_geometry","lattice_radius":lattice_radius,
+                    "proof_scope":"hard_geometry_on_full_ohlc_finer_tree_unproved",
+                    "children":[annotate(child) for child in node["children"]]}
+        displayed=[annotate(node) for node in displayed if node["status"]!="review_only"]
+        bounded=True
+        if displayed:
+            endpoint_status="adaptive_scale_geometry"
+    return {"profile":PROFILE,"pivot_radius":lattice_radius,"pivot_count":len(pivots),
             "search_bounded":bounded or exhausted or beam_pruned,"partitions_examined":examined,
             "combinations_examined":combinations,"beam_width":beam_width,"beam_pruned":beam_pruned,
             "budget_exhausted":exhausted, "endpoint_status": endpoint_status,

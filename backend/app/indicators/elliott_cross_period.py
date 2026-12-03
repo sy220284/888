@@ -62,7 +62,7 @@ def reconcile_period(parent, period, daily_bars, searcher=None, *, mapped=None, 
                   parse_wave_grammar(daily_bars, endpoint_query=(a,b), families=kinds, final=child_final,
                                      pivot_limit=45, budget=4000))
         result["bounded"] |= search["search_bounded"]
-        eligible = [c for c in search["candidates"] if c["status"] in ("recursive_pass", "leaf_grain")]
+        eligible = [c for c in search["candidates"] if c["status"] in ("recursive_pass", "leaf_grain", "scale_geometry")]
         recursive_count = sum(c["status"] == "recursive_pass" for c in eligible)
         if finer_proof is not None:
             for candidate in eligible:
@@ -72,7 +72,9 @@ def reconcile_period(parent, period, daily_bars, searcher=None, *, mapped=None, 
         choices.append(eligible)
         result["legs"].append({"start": a, "end": b, "families": list(kinds),
                                "candidate_count": len(search["candidates"]),
-                               "recursive_count": recursive_count, "leaf_count": len(eligible) - recursive_count,
+                               "recursive_count": recursive_count, "leaf_count": sum(c["status"]=="leaf_grain" for c in eligible),
+                               "scaled_count":sum(c["status"]=="scale_geometry" for c in eligible),
+                               "lattice_radius":search.get("pivot_radius",1),
                                "endpoint_status": search.get("endpoint_status"), "search_bounded": search["search_bounded"],
                                "chosen": None,
                                "available_families": [c["family"] for c in eligible]})
@@ -83,6 +85,7 @@ def reconcile_period(parent, period, daily_bars, searcher=None, *, mapped=None, 
                       or (children[-1]["family"] == "I" and children[-1]["status"] == "recursive_pass")))
         children = max(legal, key=lambda group: (sum(proofs.get(id(c), {}).get("status") == "exact_direct_children" for c in group),
                                                  sum(c["status"] == "recursive_pass" for c in group),
+                                                 sum(c["status"] == "leaf_grain" for c in group),
                                                  sum(c["score"] for c in group)), default=None)
         if children is not None:
             for leg, child in zip(result["legs"],children,strict=True):
@@ -93,6 +96,7 @@ def reconcile_period(parent, period, daily_bars, searcher=None, *, mapped=None, 
             complete = all(c["status"] == "recursive_pass" for c in children)
             result["status"] = "exact_direct_children" if complete else "exact_endpoints_leaf_geometry"
             result["reason"] = ("shared_daily_endpoints_and_parent_grammar" if complete
+                                else "adaptive_scale_children_require_finer_proof" if any(c["status"]=="scale_geometry" for c in children)
                                 else "direct_children_match_parent_but_finer_subdivision_unproved")
             result["child_score"] = sum(c["score"] for c in children)/len(children)
             return result
@@ -136,6 +140,7 @@ def reconcile_candidates(candidates,period,daily_bars,budget=24000):
                  "partial_direct_children": 2}.get(result["status"], 3),
                 -sum(leg["recursive_count"] > 0 for leg in result["legs"]),
                 -sum(leg.get("leaf_count", 0) > 0 for leg in result["legs"]),
+                -sum(leg.get("scaled_count",0)>0 for leg in result["legs"]),
                 -result["joint_score"],result["candidate_index"])
     evaluated.sort(key=rank)
     best=dict(evaluated[0])
@@ -151,6 +156,7 @@ def reconcile_candidates(candidates,period,daily_bars,budget=24000):
 
 def _shared_search(bars, budget):
     events = list(pivot_events(bars, 1))
+    scales = {}
     remaining = budget
     cache = {}
 
@@ -160,11 +166,34 @@ def _shared_search(bars, budget):
         if key not in cache:
             if remaining <= 0:
                 return {"search_bounded": True, "candidates": [], "endpoint_status": "shared_budget_exhausted"}
-            parsed = parse_wave_grammar(
-                bars, endpoint_query=(a, b), families=kinds, final=final,
-                pivot_limit=45, budget=min(4000, remaining), confirmed_lattice=(), confirmed_events=events,
-            )
-            remaining -= parsed["partitions_examined"] + parsed["combinations_examined"]
+            query_budget=min(4000,remaining)
+            def query(radius, lattice=None):
+                nonlocal remaining,query_budget
+                parsed=parse_wave_grammar(
+                    bars,endpoint_query=(a,b),families=kinds,final=final,
+                    pivot_limit=45,budget=min(query_budget,remaining),confirmed_lattice=(),confirmed_events=events,
+                    **({"interior_events":lattice,"lattice_radius":radius} if radius>1 else {}),
+                )
+                spent=parsed["partitions_examined"]+parsed["combinations_examined"]
+                remaining-=spent
+                query_budget-=spent
+                return parsed
+            parsed=query(1)
+            # A fixed 45-pivot refusal cannot resolve multi-year legs. Search
+            # a coarser lattice without changing endpoints or full-OHLC hard
+            # rules. Keep these as conditional geometry, never fine proof.
+            if parsed.get("endpoint_status")=="pivot_limit":
+                for radius in (2,4,8,16,32):
+                    if remaining<=0 or query_budget<=0:
+                        break
+                    if radius not in scales:
+                        scales[radius]=list(pivot_events(bars,radius))
+                    trial=query(radius,scales[radius])
+                    if trial["candidates"]:
+                        parsed=trial
+                        break
+                    if trial.get("endpoint_status") not in ("pivot_limit","insufficient_fine_pivots","exact"):
+                        break
             cache[key] = parsed
         return cache[key]
 

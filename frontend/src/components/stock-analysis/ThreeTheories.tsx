@@ -109,6 +109,8 @@ const crossPeriodReasons: Record<string, string> = {
   parent_grammar_unavailable: '当前父浪缺少适用的子浪语法',
   shared_daily_endpoints_and_parent_grammar: '日线端点与整组父子浪语法已核对',
   direct_children_match_parent_but_finer_subdivision_unproved: '子浪几何吻合，更细部分未取得证明',
+  adaptive_scale_geometry:'固定端点的多尺度几何候选，细浪待证',
+  adaptive_scale_children_require_finer_proof:'多尺度子浪满足全行情价格规则，完整细浪树待证',
 }
 const adjacentStatuses: Record<string, string> = {
   exact_month_week_day: '月、周、日逐层吻合',
@@ -121,11 +123,11 @@ const f1OriginLimits: Record<string, string> = {
   archive_start: '从可用行情起点回放',
   minute_session: '以经日线核验的完整分钟会话为起点',
 }
-const grammarNames: Record<string, string> = { recursive_pass: '可观测递归语法通过', leaf_grain: '最细粒度价格结构', review_only: '研究待核' }
+const grammarNames: Record<string, string> = { recursive_pass: '可观测递归语法通过', leaf_grain: '最细粒度价格结构', scale_geometry:'多尺度几何 · 细浪待证', review_only: '研究待核' }
 function GrammarTree({ node }: { node: GrammarWave }) {
   return <details className="ml-1 border-l border-border pl-2 text-xs">
     <summary className="cursor-pointer">{familyNames[node.family] ?? node.family} · {node.subtype ?? '未分型'} · {grammarNames[node.status] ?? node.status}{node.score != null ? ` · 排序 ${(node.score*100).toFixed(1)}` : ""} · {node.endpoints[0]?.date}—{node.endpoints.at(-1)?.date}</summary>
-    <p className="text-muted">证据就绪 {node.confirmed_at} · 可用父位 {node.compatible_parent_roles.join(' / ')}</p>
+    <p className="text-muted">证据就绪 {node.confirmed_at}{node.lattice_radius ? ` · 搜索半径 ${node.lattice_radius}` : ""} · 可用父位 {node.compatible_parent_roles.join(' / ')}</p>
     <p>{node.endpoints.map(p => `${p.date} ${formatPrice(p.price)}`).join(' → ')}</p>
     {node.children.map((child, i) => <GrammarTree key={i} node={child} />)}
   </details>
@@ -167,7 +169,7 @@ function CrossPeriodEvidence({ evidence }: { evidence: NonNullable<TheoryResult[
       <p key={point.period_date}>{point.period_date} → {point.date ?? '实际转折日未唯一确定'} · {formatPrice(point.price)}</p>
     )}
     {evidence.legs.map(leg => <div key={leg.start.date}>
-      <p>{leg.start.date}—{leg.end.date} · {leg.recursive_count} 个递归候选 · {leg.leaf_count ?? 0} 个最细几何候选{leg.endpoint_status && crossPeriodReasons[leg.endpoint_status] && ` · ${crossPeriodReasons[leg.endpoint_status]}`}{leg.search_bounded && ' · 搜索范围受限'}</p>
+      <p>{leg.start.date}—{leg.end.date} · {leg.recursive_count} 个递归候选 · {leg.leaf_count ?? 0} 个最细几何候选{leg.scaled_count ? ` · ${leg.scaled_count} 个多尺度候选` : ""}{leg.endpoint_status && crossPeriodReasons[leg.endpoint_status] && ` · ${crossPeriodReasons[leg.endpoint_status]}`}{leg.search_bounded && ' · 搜索范围受限'}</p>
       {leg.chosen && <GrammarTree node={leg.chosen} />}
     </div>)}
   </details>

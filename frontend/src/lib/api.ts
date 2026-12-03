@@ -283,6 +283,7 @@ export interface WaveSubdivision {
 export interface GrammarWave {
   score?: number
   family: string; status: string; subtype: string | null; direction: string; confirmed_at: string
+  lattice_radius?: number; proof_scope?: string
   endpoints: { date: string; price: number; confirmed_at: string }[]
   compatible_parent_roles: string[]; children: GrammarWave[]
 }
@@ -329,6 +330,8 @@ interface TheoryCrossPeriodLeg {
   candidate_count: number
   recursive_count: number
   leaf_count?: number
+  scaled_count?: number
+  lattice_radius?: number
   endpoint_status?: string | null
   search_bounded?: boolean
   chosen: GrammarWave | null
