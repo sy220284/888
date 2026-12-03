@@ -154,3 +154,24 @@ def test_incremental_inclusion_matches_all_three_profiles_on_every_prefix():
         actual = analyze_f1(bars, standard)
         assert actual["segments"] == evidence
         assert actual["status"] == status
+
+
+def test_long_prefix_replay_matches_reference_and_reports_cold_cost():
+    from math import sin
+    from time import perf_counter
+
+    from app.indicators.chan_f1 import _structure_prefixes, analyze_f1
+    from app.indicators.chan_strokes import stroke_structure
+
+    rows = [{"dt": datetime(2016, 1, 1) + timedelta(days=i), "open": p,
+             "high": p + .2, "low": p - .2, "close": p, "volume": 1000.}
+            for i in range(2520) for p in [30 + 4 * sin(i / 4) + 3 * sin(i / 23) + i / 150]]
+    for standard in ("81", "106", "2007-09-18"):
+        for stop, incremental in enumerate(_structure_prefixes(rows, standard), 1):
+            if stop % 127 == 0 or stop == len(rows):
+                expected = stroke_structure(rows[:stop], standard)[2]
+                assert [b.to_dict() for b in incremental] == [b.to_dict() for b in expected]
+        for size in (600, 1260, 2520):
+            t = perf_counter()
+            result = analyze_f1(rows[:size], standard)
+            print(f"F1 cold {standard} {size}: {(perf_counter()-t)*1000:.1f} ms; {len(result['segments'])} segments")

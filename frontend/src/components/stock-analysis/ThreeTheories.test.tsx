@@ -41,9 +41,10 @@ it('queries a separate period and opens the requested theory with the same marke
     await act(async () => root.render(<QueryClientProvider client={client}>
       <ThreeTheories symbol="600000.SH" />
     </QueryClientProvider>))
-    await vi.waitFor(() => expect(fetchTheories).toHaveBeenCalledWith('600000.SH', { period: 'day' }))
+    await vi.waitFor(() => expect(fetchTheories).toHaveBeenCalledWith('600000.SH', { period: 'day', section: 'chan' }))
     const button = (name: string) => [...host.querySelectorAll('button')].find(el => el.textContent === name)!
     await act(async () => button('波浪理论').click())
+    await vi.waitFor(() => expect(fetchTheories).toHaveBeenLastCalledWith('600000.SH', { period: 'day', section: 'elliott' }))
     await act(async () => {
       await vi.waitFor(() => expect(host.textContent).toContain('锯齿 C 浪候选'))
     })
@@ -106,7 +107,9 @@ it('exposes the original-course decomposition, extension and square evidence', a
   }
   fetchTheories.mockResolvedValue(expanded)
   const client = new QueryClient()
-  client.setQueryData(QK.stockTheories('600000.SH', { period: 'day' }), expanded)
+  for (const section of ['chan', 'elliott', 'gann'] as const) {
+    client.setQueryData(QK.stockTheories('600000.SH', { period: 'day', section }), expanded)
+  }
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
   const click = async (name: string) => {

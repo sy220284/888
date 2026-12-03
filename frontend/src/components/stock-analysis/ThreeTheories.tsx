@@ -137,18 +137,22 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
   const [side, setSide] = useState<'low' | 'high'>('low')
   const [unitDraft, setUnitDraft] = useState('')
   const [anchorPicking, setAnchorPicking] = useState(false)
+  const request = { ...options, section: tab }
   const result = useQuery({
-    queryKey: QK.stockTheories(symbol, options),
-    queryFn: () => api.stockTheories(symbol, options),
+    queryKey: QK.stockTheories(symbol, request),
+    queryFn: () => api.stockTheories(symbol, request),
     staleTime: 60_000,
   })
   const data = result.data
   const wave = data?.elliott[scenario]
   const gann = data?.gann
   const chan = data?.chan
-  const currentMovements = chan?.f1?.levels[0]?.movements.length ?? 0
+  const currentMovements = data?.overview?.f1_count ?? chan?.f1?.levels[0]?.movements.length ?? 0
   const cross = data?.elliott_cross_period
-  const gannSession = data?.gann_calendar_replay?.session
+  const crossStatus = data?.overview?.cross_status ?? cross?.status
+  const adjacentStatus = data?.overview?.adjacent_status ?? cross?.adjacent_period?.status
+  const gannSession = data?.overview?.gann_session ?? data?.gann_calendar_replay?.session
+  const gannAnchor = data?.overview?.gann_anchor ?? gann?.anchor
   const chart = useMemo(() => {
     const intraday = data?.period === 'minute'
     const series: PlotSeries[] = [{
@@ -278,13 +282,13 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               {currentMovements > 0 ? `${currentMovements} 段最低层走势按回放起点条件确认` : '完整走势待证'}
             </dd></div>
             <div><dt className="font-medium">波浪结构</dt><dd className="text-muted">
-              {cross?.adjacent_period?.status === 'exact_month_week_day' ? adjacentStatuses.exact_month_week_day
-                : cross ? crossPeriodStatuses[cross.status]
-                  : `${data.elliott_grammar?.candidates.length ?? data.elliott.length} 套候选数浪`}
+              {adjacentStatus === 'exact_month_week_day' ? adjacentStatuses.exact_month_week_day
+                : crossStatus ? crossPeriodStatuses[crossStatus]
+                  : `${data.overview?.elliott_count ?? data.elliott_grammar?.candidates.length ?? data.elliott.length} 套候选数浪`}
             </dd></div>
             <div><dt className="font-medium">江恩窗口</dt><dd className="text-muted">
               {gannSession?.samples ? `交易日命中 ${gannSession.hits}/${gannSession.samples} · 对照 ${gannSession.baseline_hits}/${gannSession.samples}`
-                : gann ? `锚点 ${gann.anchor.date} · ${formatPrice(gann.anchor.price)}` : '窗口证据待补'}
+                : gannAnchor ? `锚点 ${gannAnchor.date} · ${formatPrice(gannAnchor.price)}` : '窗口证据待补'}
             </dd></div>
           </dl>
           {data.provenance && <details className="space-y-1 break-all text-xs text-muted">

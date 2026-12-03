@@ -508,3 +508,35 @@ def analyze_three_theories(
             ),
         )
     return payload
+
+
+def theory_response_section(payload: dict, section: str) -> dict:
+    """Project evidence without altering computations or dropping common provenance."""
+    if section == "all":
+        return payload
+    if section not in ("chan", "elliott", "gann", "summary"):
+        raise ValueError("未知三理论详情类型")
+    chan = payload["chan"] or {}
+    f1 = chan.get("f1") or {}
+    levels = f1.get("levels", [])
+    grammar = payload["elliott_grammar"]
+    cross = payload["elliott_cross_period"] or {}
+    adjacent = cross.get("adjacent_period") or {}
+    gann = payload["gann"] or {}
+    session = (payload["gann_calendar_replay"] or {}).get("session") or {}
+    result = dict(payload)
+    result["section"] = section
+    result["overview"] = {
+        "f1_count": len(levels[0]["movements"]) if levels else 0,
+        "elliott_count": len(grammar["candidates"]) if grammar is not None else len(payload["elliott"]),
+        "cross_status": cross.get("status"),
+        "adjacent_status": adjacent.get("status"),
+        "gann_anchor": gann.get("anchor"),
+        "gann_session": {key: session[key] for key in ("samples", "hits", "baseline_hits") if key in session},
+    }
+    for key in payload:
+        owner = next((name for name in ("chan", "elliott", "gann")
+                      if key == name or key.startswith(name + "_")), None)
+        if owner is not None and owner != section:
+            result[key] = [] if key == "elliott" else None
+    return result

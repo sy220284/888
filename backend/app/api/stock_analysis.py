@@ -28,7 +28,7 @@ from app.market_time import cn_now, cn_today
 from app.services import stock_reports
 from app.services.ndjson_heartbeat import with_heartbeat
 from app.services.stock_analyzer import analyze_stock_stream
-from app.services.three_theories import Period, analyze_three_theories
+from app.services.three_theories import Period, analyze_three_theories, theory_response_section
 from app.services.shared_work import WorkBusyError
 
 logger = logging.getLogger(__name__)
@@ -166,18 +166,20 @@ def get_theories(
     verify_intraday: bool = False,
     minutes: int = Query(5, ge=1, le=60),
     session_count: int = Query(10, ge=1, le=20),
+    section: Literal["all", "summary", "chan", "elliott", "gann"] = "all",
 ):
     if minutes not in (1, 5, 15, 30, 60):
         raise HTTPException(422, "分钟周期须为 1、5、15、30 或 60")
     if (anchor is None) != (anchor_side is None):
         raise HTTPException(422, "锚点日期与高低点类型必须同时填写")
     try:
-        return analyze_three_theories(
+        payload = analyze_three_theories(
             request.app.state.repo, symbol, period, cn_now(), as_of=as_of,
             anchor=anchor, side=anchor_side, unit=price_per_bar, bi_standard=bi_standard,
             price_basis=price_basis, verify_intraday=verify_intraday,
             minutes=minutes, session_count=session_count,
         )
+        return theory_response_section(payload, section)
     except WorkBusyError as exc:
         raise HTTPException(503, str(exc), headers={"Retry-After": "1"}) from exc
     except ValueError as exc:

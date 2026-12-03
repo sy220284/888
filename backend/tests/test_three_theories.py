@@ -351,3 +351,29 @@ def test_all_periods_share_confirmed_nontrading_evidence(monkeypatch):
     truncated = analyze_three_theories(repo, "600000.SH", "day", now)
     assert len(truncated["bars"]) < 40
     assert truncated["daily_coverage"]["missing_count"] == 1
+
+
+def test_section_projection_preserves_provenance_and_selected_detail(monkeypatch):
+    monkeypatch.setattr("app.api.stock_analysis.cn_now", lambda: NOW)
+    app = FastAPI()
+    app.state.repo = Repo()
+    app.include_router(router)
+    client = TestClient(app)
+    path = "/api/stock-analysis/theories"
+    params = {"symbol": "600000.SH", "period": "day"}
+    full = client.get(path, params=params)
+    assert full.status_code == 200
+    data = full.json()
+    for section in ("summary", "chan", "elliott", "gann"):
+        response = client.get(path, params={**params, "section": section})
+        assert response.status_code == 200, response.text
+        part = response.json()
+        assert part["section"] == section
+        assert part["provenance"] == data["provenance"]
+        assert part["bars"] == data["bars"]
+        assert len(response.content) < len(full.content)
+        assert part["overview"]["elliott_count"] == len(data["elliott_grammar"]["candidates"])
+        for key in ("chan", "elliott", "gann"):
+            assert part[key] == (data[key] if key == section else [] if key == "elliott" else None)
+        print(f"section {section}: {len(response.content)} bytes / full {len(full.content)} bytes")
+    assert client.get(path, params={**params, "section": "unknown"}).status_code == 422

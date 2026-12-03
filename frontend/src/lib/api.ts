@@ -252,6 +252,7 @@ export interface LevelSeries {
 
 export type TheoryPeriod = 'day' | 'week' | 'month' | 'minute'
 export interface TheoryRequest {
+  section?: 'all' | 'summary' | 'chan' | 'elliott' | 'gann'
   period: TheoryPeriod
   minutes?: 1 | 5 | 15 | 30 | 60
   session_count?: number
@@ -364,6 +365,8 @@ interface TheoryCrossPeriod {
 }
 
 export interface TheoryResult {
+  section?: TheoryRequest['section']
+  overview?: { f1_count: number; elliott_count: number; cross_status: string | null; adjacent_status: string | null; gann_anchor: { date: string; price: number } | null; gann_session: { samples?: number; hits?: number; baseline_hits?: number } }
   provenance?: { input_bars_sha256: string; raw_daily_sha256: string; visible_sessions_sha256: string
     observed_rows: number; source_daily_rows: number; first_bar: string | null; last_bar: string | null }
   daily_coverage?: { status: string; calendar_start: string | null; missing_count: number; missing_dates: string[]; nontrading_count?: number; nontrading_dates?: string[]; calendar_prefix_unverified?: boolean }

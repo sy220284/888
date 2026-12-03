@@ -26,7 +26,7 @@ from chan import (
 )
 from chan.recurse import _level_up_traced
 
-from app.indicators.chan_strokes import stroke_structure
+from app.indicators.chan_strokes import advance_stroke
 
 
 def _segment_id(segment):
@@ -191,6 +191,8 @@ def analyze_movement_levels(base, inputs, max_levels=8):
 def _structure_prefixes(raw, standard):
     """Update the unstable tail using the pinned upstream inclusion and fractal rules."""
     groups, fractals, aligned_ma = [], [], []
+    strokes = []
+    checkpoints = [(None, 0, None)]
     averages = sma_series([bar["close"] for bar in raw], 5) if standard == "106" else None
     for index, bar in enumerate(raw):
         # Only the last group may merge. Its preceding group supplies direction.
@@ -206,14 +208,23 @@ def _structure_prefixes(raw, standard):
         unstable_from = max(1, len(groups) - (3 if len(tail) > len(suffix) else 2))
         while fractals and fractals[-1].bar_index >= unstable_from:
             fractals.pop()
+        # The stable fractal prefix retains its exact stroke state. Roll back
+        # the tentative tail before advancing only the changed fractals.
+        stable = len(fractals)
+        last, count, final = checkpoints[stable]
+        del checkpoints[stable + 1:]
+        del strokes[count:]
+        if count:
+            strokes[-1] = final
+        if averages is not None:
+            aligned_ma[changed_from:] = [averages[group.elements[-1]] for group in tail]
         offset = unstable_from - 1
         for fx in find_fxs(groups[offset:]):
             fx.bar_index += offset
             fractals.append(fx)
-        if averages is not None:
-            aligned_ma[changed_from:] = [averages[group.elements[-1]] for group in tail]
-        yield stroke_structure(raw, standard, groups=groups, fractals=fractals,
-                               ma5=aligned_ma if averages is not None else None)[2]
+            last = advance_stroke(raw, standard, groups, aligned_ma, strokes, last, fx)
+            checkpoints.append((last, len(strokes), strokes[-1] if strokes else None))
+        yield list(strokes)
 
 
 def analyze_f1(inputs, bi_standard="81", final_segments=None):
@@ -240,6 +251,10 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None):
                 segments = final_segments
             elif signature != previous:
                 segments = [segment for segment in find_xds(visible) if segment.complete]
+            elif i != len(inputs) - 1:
+                # An unchanged visible stroke prefix cannot change XD or its
+                # first observed confirmation date. Avoid revalidating it.
+                continue
             previous = signature
             yield inputs[i]["dt"], segments
     base, segments, status = freeze_f1(batches())

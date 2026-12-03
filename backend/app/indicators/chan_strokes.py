@@ -13,6 +13,7 @@ from chan import (
     validate_bars,
 )
 from chan.analysis import AnalysisResult
+from chan.bi import _touch_ma5
 from chan.bc import find_pan_bc, find_trend_bc, macd_series
 from chan.bs import find_buy_points, find_sell_points
 from chan.xd import find_xds
@@ -32,35 +33,49 @@ def stroke_structure(raw, standard: BiStandard, *, groups=None, fractals=None, m
         return groups, fractals, find_bis(groups, fractals, standard=standard, ma5=ma5)
 
     strokes = []
-    if not fractals:
-        return groups, fractals, strokes
-
-    # At equal prices use the earliest original extremum. For a later end,
-    # this also prevents a repeated price from inventing extra separation.
-    def source_index(fractal):
-        column = "high" if fractal.kind == "top" else "low"
-        return next(i for i in groups[fractal.bar_index].elements if raw[i][column] == fractal.value)
-
-    last = fractals[0]
-    for current in fractals[1:]:
-        if current.kind == last.kind:
-            further = current.value > last.value if current.kind == "top" else current.value < last.value
-            if further:
-                if strokes:
-                    previous = strokes[-1]
-                    strokes[-1] = BI(previous.direction, previous.fx_a, current,
-                                     previous.start_index, current.bar_index)
-                last = current
-            continue
-        # The two triples need disjoint merged bars. Three intervening raw
-        # bars are counted from the price extrema, not from merged labels.
-        if current.bar_index - last.bar_index < 3 or source_index(current) - source_index(last) < 4:
-            continue
-        direction = "up" if current.kind == "top" else "down"
-        if (current.value > last.value if direction == "up" else current.value < last.value):
-            strokes.append(BI(direction, last, current, last.bar_index, current.bar_index))
-            last = current
+    last = None
+    for current in fractals:
+        last = advance_stroke(raw, standard, groups, ma5, strokes, last, current)
     return groups, fractals, strokes
+
+
+def advance_stroke(raw, standard, groups, ma5, strokes, last, current):
+    """Reversible transition of the pinned 1.2.6 find_bis state.
+
+    Replace, rather than mutate, a trailing BI so a prior observation can be
+    restored exactly. 81/106 full construction still uses upstream find_bis
+    as an independent prefix oracle; the new-stroke profile shares this rule.
+    """
+    if last is None:
+        return current
+    if current.kind == last.kind:
+        further = current.value > last.value if current.kind == "top" else current.value < last.value
+        if further:
+            if strokes and strokes[-1].fx_b is last:
+                previous = strokes[-1]
+                strokes[-1] = BI(previous.direction, previous.fx_a, current,
+                                 previous.start_index, current.bar_index)
+            return current
+        return last
+    start, end = last.bar_index, current.bar_index
+    direction = "up" if current.kind == "top" else "down"
+    if end - start < (4 if standard == "81" else 3):
+        return last
+    if not (current.value > last.value if direction == "up" else current.value < last.value):
+        return last
+    if standard == "106":
+        if start < 1 or end + 1 >= len(groups) or not _touch_ma5(groups, ma5, start, end, direction):
+            return last
+    elif standard == "2007-09-18":
+        # Equal extrema use the earliest raw source, exactly as the full profile.
+        def source_index(fractal):
+            column = "high" if fractal.kind == "top" else "low"
+            return next(i for i in groups[fractal.bar_index].elements if raw[i][column] == fractal.value)
+
+        if source_index(current) - source_index(last) < 4:
+            return last
+    strokes.append(BI(direction, last, current, start, end))
+    return current
 
 
 def analyze_chan_profile(bars, bi_standard: BiStandard):
