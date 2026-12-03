@@ -52,17 +52,25 @@ class Archive:
             start, values = fields[key]
             return values[i-start] if start <= i < start+len(values) else float("nan")
         rows, events = [], []
+        self.last_diagnostics = {"missing_price_slots":0,"invalid_price_slots":0,"unknown_volume_slots":0}
         previous = None
         for i in range(min(x[0] for x in fields.values()), max(x[0]+len(x[1]) for x in fields.values())):
             values = {k: at(k, i) for k in FIELDS}
             factor = values.pop("factor")
             volume = values.pop("volume")
+            if all(math.isnan(x) for x in values.values()):
+                self.last_diagnostics["missing_price_slots"]+=1
+                continue
             if not all(math.isfinite(x) and x > 0 for x in values.values()) or not math.isfinite(factor) or factor <= 0:
+                self.last_diagnostics["invalid_price_slots"]+=1
                 continue
             day = self.sessions[i]
             prices = {k: v/factor for k,v in values.items()}
             if not prices["low"] <= min(prices["open"], prices["close"]) <= max(prices["open"], prices["close"]) <= prices["high"]:
+                self.last_diagnostics["invalid_price_slots"]+=1
                 continue
+            if not math.isfinite(volume) or volume<0:
+                self.last_diagnostics["unknown_volume_slots"]+=1
             # Rounding the ratio would create artificial corporate actions.
             # A relative 1e-6 threshold ignores float32 quantization only.
             if previous is None:

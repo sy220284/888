@@ -85,4 +85,28 @@ def test_labels_and_time_splits(tmp_path):
     assert not load_labels(None)
     p=tmp_path/"labels.jsonl"
     p.write_text('{"symbol":"600519.SH","period":"day","cutoff":"2024-06-28","acceptable_elliott_patterns":["五浪推动"],"reviewer":"independent","evidence":"reviewed chart"}\n')
-    assert load_labels(p)[("600519.SH","day",date(2024,6,28))]=={"五浪推动"}
+    assert load_labels(p)[("600519.SH","day",date(2024,6,28))]=={"elliott":{"五浪推动"}}
+
+
+def test_direction_uses_actual_observation_close():
+    m=Counter()
+    bars=[{"close":10,"high":11,"low":9} for _ in range(20)]
+    direction_eval(m,1,bars,[{"close":11,"high":12,"low":10}],origin_close=12)
+    assert m["direction_correct"]==0
+    direction_eval(m,0,bars,[{"close":11,"high":12,"low":10}],origin_close=12)
+    assert m["direction_abstained"]==1
+    assert rates(m)["direction_coverage"]==.5
+
+
+def test_target_uses_daily_path_and_observation_price():
+    m=Counter()
+    bars=[{"close":10,"high":11,"low":9} for _ in range(20)]
+    target_eval(m,12,9,1,bars,[{"close":11,"high":13,"low":10},{"close":9,"high":11,"low":8}],origin_close=11)
+    assert m["target_before_invalid"]==1
+    assert m["target_same_bar_unknown"]==0
+
+
+def test_missing_partial_week_stops_outcome(tmp_path):
+    archive,days=fixture_archive(tmp_path)
+    rows,events=archive.load("SH600519")
+    assert observed_and_future([rows[0],rows[1],rows[3]],events,days[1],"raw",days,"week")==[]

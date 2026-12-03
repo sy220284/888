@@ -113,6 +113,9 @@ def assess_points(payload, metrics):
                   "point_price_relative_abs_sum":sum(abs(a[2]/b[2]-1) for a,b in matches),
                   "confirmation_delay_count":sum(a[3] is not None for a,b in matches),
                   "confirmation_delay_sum":sum(a[3] for a,b in matches if a[3] is not None)})
+        chronological=sorted(matches,key=lambda pair:pair[1][0])
+        intervals=[abs((b[0][0]-a[0][0])-(b[1][0]-a[1][0])) for a,b in zip(chronological,chronological[1:]) if a[1][1]!=b[1][1]]
+        m.update({"cycle_interval_n":len(intervals),"cycle_interval_error_sum":sum(intervals)})
         m["observations"]+=1
     return swing
 
@@ -139,7 +142,7 @@ def target_eval(m, target, invalid, direction, bars, future, origin_close=None):
     if not future or not math.isfinite(target):
         return
     close=bars[-1]["close"] if origin_close is None else origin_close
-    if direction*(target-close)<=0:
+    if direction*(target-close)<=0 or invalid is not None and direction*(close-invalid)<=0:
         return
     ranges=[max(b["high"]-b["low"],abs(b["high"]-a["close"]),abs(b["low"]-a["close"])) for a,b in zip(bars[-15:-1],bars[-14:])]
     atr=sum(ranges)/len(ranges) if ranges else 0
@@ -219,6 +222,17 @@ def evaluate(payload, future, all_daily, metrics, labels=None, *, origin_close=N
             target_eval(metrics["elliott"],target,w.get("invalidation"),ed,bars,target_path,close)
     for name,d in (("chan",cd),("elliott",ed),("gann",gd)):
         direction_eval(metrics[name],d,bars,future,close)
+    # Explicit recent buy/sell candidates are a separate Chan prediction
+    # score. The cutoff is when the candidate is observed, never its pivot date.
+    recent=day(bars[-min(5,len(bars))]["date"])
+    signals=[(day(p["dt"]),d) for key,d in (("buy_points",1),("sell_points",-1))
+             for p in chan.get(key,[]) if recent<=day(p["dt"])<=day(payload["cutoff"])]
+    latest=max((d for d,_ in signals),default=None)
+    sides={s for d,s in signals if d==latest}
+    signal=next(iter(sides)) if len(sides)==1 else 0
+    signal_score=Counter()
+    direction_eval(signal_score,signal,bars,future,close)
+    metrics["chan"].update({"signal_"+k:v for k,v in signal_score.items()})
     if cd and ed and gd:
         # Paired on exactly the same observations; ties/abstentions counted.
         consensus=cd if cd==ed==gd else 0
@@ -253,6 +267,8 @@ def rates(m):
         ("mean_point_time_error_bars","point_time_abs_sum","point_matched"),
         ("mean_point_price_relative_error","point_price_relative_abs_sum","point_matched"),
         ("mean_confirm_delay_bars","confirmation_delay_sum","confirmation_delay_count"),
+        ("mean_cycle_interval_error_bars","cycle_interval_error_sum","cycle_interval_n"),
+        ("signal_direction_accuracy","signal_direction_correct","signal_direction_n"),("signal_direction_coverage","signal_direction_n","signal_direction_outcome_n"),
         ("direction_accuracy","direction_correct","direction_n"),("direction_coverage","direction_n","direction_outcome_n"),("momentum_accuracy","momentum_correct","direction_n"),
         ("always_up_accuracy","always_up_correct","direction_n"),
         ("target_hit_rate","target_hit","target_n"),("atr_target_hit_rate","atr_target_hit","target_n"),

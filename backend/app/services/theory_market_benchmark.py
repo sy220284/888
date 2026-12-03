@@ -37,32 +37,40 @@ def observation_dates(sessions, profile):
         return [max(d for d in sessions if d<=date.fromisoformat(s)) for s in ("2014-12-31","2019-12-31","2024-06-28")]
     # Frozen quarterly or annual grid. No selection on realized price.
     groups=groupby(sessions,key=lambda d:(d.year,(d.month-1)//3 if profile=="quarterly" else 0))
-    return [days[-1] for _,g in groups if (days:=list(g)) and 2003<=days[-1].year<=2025]
+    return [days[-1] for _,g in groups if (days:=list(g))
+            and days[-1].year>=2000 and period_key(days[-1],"month") != period_key(sessions[-1],"month")
+            and (days[-1].year<2026 or profile=="quarterly" and days[-1].month<=9)]
+
+
+def future_daily(rows, events, cutoff, basis, sessions):
+    # Only the evaluator receives future factor events. The origin remains the
+    # raw close at cutoff in either basis. Unknown gaps stop outcome evaluation.
+    factor=1.0
+    changes={e["trade_date"]:e["ex_factor"] for e in events if e["trade_date"]>cutoff}
+    by_day={r["date"]:r for r in rows}
+    result=[]
+    for d in sessions[bisect_left(sessions,cutoff)+1:]:
+        if d not in by_day:
+            break
+        factor*=changes.get(d,1.0)
+        r=by_day[d]
+        scale=factor if basis=="qfq" else 1.0
+        result.append({**r,**{k:r[k]*scale for k in ("open","high","low","close")}})
+    return result
 
 
 def observed_and_future(rows, events, cutoff, basis, sessions, period):
-    # Outcome prices use future events ONLY in the evaluator. Normalize future
-    # and past to the raw close scale at cutoff; the production input is separate.
-    factor=1.0
-    event_iter=iter(e for e in events if e["trade_date"]>cutoff)
-    next_event=next(event_iter,None)
-    output=[]
-    for r in rows:
-        if r["date"]<=cutoff:
-            continue
-        while next_event and next_event["trade_date"]<=r["date"]:
-            factor*=next_event["ex_factor"]
-            next_event=next(event_iter,None)
-        scale=factor if basis=="qfq" else 1.0
-        output.append({**r,**{k:r[k]*scale for k in ("open","high","low","close")}})
+    # Evaluate the requested number of next *complete* chart periods, while
+    # retaining the daily path from the observation date for target/stop order.
+    daily=future_daily(rows,events,cutoff,basis,sessions)
+    by_day={r["date"]:r for r in daily}
     after=[d for d in sessions if d>cutoff]
-    by_day={r["date"]:r for r in output}
-    # Never bridge unknown missing or suspended days. Do not assume a missing
-    # session is a valid trade, or make a partially populated week/month a bar.
     future=[]
     for key,group in groupby(after,key=lambda d:period_key(d,period)):
         dates=list(group)
         if key==period_key(cutoff,period):
+            if any(d not in by_day for d in dates):
+                break
             continue
         if dates[-1]==sessions[-1] and period!="day":
             break
@@ -84,15 +92,25 @@ def load_labels(path):
                 continue
             r=json.loads(line)
             key=(r["symbol"],r["period"],date.fromisoformat(r["cutoff"]))
-            if key in labels or not r.get("acceptable_elliott_patterns") or not r.get("reviewer") or not r.get("evidence"):
+            categories={}
+            for name,field in (("chan","acceptable_chan_movements"),("elliott","acceptable_elliott_patterns"),("gann","acceptable_gann_trends")):
+                if field in r:
+                    values=r[field]
+                    if not isinstance(values,list) or not values or any(not isinstance(v,str) or not v for v in values):
+                        raise ValueError("invalid shape label list")
+                    categories[name]=set(values)
+            if key in labels or not categories or not r.get("reviewer") or not r.get("evidence"):
                 raise ValueError("invalid independent manual label")
-            labels[key]=set(r["acceptable_elliott_patterns"])
+            labels[key]=categories
     return labels
 
 
 def run(args):
     archive=Archive(args.data)
     labels=load_labels(args.labels)
+    label_sha=sha256(Path(args.labels).read_bytes()).hexdigest() if args.labels else None
+    market_rows,_=archive.load("SH000001") if "SH000001" in archive.instruments else ([],[])
+    market_dates=[r["date"] for r in market_rows]
     symbols=sorted(archive.instruments)
     if args.profile=="quick":
         symbols=[s for s in QUICK if s in archive.instruments]
@@ -111,6 +129,7 @@ def run(args):
             coverage["load_error"]+=1
             errors.append({"symbol":symbol,"error":str(exc)[:200]})
             continue
+        coverage.update(archive.last_diagnostics)
         rowdates=[r["date"] for r in rows]
         coverage["symbols_loaded"]+=1
         for cutoff in dates:
@@ -119,6 +138,11 @@ def run(args):
                 coverage["ineligible_cutoffs"]+=1
                 continue
             repo=ReplayRepo(symbol,rows,events,cutoff)
+            market_pos=bisect_left(market_dates,cutoff)
+            regime="unknown"
+            if market_pos>=60 and market_pos<len(market_rows) and market_dates[market_pos]==cutoff:
+                ret=market_rows[market_pos]["close"]/market_rows[market_pos-60]["close"]-1
+                regime="up" if ret>=.10 else "down" if ret<=-.10 else "range"
             # The future slice never enters the production service; only the
             # independent evaluator sees it after the payload is frozen.
             for basis in BASIS:
@@ -134,43 +158,38 @@ def run(args):
                         # Daily timing reference: only actual contiguous sessions
                         # around cutoff, with qfq factors anchored at cutoff.
                         future=observed_and_future(rows,events,cutoff,basis,archive.sessions,period)
-                        # Avoid measuring the same date from a partial period as
-                        # a new forecast; require a closed period at the cutoff.
-                        if period_key(date.fromisoformat(payload["bars"][-1]["date"][:10]),period)!=period_key(cutoff,period):
-                            coverage["unfinished_period"]+=1
+                        last=date.fromisoformat(payload["bars"][-1]["date"][:10])
+                        # Retain the last closed chart even if the current week
+                        # or month is unfinished. Score from the actual cutoff
+                        # close, not from a stale chart close.
+                        origin_close=rows[pos]["close"]
+                        if last!=cutoff:
+                            coverage["older_closed_chart"]+=1
+                        # A valid daily prediction cannot use a stale daily bar.
+                        if period=="day" and last!=cutoff:
+                            coverage["stale_daily"]+=1
                             continue
+                        path=future_daily(rows,events,cutoff,basis,archive.sessions)
                         timing_daily=[]
                         if period=="day":
-                            past=[{**b,"date":date.fromisoformat(b["date"][:10])} for b in payload["bars"]]
-                            # Timing reference uses actual raw OHLC for raw runs;
-                            # qfq outcome prices include future factors only here.
-                            # 60-session prediction horizon needs 71 sessions.
-                            after=[d for d in archive.sessions if d>cutoff][:72]
-                            by_day={r["date"]:r for r in rows}
-                            cumulative=1.0
-                            changes={e["trade_date"]:e["ex_factor"] for e in events if e["trade_date"]>cutoff}
-                            timing_daily=list(past)
-                            for d in after:
-                                if d not in by_day: break
-                                cumulative*=changes.get(d,1.0)
-                                r=by_day[d]
-                                scale=cumulative if basis=="qfq" else 1.0
-                                timing_daily.append({**r,**{k:r[k]*scale for k in ("open","high","low","close")}})
+                            timing_daily=[{**b,"date":date.fromisoformat(b["date"][:10])} for b in payload["bars"]]+path[:72]
                         for horizon in HORIZONS:
-                            key=f"{split(cutoff)}|{period}|{basis}|{horizon}|{source[:2]}"
+                            key=f"{split(cutoff)}|{period}|{basis}|{horizon}|{source[:2]}|{regime}"
                             metrics=groups[key]
-                            evaluate(payload,future[:horizon] if len(future)>=horizon else [],timing_daily,metrics,
-                                     labels.get((symbol,period,cutoff)))
+                            outcome=future[:horizon] if len(future)>=horizon else []
+                            target_path=[r for r in path if r["date"]<=outcome[-1]["date"]] if outcome else []
+                            evaluate(payload,outcome,timing_daily,metrics,
+                                     labels.get((symbol,period,cutoff)),origin_close=origin_close,target_path=target_path)
                             coverage["evaluated"]+=1
-                            if len(future)<horizon:
+                            if not outcome:
                                 coverage["outcome_unavailable"]+=1
                         coverage["successful"]+=1
                     except (ValueError,KeyError,TypeError,ArithmeticError) as exc:
                         coverage["analysis_error"]+=1
                         errors.append({"symbol":symbol,"cutoff":cutoff.isoformat(),"period":period,"basis":basis,"error":str(exc)[:200]})
-    result={"schema":1,"profile":args.profile,"shard":args.shard,"shards":args.shards,"archive_sha256":args.archive_sha,
+    result={"schema":2,"profile":args.profile,"shard":args.shard,"shards":args.shards,"archive_sha256":args.archive_sha,
             "commit":args.commit,"coverage":dict(coverage),"assigned_symbols":len(assigned),
-            "label_records":len(labels),"metrics":{k:{name:dict(m) for name,m in v.items()} for k,v in groups.items()},
+            "label_records":len(labels),"label_sha256":label_sha,"metrics":{k:{name:dict(m) for name,m in v.items()} for k,v in groups.items()},
             "errors":errors[:100],"scope":"retrospective current archive; no historical publication vintages; no intraday"}
     Path(args.output).write_text(json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2)+"\n")
     print(json.dumps({"shard":args.shard,"coverage":dict(coverage),"assigned_symbols":len(assigned)},ensure_ascii=False))
@@ -184,7 +203,7 @@ def merge(args):
     if not reports:
         raise ValueError("no shard reports")
     first=reports[0]
-    identity=("schema","profile","archive_sha256","commit","shards")
+    identity=("schema","profile","archive_sha256","commit","shards","label_sha256")
     if any(any(r[k]!=first[k] for k in identity) for r in reports) or sorted(r["shard"] for r in reports)!=list(range(first["shards"])):
         raise ValueError("missing, duplicate, or inconsistent shards")
     coverage=Counter()
@@ -212,6 +231,30 @@ def merge(args):
         raise SystemExit("benchmark incomplete")
 
 
+def compare(args):
+    old=json.loads(Path(args.baseline).read_text())
+    new=json.loads(Path(args.current).read_text())
+    for key in ("schema","profile","archive_sha256","label_sha256","shards","assigned_symbols"):
+        if old[key]!=new[key]:
+            raise ValueError(f"incomparable benchmark: {key}")
+    fields=("point_precision","point_recall","mean_point_time_error_bars","mean_point_price_relative_error",
+            "direction_accuracy","direction_coverage","target_hit_rate","mean_target_relative_error",
+            "calendar_hit_rate","session_hit_rate","majority_accuracy","shape_accuracy")
+    result={}
+    for key in sorted(set(old["strata"])|set(new["strata"])):
+        before=old["strata"].get(key,{})
+        after=new["strata"].get(key,{})
+        result[key]={}
+        for name in sorted(set(before)|set(after)):
+            a,b=before.get(name,{}),after.get(name,{})
+            result[key][name]={"metric_delta":{f:b[f]-a[f] if a.get(f) is not None and b.get(f) is not None else None for f in fields},
+                               "denominators_before":{k:a.get(k,0) for k in ("observations","point_reference","direction_n","target_n","shape_label_n","paired_n")},
+                               "denominators_after":{k:b.get(k,0) for k in ("observations","point_reference","direction_n","target_n","shape_label_n","paired_n")}}
+    Path(args.output).write_text(json.dumps({"baseline_commit":old["commit"],"current_commit":new["commit"],
+        "coverage_before":old["coverage"],"coverage_after":new["coverage"],"strata":result,
+        "note":"aggregate matched scope; changing signal denominators are explicit; not a paired statistical significance test"},ensure_ascii=False,indent=2)+"\n")
+
+
 def main():
     parser=argparse.ArgumentParser()
     sub=parser.add_subparsers(dest="command",required=True)
@@ -227,13 +270,19 @@ def main():
     m=sub.add_parser("merge")
     m.add_argument("--reports",required=True)
     m.add_argument("--output",required=True)
+    c=sub.add_parser("compare")
+    c.add_argument("--baseline",required=True)
+    c.add_argument("--current",required=True)
+    c.add_argument("--output",required=True)
     args=parser.parse_args()
     if args.command=="run":
         if not 0<=args.shard<args.shards:
             parser.error("invalid shard")
         run(args)
-    else:
+    elif args.command=="merge":
         merge(args)
+    else:
+        compare(args)
 
 
 if __name__=="__main__":
