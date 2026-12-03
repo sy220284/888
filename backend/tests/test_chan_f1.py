@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 
 from chan.xd import XD
 
-from app.indicators.chan_f1 import freeze_f1
+from app.indicators.chan_f1 import analyze_movement_levels, freeze_f1
 
 
 def segments(prices):
@@ -36,3 +36,21 @@ def test_f1_revision_rejected():
                                   (items[-1].evidence_dt, changed)])
     assert result == []
     assert status == "confirmed_segment_revision"
+
+
+def test_f1_levels_use_same_bar_coordinates_and_original_point_chain():
+    from chan import ConfirmedMoveType
+
+    start = datetime(2025, 1, 1)
+    prices = [100, 120, 110, 115]
+    units = [ConfirmedMoveType(
+        str(i), "L1", "up" if b > a else "down", "up" if b > a else "down",
+        start + timedelta(days=i), start + timedelta(days=i+1), a, b, min(a,b), max(a,b),
+        start + timedelta(days=i+2), (f"seg-{i}",), (f"seg-{i}",), (),
+    ) for i, (a,b) in enumerate(zip(prices, prices[1:]))]
+    bars = [{"dt": start + timedelta(days=i), "open": p, "high": p+1, "low": p-1,
+             "close": p, "volume": 100} for i, p in enumerate(prices + [116])]
+    levels = analyze_movement_levels(units, bars)
+    assert levels[0]["next_level_lineage"]["centers"]
+    assert levels[0]["next_level_points"]["first_points"] == []
+    assert levels[0]["next_level_scan"]["results"] == []

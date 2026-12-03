@@ -8,7 +8,10 @@ from collections.abc import Iterable
 from hashlib import sha256
 import json
 
-from chan import ConfirmedMoveType, analyze_bars, confirm_level_up, find_xds, scan_strict_divergence, travel_force
+from chan import (
+    ConfirmedMoveType, analyze_bars, analyze_point_chain, confirm_level_up, find_xds,
+    scan_strict_divergence, track_center_lineage, travel_force,
+)
 from chan.recurse import _level_up_traced
 
 
@@ -91,6 +94,45 @@ def freeze_f1(batches: Iterable, level="L1"):
     return frozen, evidence, "conditional_on_window_origin" if frozen else "insufficient_complete_structure"
 
 
+def analyze_movement_levels(base, inputs, max_levels=8):
+    """Apply upstream f2, lineage and conditional point chain on the same prefix.
+
+    Bar close labels are model observation times, not vendor arrival metadata.
+    MACD candidates inherit the declared F1 origin and source-coordinate limits.
+    """
+    if not inputs:
+        return []
+    as_of = inputs[-1]["dt"]
+    observed = [{**bar, "closed_dt": bar["dt"], "available_dt": bar["dt"]} for bar in inputs]
+    levels = []
+    units = base
+    for i in range(1, max_levels + 1):
+        if not units:
+            break
+        level = f"L{i}"
+        row = {"level": level, "movements": [u.to_dict() for u in units],
+               "next_level_scan": None, "next_level_lineage": None, "next_level_points": None}
+        levels.append(row)
+        if len(units) < 3 or i == max_levels:
+            break
+        next_level = f"L{i+1}"
+        row["next_level_scan"] = scan_strict_divergence(
+            units, as_of, next_level,
+            force_fn=lambda a, b: (travel_force(a), travel_force(b)),
+            force_method="unit_travel",
+        ).to_dict()
+        row["next_level_lineage"] = track_center_lineage(
+            units, as_of, next_level, f"L{i+2}",
+        ).to_dict()
+        # Upstream MACD requires endpoints that exist on the original bar axis.
+        # F1 endpoints retain their original K-line label; do not approximate.
+        row["next_level_points"] = analyze_point_chain(
+            units, observed, as_of, next_level,
+        ).to_dict()
+        units = confirm_level_up(units, as_of, next_level)
+    return levels
+
+
 def analyze_f1(inputs, bi_standard="81", final_segments=None):
     """Daily/weekly/minute bar labels define the close-observation model.
 
@@ -113,26 +155,9 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None):
                 segments = [s for s in find_xds(result.bis[:-1]) if s.complete]
             yield inputs[stop - 1]["dt"], segments
     base, segments, status = freeze_f1(batches())
-    as_of = inputs[-1]["dt"]
-    levels = []
-    units = base
-    for i in range(1, 9):
-        if not units:
-            break
-        level = f"L{i}"
-        row = {"level": level, "movements": [u.to_dict() for u in units],
-               "next_level_scan": None}
-        levels.append(row)
-        if len(units) < 3 or i == 8:
-            break
-        next_level = f"L{i+1}"
-        row["next_level_scan"] = scan_strict_divergence(
-            units, as_of, next_level,
-            force_fn=lambda a, b: (travel_force(a), travel_force(b)),
-            force_method="unit_travel",
-        ).to_dict()
-        units = confirm_level_up(units, as_of, next_level)
+    levels = analyze_movement_levels(base, inputs)
     return {"status": status, "origin": "window_start_unknown",
             "confirmation_basis": "closed_bar_prefix_model",
+            "force_basis": "unit_travel_proxy_and_macd_auxiliary",
             "source_version": sha256(json.dumps(inputs, default=str, sort_keys=True).encode()).hexdigest(),
             "segments": segments, "levels": levels}

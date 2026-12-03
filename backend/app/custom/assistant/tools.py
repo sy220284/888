@@ -436,7 +436,7 @@ def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         result["chan"]["auxiliary"] = {
             **auxiliary,
             **{key: auxiliary[key][-4:] for key in (
-                "kisses", "gaps", "ma_divergence_candidates", "ma_average_divergence_candidates",
+                "kisses", "gaps", "ma_divergence_candidates", "ma_average_divergence_candidates", "ma_points",
             )},
         }
         boll = auxiliary["bollinger"]
@@ -445,7 +445,13 @@ def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         }
         f1 = structures["f1"]
         result["chan"]["f1"] = {**f1, "segments": f1["segments"][-4:], "levels": [
-            {**level, "movements": level["movements"][-3:]} for level in f1["levels"]
+            {**level, "movements": level["movements"][-3:],
+             "next_level_lineage": ({**level["next_level_lineage"],
+                                      "centers": level["next_level_lineage"]["centers"][-4:],
+                                      "events": level["next_level_lineage"]["events"][-4:]}
+                                     if level["next_level_lineage"] is not None else None),
+             "next_level_points": ({key: value[-4:] for key, value in level["next_level_points"].items()}
+                                   if level["next_level_points"] is not None else None)} for level in f1["levels"]
         ]}
         decomposition = structures["segment_decomposition"]
         result["chan"]["segment_decomposition"] = {

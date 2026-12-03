@@ -321,6 +321,8 @@ export interface TheoryResult {
     trend_bc: unknown[]
     pan_bc: unknown[]
     auxiliary?: {
+      ma_points?: { kind: string; dt: string; price: number; confirmed_dt: string }[]
+      ma_warning?: { status: string; kind: string | null; reasons: string[] } | null
       fractal_power?: { kind: string; formed_on: string; power: Record<string, unknown>; ma_break: Record<string, unknown> } | null
       rebound_strength?: { class_no: number | null; unconquered_period: number | null; start_date: string } | null
       volume_evidence?: string
@@ -336,7 +338,7 @@ export interface TheoryResult {
     }
     f1?: { status: string; origin: string; confirmation_basis: string; source_version: string;
       segments: { id: string; confirmed_dt: string }[];
-      levels: { level: string; movements: { move_id: string; kind: string; start_dt: string; end_dt: string; confirmed_dt: string; centers: [number, number][] }[]; next_level_scan: { results: { kind: string; status: string; reason: string }[] } | null }[] }
+      levels: { level: string; movements: { move_id: string; kind: string; start_dt: string; end_dt: string; confirmed_dt: string; centers: [number, number][] }[]; next_level_scan: { results: { kind: string; status: string; reason: string }[] } | null; next_level_lineage?: { centers: unknown[]; events: unknown[] } | null; next_level_points?: { first_points: { kind: string; dt: string; price: number }[]; second_points: { kind: string; dt: string; price: number }[]; third_points: { kind: string; dt: string; price: number }[]; formations: unknown[] } | null }[] }
     segment_decomposition?: {
       same_level: ChanDecompositionMove[]
       recursive_levels: { level: number; count: number; moves: ChanDecompositionMove[] }[]
@@ -369,6 +371,7 @@ export interface TheoryResult {
     turns: { date: string; price: number; kind: string; confirmed_at: string }[]
     breaks: { date: string; direction: string; level: number; price: number }[]
     ambiguous_dates: string[]
+    reverse_comparison?: { status: string; price_exceeded: boolean | null; time_exceeded: boolean | null; structure_broken: boolean | null }
   }> | null
   gann_calendar_replay?: Record<'calendar' | 'session', {
     samples: number

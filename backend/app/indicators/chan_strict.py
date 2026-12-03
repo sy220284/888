@@ -148,7 +148,8 @@ def analyze_strict_chan(request: StrictChanRequest) -> dict:
         if zhongyin.center is not None:
             # Only monitor units within the formed center's observed episode.
             formed = next(i for i, kind in zhongyin.events if kind == "center_formed")
-            consumed = visible[formed - 2:zhongyin.seg[1] + 1]
+            # Upstream center_formed uses the FIRST of the three constituent units.
+            consumed = visible[formed:zhongyin.seg[1] + 1]
             report = oscillation_monitor(zhongyin.center, consumed)
             phase["health"] = zhongyin_health(list(last.centers), zhongyin.center)
             phase["oscillation"] = {**report.to_dict(), "strength": osc_strength(report),

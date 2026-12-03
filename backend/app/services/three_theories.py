@@ -10,7 +10,8 @@ from chan import (
     alignment_series, analyze_bars, avg_strength_state, boll_bands, boll_bs1_hints, boll_events, boll_state,
     classify_fx, classify_gap, decompose_levels,
     ma_break_state, ma_strength_class,
-    find_gaps, find_kisses, find_ma_bc, find_xds, macd_below_zero, same_level_decompose, sma_series,
+    find_gaps, find_kisses, find_ma_bc, find_ma_points, find_xds, macd_below_zero, ma_point_state,
+    same_level_decompose, sma_series,
 )
 
 from app.indicators.chan_f1 import analyze_f1
@@ -182,7 +183,16 @@ def chan_auxiliary(inputs: list[dict], chan_result) -> dict:
             start = max(chan_result.new_bars[bottom.end_index].elements)
             strength = ma_strength_class(closes, start).to_dict()
             strength["start_date"] = inputs[start]["dt"].isoformat()
+    observed = [{**row, "closed_dt": row["dt"], "available_dt": row["dt"]} for row in inputs]
+    ma_points = []
+    ma_warning = None
+    if observed:
+        ma_warning = ma_point_state(observed, observed[-1]["dt"]).to_dict()
+        ma_points = [point.to_dict() for point in find_ma_points(
+            observed, observed[-1]["dt"], max_volume_ratio=2.0 if volumes is not None else None,
+        ) if volumes is not None or point.kind in ("ma_buy1_candidate", "ma_sell1_candidate")]
     return {
+        "ma_points": ma_points, "ma_warning": ma_warning,
         "fractal_power": fractal,
         "rebound_strength": strength,
         "bollinger": {"band": bands[-1] if closes else None,

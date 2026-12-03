@@ -182,6 +182,8 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               {chan.auxiliary.ma_strength && <p>即时平均力度 {formatPrice(chan.auxiliary.ma_strength.avg_cur)} · 前次 {formatPrice(chan.auxiliary.ma_strength.avg_prev)} · {chan.auxiliary.ma_strength.forming_weak == null ? '证据不足' : chan.auxiliary.ma_strength.forming_weak ? '力度减弱候选' : '未减弱'}</p>}
               <p>均线吻 {chan.auxiliary.kisses.length} · 面积背驰候选 {chan.auxiliary.ma_divergence_candidates.length} · 平均力度背驰候选 {chan.auxiliary.ma_average_divergence_candidates.length}</p>
               {chan.auxiliary.ma_divergence_candidates.slice(-4).map(row => <p key={row.idx}>{data.bars[row.idx]?.date} · {row.note}</p>)}
+              {chan.auxiliary.ma_warning && <p>均线当下预警 · {({warning: "满足预警条件", no_warning: "当前不满足", insufficient_evidence: "证据不足"} as Record<string, string>)[chan.auxiliary.ma_warning.status] ?? chan.auxiliary.ma_warning.status}</p>}
+              {chan.auxiliary.ma_points?.slice(-4).map((point, i) => <p key={i}>均线辅助候选 {point.kind} · {point.dt.slice(0,10)} · {formatPrice(point.price)} · {point.confirmed_dt.slice(0,10)} 确认</p>)}
               {chan.auxiliary.fractal_power && <p>最近分型 {chan.auxiliary.fractal_power.kind === 'top' ? '顶' : '底'} · {chan.auxiliary.fractal_power.formed_on.slice(0, 10)} · 力度 {String(chan.auxiliary.fractal_power.power.power ?? chan.auxiliary.fractal_power.power.kind ?? '见计算证据')} · 均线突破 {String(chan.auxiliary.fractal_power.ma_break.state ?? '待确认')}</p>}
               {chan.auxiliary.rebound_strength && <p>固定下跌笔后反弹 · 起点 {chan.auxiliary.rebound_strength.start_date.slice(0, 10)} · 类别 {chan.auxiliary.rebound_strength.class_no ?? '证据不足'} · 未攻克均线 {chan.auxiliary.rebound_strength.unconquered_period ?? '—'}</p>}
               {chan.auxiliary.bollinger && <div>
@@ -197,7 +199,9 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               {chan.f1.levels.map(level => <details key={level.level} open>
                 <summary>{level.level} · 完整走势 {level.movements.length}</summary>
                 {level.movements.map(move => <p key={move.move_id}>{moveNames[move.kind] ?? move.kind} · {move.start_dt.slice(0,10)}—{move.end_dt.slice(0,10)} · 确认 {move.confirmed_dt.slice(0,10)} · 中枢 {move.centers.map(c => c.map(formatPrice).join('—')).join(' / ')}</p>)}
-                {level.next_level_scan && <p>上一级严格背驰证据 {level.next_level_scan.results.filter(r => r.status === 'confirmed').length} 项</p>}
+                {level.next_level_scan && <p>上一级结构及行程力度背驰证据 {level.next_level_scan.results.filter(r => r.status === 'confirmed').length} 项</p>}
+                {level.next_level_lineage && <p>上级中枢谱系 · {level.next_level_lineage.centers.length} 个快照 · {level.next_level_lineage.events.length} 个演化事件</p>}
+                {level.next_level_points && <div><p>条件点位（MACD 辅助一类锚点）</p>{[...level.next_level_points.first_points, ...level.next_level_points.second_points, ...level.next_level_points.third_points].map((point, i) => <p key={i}>{point.kind} · {point.dt.slice(0, 10)} · {formatPrice(point.price)}</p>)}</div>}
               </details>)}
             </details>}
             {chan.segment_decomposition && <details className="space-y-2 text-xs text-muted">
@@ -302,6 +306,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 return <div key={key} className="space-y-1">
                   <p>{item.reversal_days} 日趋势线 · 摆动 {item.direction ? moveNames[item.direction] : '待确认'} · 结构突破 {item.structural_break_direction ? moveNames[item.structural_break_direction] : '待确认'}</p>
                   <p>最近确认顶 {formatPrice(item.last_top)} · 最近确认底 {formatPrice(item.last_bottom)} · 日内歧义 {item.ambiguous_dates.length} 次</p>
+                  {item.reverse_comparison && <p>反向价时对比 · {item.reverse_comparison.status === "observed" ? `价距${item.reverse_comparison.price_exceeded ? "超出" : "未超出"} · 时长${item.reverse_comparison.time_exceeded ? "超出" : "未超出"} · 结构${item.reverse_comparison.structure_broken ? "已破" : "未破"}` : "连续摆动证据不足"}</p>}
                   {item.active_extreme && <p>当前极值 {item.active_extreme.date} · {formatPrice(item.active_extreme.price)}</p>}
                   {item.turns.slice(-4).map(row => <p key={row.confirmed_at}>{row.kind === 'top' ? '顶' : '底'} · {row.date} · {formatPrice(row.price)} · {row.confirmed_at} 确认</p>)}
                   {item.breaks.slice(-2).map(row => <p key={row.date}>{row.date} · {moveNames[row.direction]}突破 {formatPrice(row.level)} · 极值 {formatPrice(row.price)}</p>)}
