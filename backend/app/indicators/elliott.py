@@ -33,8 +33,12 @@ def pivot_events(bars: Sequence[dict], radius: int) -> Iterator[Pivot]:
 
 
 def confirmed_pivots(bars: Sequence[dict], radius: int) -> list[Pivot]:
+    return consolidate_pivots(pivot_events(bars, radius))
+
+
+def consolidate_pivots(events: Iterator[Pivot]) -> list[Pivot]:
     result: list[Pivot] = []
-    for pivot in pivot_events(bars, radius):
+    for pivot in events:
         top = pivot.high
         if result and result[-1].high == top:
             if (top and pivot.price > result[-1].price) or (not top and pivot.price < result[-1].price):

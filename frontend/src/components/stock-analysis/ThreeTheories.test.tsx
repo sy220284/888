@@ -77,6 +77,19 @@ it('exposes the original-course decomposition, extension and square evidence', a
       },
     },
     elliott: [{ ...response.elliott[0], extension_leg: 3 }],
+    elliott_cross_period: {
+      period: 'week', family: 'Z', status: 'partial_direct_children', reason: 'no_complete_direct_child_proof',
+      bounded: false, confirmed_at: date, endpoints: [], legs: [],
+    },
+    provenance: {
+      input_bars_sha256: 'analysis', raw_daily_sha256: 'raw', visible_sessions_sha256: 'calendar',
+      observed_rows: 1, source_daily_rows: 1, first_bar: date, last_bar: date,
+    },
+    gann_angle_holdout: {
+      samples: 1, next_open_replay: {
+        strategy_return: 0.01, benchmark_return: 0, turnover_events: 1, one_price_assumed_fills: 0,
+      },
+    },
     gann: {
       anchor: { date, price: 12 }, scale: 0.7, elapsed_bars: 0, fan: [], square_of_nine: [],
       time_windows: [], range_divisions: [], price_time_square: { price: 12 }, confluence: { active: false },
@@ -100,9 +113,13 @@ it('exposes the original-course decomposition, extension and square evidence', a
     await act(async () => root.render(<QueryClientProvider client={client}><ThreeTheories symbol="600000.SH" /></QueryClientProvider>))
     expect(host.textContent).toContain('同级别分解与逐级上推')
     expect(host.textContent).toContain('已闭合 · 中枢 1')
+    expect(host.textContent).toContain('2007-09-18 新笔')
+    expect(host.textContent).toContain('分析 K 线 SHA-256 analysis')
     await click('波浪理论')
+    expect(host.textContent).toContain('部分子浪已有证据，整组待确认')
     expect(host.textContent).toContain('第 3 浪符合延长幅度指引')
     await click('江恩理论')
+    expect(host.textContent).toContain('次日开盘模拟 · 收益 1.00%')
     expect(host.textContent).toContain('原版三种时价方正')
     expect(host.textContent).toContain('2026-12-01')
   } finally {

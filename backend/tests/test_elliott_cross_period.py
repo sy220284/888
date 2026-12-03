@@ -44,3 +44,38 @@ def test_cross_period_ranks_all_parent_candidates(monkeypatch):
     assert result["candidate_index"]==1
     assert len(result["alternatives"])==2
     assert result["status"]=="exact_direct_children"
+
+
+def test_exact_query_preserves_confirmed_start_removed_by_global_consolidation():
+    from app.indicators.elliott import confirmed_pivots
+
+    # The earlier low and the requested low both qualify. No intervening
+    # confirmed top exists: the deeper earlier low wins unconstrained counting.
+    ranges = [(25, 13), (23, 8), (22, 14), (21, 10), (25, 18),
+              (23, 15), (30, 20), (28, 19)]
+    bars = [{"date": str(i), "high": high, "low": low} for i, (high, low) in enumerate(ranges)]
+    assert not any(p.index == 3 for p in confirmed_pivots(bars, 1))
+    query = ({"date": "3", "price": 10}, {"date": "6", "price": 30})
+    result = parse_wave_grammar(bars, endpoint_query=query, families=("Z",))
+    assert result["endpoint_status"] == "exact"
+    candidate = result["candidates"][0]
+    assert candidate["status"] == "leaf_grain"
+    assert [p["date"] for p in candidate["endpoints"]] == ["3", "4", "5", "6"]
+
+
+def test_cross_period_exposes_leaf_geometry_separate_from_recursive_proof(monkeypatch):
+    from app.indicators import elliott_cross_period as module
+
+    points = [{"date": f"2025-01-0{i}", "price": p, "status": "mapped"}
+              for i, p in enumerate((10, 20, 15, 25), start=1)]
+    monkeypatch.setattr(module, "source_endpoints", lambda *_: points)
+    parent = {"family": "Z", "confirmed_at": "2025-01-06"}
+    def search(*args):
+        families = args[2]
+        return {"search_bounded": False, "endpoint_status": "exact", "candidates": [
+            {"family": families[0], "status": "leaf_grain", "confirmed_at": "2025-01-07", "score": .5},
+        ]}
+    result = reconcile_period(parent, "week", [], searcher=search)
+    assert result["status"] == "exact_endpoints_leaf_geometry"
+    assert result["confirmed_at"] == "2025-01-07"
+    assert all(leg["leaf_count"] == 1 and leg["recursive_count"] == 0 for leg in result["legs"])

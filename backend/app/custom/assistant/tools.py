@@ -426,8 +426,11 @@ def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
     price_basis = args.get("price_basis", "raw")
     if price_basis not in ("raw", "qfq", "hfq"):
         raise ValueError("价格口径须为 raw、qfq、hfq")
+    bi_standard = args.get("bi_standard", "81")
+    if bi_standard not in ("81", "106", "2007-09-18"):
+        raise ValueError("成笔标准须为 81、106 或 2007-09-18")
     result = analyze_three_theories(_require_repo(ctx), symbol, period, cn_now(), as_of=as_of,
-                                    price_basis=price_basis, verify_intraday=args.get("verify_intraday", False) is True,
+                                    bi_standard=bi_standard, price_basis=price_basis, verify_intraday=args.get("verify_intraday", False) is True,
                                     minutes=args.get("minutes",5), session_count=args.get("session_count",10))
     return _summarize_theories(result)
 
@@ -468,7 +471,7 @@ def _summarize_theories(result: dict[str, Any]) -> dict[str, Any]:
                 coordinate = raw.get(source)
                 if coordinate:
                     out[target] = coordinate["date"]
-        structure["f1"] = fields(chan["f1"], "status", "origin", "confirmation_basis")
+        structure["f1"] = fields(chan["f1"], "status", "origin", "confirmation_basis", "observed_bars", "first_observed_at")
         structure["f1"]["levels"] = [
             {"level": row["level"], "movements": len(row["movements"])}
             for row in chan["f1"]["levels"]
@@ -1557,6 +1560,7 @@ def _local_tool_schemas() -> list[dict[str, Any]]:
                 "period": {"type": "string", "enum": ["day", "week", "month", "minute"]},
                 "as_of": {"type": "string", "description": "可选历史观察日期 YYYY-MM-DD"},
                 "price_basis": {"type":"string","enum":["raw","qfq","hfq"]},
+                "bi_standard": {"type": "string", "enum": ["81", "106", "2007-09-18"]},
                 "verify_intraday": {"type":"boolean"},
                 "minutes": {"type":"integer","enum":[1,5,15,30,60]},
                 "session_count": {"type":"integer","minimum":1,"maximum":20},

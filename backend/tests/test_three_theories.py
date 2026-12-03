@@ -140,6 +140,9 @@ def test_api_parameters_and_real_calculation(monkeypatch):
     assert data["chan"]["segment_decomposition"]["basis"] == "已完成线段"
     assert "same_level" in data["chan"]["segment_decomposition"]
     assert any(square["kind"] == "low" for square in data["gann"]["original_squares"])
+    supplement = client.get(path, params={"symbol": "600000.SH", "bi_standard": "2007-09-18"})
+    assert supplement.status_code == 200, supplement.text
+    assert supplement.json()["provenance"]["bi_standard"] == "2007-09-18"
     for query in (
         {"anchor": "2026-11-05"}, {"as_of": "2026-11-14"}, {"price_per_bar": "nan"},
         {"anchor": "2000-01-01", "anchor_side": "high"}, {"period": "minutes"},
@@ -254,7 +257,7 @@ def test_chan_fractal_coordinates_keep_all_matching_original_extrema():
 
 
 def test_historical_week_close_and_early_anchor_use_published_sessions():
-    from app.services.three_theories import visible_sessions
+    from app.services.three_theories import MAX_DAILY_F1_BARS, visible_sessions
 
     sessions = [day for day in visible_sessions("600000.SH", date(2025, 1, 1), NOW) if day <= NOW.date()]
     repo = Repo()
@@ -263,8 +266,25 @@ def test_historical_week_close_and_early_anchor_use_published_sessions():
     assert anchor < NOW.date() - timedelta(days=480)
     daily = analyze_three_theories(repo, "600000.SH", "day", NOW, anchor=anchor, side="low", unit=1.)
     assert daily["gann"]["time_windows"][0]["session_date"] == sessions[-383].isoformat()
+    assert len(daily["bars"]) == 420
+    assert daily["chan"]["f1"]["observed_bars"] == min(len(sessions), MAX_DAILY_F1_BARS)
+    assert daily["chan"]["f1"]["first_observed_at"][:10] < daily["bars"][0]["date"]
     thursday = NOW.date() - timedelta(days=1)
     friday = analyze_three_theories(repo, "600000.SH", "week", NOW, as_of=NOW.date())
     before_close = analyze_three_theories(repo, "600000.SH", "week", NOW, as_of=thursday)
     assert friday["latest_bar"] == NOW.date().isoformat()
     assert before_close["latest_bar"] < thursday.isoformat()
+
+
+def test_input_provenance_is_causal_and_changes_after_source_revision():
+    repo = Repo()
+    cutoff = NOW.date() - timedelta(days=3)
+    first = analyze_three_theories(repo, "600000.SH", "day", NOW, as_of=cutoff, bi_standard="2007-09-18")
+    repo.rows[-1]["high"] += 7
+    later = analyze_three_theories(repo, "600000.SH", "day", NOW, as_of=cutoff, bi_standard="2007-09-18")
+    assert first == later
+    repo.rows[-7]["high"] += 7
+    revised = analyze_three_theories(repo, "600000.SH", "day", NOW, as_of=cutoff, bi_standard="2007-09-18")
+    assert first["provenance"]["raw_daily_sha256"] != revised["provenance"]["raw_daily_sha256"]
+    assert first["provenance"]["input_bars_sha256"] != revised["provenance"]["input_bars_sha256"]
+    assert revised["chan"]["bi_standard"] == "2007-09-18"

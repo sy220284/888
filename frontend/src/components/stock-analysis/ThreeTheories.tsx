@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { SeriesMarker, Time, UTCTimestamp } from 'lightweight-charts'
 import { FinancialPlot } from '@/components/charts/FinancialPlot'
-import { api, type TheoryPeriod, type TheoryRequest, type WaveSubdivision, type GrammarWave } from '@/lib/api'
+import { api, type TheoryPeriod, type TheoryResult, type TheoryRequest, type WaveSubdivision, type GrammarWave } from '@/lib/api'
 import type { PlotSeries } from '@/lib/lightweight-model'
 import { QK } from '@/lib/queryKeys'
 import { StrictChanEvidence } from './StrictChanEvidence'
@@ -46,6 +46,14 @@ const windowStatuses: Record<string, string> = {
   elapsed: '已过', pending: '待到期', target_unavailable: '无日期', calendar_uncovered: '锚点日历缺失',
   beyond_calendar: '超出已公布日历',
 }
+const crossPeriodReasons: Record<string, string> = {
+  source_extreme_missing_ambiguous_or_out_of_order: '粗周期极值缺失、重复或日线先后有歧义',
+  endpoint_not_confirmed_on_fine_axis: '端点尚无独立日线分型证据',
+  anchored_extreme_overrun: '细级极值越过了父浪锚点',
+  insufficient_fine_pivots: '区间内日线拐点不足',
+  no_complete_direct_child_proof: '缺少符合父浪语法的完整子浪组',
+  bounded_search: '搜索已达边界',
+}
 const grammarNames: Record<string, string> = { recursive_pass: '可观测递归语法通过', leaf_grain: '最细粒度价格结构', review_only: '研究待核' }
 function GrammarTree({ node }: { node: GrammarWave }) {
   return <details className="ml-1 border-l border-border pl-2 text-xs">
@@ -55,6 +63,33 @@ function GrammarTree({ node }: { node: GrammarWave }) {
     {node.children.map((child, i) => <GrammarTree key={i} node={child} />)}
   </details>
 }
+const crossPeriodStatuses: Record<string, string> = {
+  exact_direct_children: '直接子浪语法及日线端点吻合',
+  exact_endpoints_leaf_geometry: '日线端点与子浪几何吻合，更细结构待证',
+  partial_direct_children: '部分子浪已有证据，整组待确认',
+  unresolved: '直接子浪证据待确认',
+}
+
+function CrossPeriodEvidence({ evidence }: { evidence: NonNullable<TheoryResult['elliott_cross_period']> }) {
+  const reason = crossPeriodReasons[evidence.reason]
+  return <details className="space-y-2 text-xs rounded-md border border-border/60 p-3" open>
+    <summary>粗周期 → 原始日线精确端点复核</summary>
+    {evidence.alternatives && <p>
+      已比较 {evidence.alternatives.length} 个父浪候选 · 选中第 {(evidence.candidate_index ?? 0) + 1} 个
+      {' · 搜索 '}{evidence.search_evaluations}/{evidence.search_budget}
+    </p>}
+    <p>{crossPeriodStatuses[evidence.status]} · {evidence.bounded ? '搜索范围受限' : '已检查当前候选'}</p>
+    {reason && <p>{reason}</p>}
+    {evidence.endpoints.map(point =>
+      <p key={point.period_date}>{point.period_date} → {point.date ?? '实际转折日未唯一确定'} · {formatPrice(point.price)}</p>
+    )}
+    {evidence.legs.map(leg => <div key={leg.start.date}>
+      <p>{leg.start.date}—{leg.end.date} · {leg.recursive_count} 个递归候选 · {leg.leaf_count ?? 0} 个最细几何候选</p>
+      {leg.chosen && <GrammarTree node={leg.chosen} />}
+    </div>)}
+  </details>
+}
+
 export function ThreeTheories({ symbol }: { symbol: string }) {
   const [tab, setTab] = useState<Tab>('chan')
   const [options, setOptions] = useState<TheoryRequest>({ period: 'day' })
@@ -190,14 +225,21 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
         {tab === 'chan' && <StrictChanEvidence key={symbol} symbol={symbol} />}
         {data && data.bars.length > 0 && <>
           <p className="text-xs text-muted">{data.price_basis} · 截至 {data.cutoff} · 最后 K 线 {data.latest_bar}</p>
+          {data.provenance && <details className="space-y-1 break-all text-xs text-muted">
+            <summary>复算所用行情</summary>
+            <p>分析 K 线 {data.provenance.observed_rows} 根 · {data.provenance.first_bar} 至 {data.provenance.last_bar}</p>
+            <p>分析 K 线 SHA-256 {data.provenance.input_bars_sha256}</p>
+            <p>原始日 K SHA-256 {data.provenance.raw_daily_sha256}</p>
+            <p>可见交易日历 SHA-256 {data.provenance.visible_sessions_sha256}</p>
+          </details>}
           <FinancialPlot scope={`${symbol}-${options.period}-${options.minutes ?? 5}-${options.session_count ?? 10}-${options.price_basis ?? "raw"}-${data.cutoff}-theories`} series={chart.series}
             markers={chart.markers} intraday={data.period === "minute"} height={390} paneHeights={[390]} mainTimeAxis visibleBars={105}
             onSelect={data.period !== 'minute' && anchorPicking && tab === 'gann' ? time => { setAnchorDraft(time); setAnchorPicking(false) } : undefined} />
           {tab === 'chan' && chan && <div className="space-y-3 text-sm">
             <label className={labelClass}>成笔标准
               <select className={inputClass} value={options.bi_standard ?? '81'}
-                onChange={e => setOptions(old => ({ ...old, bi_standard: e.target.value as '81' | '106' }))}>
-                <option value="81">第 81 课</option><option value="106">第 106 课</option>
+                onChange={e => setOptions(old => ({ ...old, bi_standard: e.target.value as '81' | '106' | '2007-09-18' }))}>
+                <option value="81">第 81 课</option><option value="106">第 106 课</option><option value="2007-09-18">2007-09-18 新笔</option>
               </select>
             </label>
             <p>分型 {chan.fxs.length} · 笔 {chan.bis.length} · 线段 {chan.xds.length} · 笔中枢 {chan.bi_zss.length} · 段中枢 {chan.xd_zss.length}</p>
@@ -234,7 +276,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
             </details>}
             {chan.f1 && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
               <summary className="cursor-pointer font-medium">自动完整走势与级别递归</summary>
-              <p className="text-muted">已完成线段 {chan.f1.segments.length} · {({conditional_on_window_origin: '按行情窗口起点条件确认', insufficient_complete_structure: '当前完整走势证据不足', confirmed_segment_revision: '线段证据修订待核', completed_movement_revision: '走势证据修订待核', segment_discontinuity: '走势连续性待核'} as Record<string, string>)[chan.f1.status] ?? chan.f1.status}</p>
+              <p className="text-muted">已完成线段 {chan.f1.segments.length}{chan.f1.observed_bars ? ` · 回放 ${chan.f1.observed_bars} 根` : ""} · {({conditional_on_window_origin: '按行情窗口起点条件确认', insufficient_complete_structure: '当前完整走势证据不足', confirmed_segment_revision: '线段证据修订待核', completed_movement_revision: '走势证据修订待核', segment_discontinuity: '走势连续性待核'} as Record<string, string>)[chan.f1.status] ?? chan.f1.status}</p>
               {chan.f1.levels.map(level => <details key={level.level} open>
                 <summary>{level.level} · 完整走势 {level.movements.length}</summary>
                 {level.movements.map(move => <p key={move.move_id}>{moveNames[move.kind] ?? move.kind} · {move.start_dt.slice(0,10)}—{move.end_dt.slice(0,10)} · 确认 {move.confirmed_dt.slice(0,10)} · 中枢 {move.centers.map(c => c.map(formatPrice).join('—')).join(' / ')}</p>)}
@@ -265,7 +307,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
             <p className="text-xs text-muted">蓝线为笔，橙线为线段，橙色虚线为未完成线段，紫色上下沿为中枢。</p>
           </div>}
           {tab === 'elliott' && <div className="space-y-3 text-sm">
-            {data.elliott_cross_period && <details className="space-y-2 text-xs rounded-md border border-border/60 p-3" open><summary>粗周期 → 原始日线精确端点复核</summary>{data.elliott_cross_period.alternatives && <p>已比较 {data.elliott_cross_period.alternatives.length} 个父浪候选 · 选中第 {(data.elliott_cross_period.candidate_index ?? 0)+1} 个 · 搜索 {data.elliott_cross_period.search_evaluations}/{data.elliott_cross_period.search_budget}</p>}<p>{data.elliott_cross_period.status === "exact_direct_children" ? "直接子浪语法及日线端点吻合" : "直接子浪证据待确认"} · {data.elliott_cross_period.bounded ? "搜索范围受限" : "已检查当前候选"}</p>{data.elliott_cross_period.endpoints.map((point,i) => <p key={i}>{point.period_date} → {point.date ?? "实际转折日未唯一确定"} · {formatPrice(point.price)}</p>)}{data.elliott_cross_period.legs.map((leg,i) => <div key={i}><p>{leg.start.date}—{leg.end.date} · {leg.recursive_count} 个递归候选</p>{leg.chosen && <GrammarTree node={leg.chosen} />}</div>)}</details>}
+            {data.elliott_cross_period && <CrossPeriodEvidence evidence={data.elliott_cross_period} />}
             {data.elliott_grammar && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
               <summary className="cursor-pointer font-medium">有界局部递归浪树</summary>
               <p className="text-muted">候选 {data.elliott_grammar.candidate_count} · 不同区间 {data.elliott_grammar.distinct_intervals ?? "—"} · 已检查分割 {data.elliott_grammar.partitions_examined} / 组合 {data.elliott_grammar.combinations_examined ?? 0} · {data.elliott_grammar.search_bounded ? '限定范围搜索' : '当前范围搜索'} · {data.elliott_grammar.primary ? '主数已确认' : '父位待证，保留备选'}</p>
@@ -348,7 +390,8 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 <p>校准至 {data.gann_angle_holdout.calibration_end} · 留后从 {data.gann_angle_holdout.holdout_start} 起 · {data.gann_angle_holdout.samples} 个收益观测</p>
                 <p>模型收益 {data.gann_angle_holdout.strategy_return == null ? '—' : `${(data.gann_angle_holdout.strategy_return * 100).toFixed(2)}%`} · 持有基准 {data.gann_angle_holdout.benchmark_return == null ? '—' : `${(data.gann_angle_holdout.benchmark_return * 100).toFixed(2)}%`} · HAC t {formatPrice(data.gann_angle_holdout.hac_t ?? null)}</p>
                 {data.gann_angle_holdout.placebo && <p>随机时点对照 · {data.gann_angle_holdout.placebo.p_value == null ? "样本状态变化不足" : `p=${data.gann_angle_holdout.placebo.p_value.toFixed(3)} · ${data.gann_angle_holdout.placebo.draws} 次`}</p>}
-                <p className="text-muted">前收盘信号、收盘到收盘假设收益，单边成本 {data.gann_angle_holdout.cost_bps} 基点；未模拟涨跌停、滑点和真实成交。</p>
+                {data.gann_angle_holdout.next_open_replay && <p>次日开盘模拟 · 收益 {(data.gann_angle_holdout.next_open_replay.strategy_return * 100).toFixed(2)}% · 同轴基准 {(data.gann_angle_holdout.next_open_replay.benchmark_return * 100).toFixed(2)}% · 一字价成交假设 {data.gann_angle_holdout.next_open_replay.one_price_assumed_fills} 次</p>}
+                <p className="text-muted">主表为收盘到收盘假设收益，单边成本 {data.gann_angle_holdout.cost_bps} 基点；未模拟涨跌停、滑点和真实成交。</p>
               </> : <p>历史不足或校准区间无价格变动。</p>}
             </details>}
             {options.period === "day" && <label className={labelClass}><input type="checkbox" checked={options.verify_intraday ?? false} onChange={e => setOptions(old => ({...old, verify_intraday:e.target.checked}))}/>用原始分钟 K 核验双极值顺序</label>}

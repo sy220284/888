@@ -1,21 +1,24 @@
 """Produce inspectable analysis from a closed, unadjusted daily-bar prefix."""
 
 from datetime import date, datetime, timedelta
+from hashlib import sha256
+import json
 from itertools import groupby, pairwise
 from math import isfinite
 from statistics import median
 from typing import Literal
 
 from chan import (
-    alignment_series, analyze_bars, avg_strength_state, boll_bands, boll_bs1_hints, boll_events, boll_state,
+    alignment_series, avg_strength_state, boll_bands, boll_bs1_hints, boll_events, boll_state,
     classify_fx, classify_gap, decompose_levels,
     ma_break_state, ma_strength_class,
     find_gaps, find_kisses, find_ma_bc, find_ma_points, find_xds, macd_below_zero, ma_point_state,
     same_level_decompose, sma_series,
 )
 
-from app.indicators.chan_f1 import analyze_f1
 from app.indicators.chan_context import compare_chart_states, latest_fractal_formation, tail_state
+from app.indicators.chan_f1 import analyze_f1
+from app.indicators.chan_strokes import BiStandard, analyze_chan_profile
 from app.indicators.elliott import confirmed_pivots, wave_analysis
 from app.indicators.elliott_grammar import parse_wave_grammar
 from app.indicators.elliott_cross_period import reconcile_candidates
@@ -35,6 +38,7 @@ from app.services.theory_minute import read_minutes
 Period = Literal["day", "week", "month", "minute"]
 OHLC = ("open", "high", "low", "close")
 PRICE_BASIS = "原始日 K（不复权）"
+MAX_DAILY_F1_BARS = 600
 
 
 def _period_key(day: date, period: Period) -> tuple[int, int]:
@@ -255,10 +259,20 @@ def chan_auxiliary(inputs: list[dict], chan_result) -> dict:
     }
 
 
+def _chan_inputs(rows: list[dict]) -> list[dict]:
+    return [
+        {**{key: row[key] for key in OHLC},
+         "dt": row["date"] if isinstance(row["date"], datetime) else datetime.combine(row["date"], datetime.min.time()),
+         "volume": row["volume"] if row["volume"] is not None else 0.0,
+         "volume_known": row["volume"] is not None}
+        for row in rows
+    ]
+
+
 def analyze_three_theories(
     repo, symbol: str, period: Period, now: datetime, as_of: date | None = None,
     anchor: date | None = None, side: str | None = None, unit: float | None = None,
-    bi_standard: str = "81",
+    bi_standard: BiStandard = "81",
     price_basis: Literal["raw", "qfq", "hfq"] = "raw",
     verify_intraday: bool = False,
     minutes: int = 5, session_count: int = 10,
@@ -304,7 +318,29 @@ def analyze_three_theories(
     else:
         rows = _aggregate(input_rows, period, end, sessions)[-420:]
     bars = [{**row, "date": row["date"].isoformat()} for row in rows]
+    provenance = {
+        "input_bars_sha256": sha256(json.dumps(bars, sort_keys=True, allow_nan=False).encode()).hexdigest(),
+        "observed_rows": len(bars),
+        "source_daily_rows": len(raw_history),
+        "raw_daily_sha256": sha256(json.dumps(
+            [{**row, "date": row["date"].isoformat()} for row in raw_history], sort_keys=True, allow_nan=False,
+        ).encode()).hexdigest(),
+        "first_bar": bars[0]["date"] if bars else None,
+        "last_bar": bars[-1]["date"] if bars else None,
+        "cutoff": end.isoformat(),
+        "price_basis": price_basis,
+        "bi_standard": bi_standard,
+        "anchor": anchor.isoformat() if anchor else None,
+        "anchor_side": side,
+        "price_per_bar": unit,
+        "verify_intraday": verify_intraday,
+        "minutes": minutes if period == "minute" else None,
+        "session_count": session_count if period == "minute" else None,
+        "visible_session_count": len(sessions),
+        "visible_sessions_sha256": sha256(",".join(day.isoformat() for day in sessions).encode()).hexdigest(),
+    }
     payload = {"symbol": symbol, "period": period, "cutoff": end.isoformat(), "price_basis": basis_label, "price_basis_evidence": basis_meta,
+               "provenance": provenance,
                "latest_bar": bars[-1]["date"] if bars else None, "bars": bars, "daily_coverage": daily_coverage,
                "chan": None, "elliott": [], "elliott_grammar": None, "elliott_cross_period": None, "elliott_top_down": None, "gann": None, "gann_timing_replay": None,
                "gann_calendar_replay": None, "gann_trend_indicators": None, "gann_weekly_trend": None, "gann_intraday_evidence": None, "gann_angle_holdout": None, "gann_hilo_holdout": None}
@@ -314,10 +350,8 @@ def analyze_three_theories(
         if anchor is not None:
             raise ValueError("当前周期没有可供选取的江恩锚点")
         return payload
-    inputs = [{**{col: row[col] for col in OHLC}, "dt": row["date"] if isinstance(row["date"], datetime) else datetime.combine(row["date"], datetime.min.time()),
-               "volume": row["volume"] if row["volume"] is not None else 0.0,
-               "volume_known": row["volume"] is not None} for row in rows]
-    chan_result = analyze_bars(inputs, bi_standard=bi_standard)
+    inputs = _chan_inputs(rows)
+    chan_result = analyze_chan_profile(inputs, bi_standard)
     confirmed_segments = [segment for segment in find_xds(chan_result.bis[:-1]) if segment.complete]
     chan = chan_result.to_dict()
     coordinates = {fx.bar_index: _fractal_coordinate(inputs, chan_result.new_bars, fx) for fx in chan_result.fxs}
@@ -329,7 +363,12 @@ def analyze_three_theories(
     chan["auxiliary"] = chan_auxiliary(inputs, chan_result)
     chan["fractal_formation"] = latest_fractal_formation(inputs, chan_result, period)
     chan["tail_state"] = tail_state(chan_result)
-    chan["f1"] = analyze_f1(inputs, bi_standard, confirmed_segments)
+    # Use contiguous warmup history for completed movements without extending
+    # the chart or promoting an unknown starting structure to confirmed.
+    f1_inputs = _chan_inputs(input_rows[-MAX_DAILY_F1_BARS:]) if period == "day" and len(input_rows) > len(rows) else inputs
+    chan["f1"] = analyze_f1(f1_inputs, bi_standard, confirmed_segments if f1_inputs is inputs else None)
+    chan["f1"]["observed_bars"] = len(f1_inputs)
+    chan["f1"]["first_observed_at"] = f1_inputs[0]["dt"].isoformat()
     chan["segment_decomposition"] = {
         "basis": "已完成线段",
         "same_level": [move.to_dict() for move in same_level_decompose(confirmed_segments)],
@@ -359,11 +398,8 @@ def analyze_three_theories(
         other_bars = [{**row, "date": row["date"].isoformat()} for row in aggregate]
         period_counts[other] = wave_analysis(other_bars)
         period_bars[other] = other_bars
-        other_inputs = [{**{key: row[key] for key in OHLC},
-                         "dt": datetime.combine(row["date"], datetime.min.time()),
-                         "volume": row["volume"] if row["volume"] is not None else 0.0}
-                        for row in aggregate]
-        chart_states[other] = {**tail_state(analyze_bars(other_inputs, bi_standard=bi_standard)),
+        other_inputs = _chan_inputs(aggregate)
+        chart_states[other] = {**tail_state(analyze_chan_profile(other_inputs, bi_standard)),
                                "latest_bar": other_bars[-1]["date"] if other_bars else None}
     payload["chan"]["chart_context"] = {"states": chart_states, "comparisons": [
         {"higher": higher, "lower": lower,

@@ -84,7 +84,10 @@ def allowed_parent(kind, role):
 
 def geometry(kind, prices, times=None, extrema=None):
     """Exact price ratios and line intersections, with explicit interval extrema."""
-    p = tuple(Fraction(str(x)) for x in prices)
+    def exact(value):
+        return value if isinstance(value, Fraction) else Fraction(str(value))
+
+    p = tuple(exact(x) for x in prices)
     n = len(p)-1
     if not child_templates(kind,n) or any(x <= 0 for x in p):
         return {"status":"invalid","reason":"shape_length_or_price"}
@@ -100,7 +103,7 @@ def geometry(kind, prices, times=None, extrema=None):
     if extrema is not None:
         if len(extrema)!=n:
             raise ValueError("每段均须提供极值")
-        ranges = [tuple(sorted((sign*Fraction(str(lo)),sign*Fraction(str(hi))))) for lo,hi in extrema]
+        ranges = [tuple(sorted((sign*exact(lo), sign*exact(hi)))) for lo,hi in extrema]
         if any(lo>min(a,b) or hi<max(a,b) for (lo,hi),(a,b) in zip(ranges,pairwise(q),strict=True)):
             raise ValueError("区间极值必须覆盖端点")
     lo = [x[0] for x in ranges]
@@ -198,9 +201,10 @@ def validate_pattern(kind, prices, children, parent_role=None, times=None, extre
             "reason":None if parent_role is not None else "parent_role_unknown"}
 
 
-def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True, beam_width=4, confirmed_lattice=None):
+def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True, beam_width=4,
+                       confirmed_lattice=None, confirmed_events=None):
     """Search coherent trees on a shared fine-pivot lattice, not independent labels."""
-    from app.indicators.elliott import confirmed_pivots
+    from app.indicators.elliott import confirmed_pivots, consolidate_pivots, pivot_events
 
     if pivot_limit<4 or budget<1 or beam_width<1:
         # The precise endpoint query may intentionally declare a too-small bound.
@@ -212,15 +216,38 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     combinations=0
     beam_pruned=False
     bounded=len(all_pivots)>pivot_limit
+    endpoint_status = None
     if endpoint_query is not None:
-        def match(pivot, endpoint):
-            return bars[pivot.index]["date"] == endpoint["date"] and pivot.price == endpoint["price"]
-        starts=[i for i,p in enumerate(all_pivots) if match(p,endpoint_query[0])]
-        ends=[i for i,p in enumerate(all_pivots) if match(p,endpoint_query[1])]
-        pivots=all_pivots[starts[0]:ends[0]+1] if len(starts)==len(ends)==1 and starts[0]<ends[0] else []
-        bounded=len(pivots)>pivot_limit
-        if bounded:
-            pivots=[]  # Never replace the required start through truncation.
+        events = list(pivot_events(bars, 1)) if confirmed_events is None else confirmed_events
+        by_coordinate = {(bars[p.index]["date"], p.price): p for p in events}
+        start, end = [by_coordinate.get((target["date"], target["price"])) for target in endpoint_query]
+        pivots = []
+        bounded = False
+        if start is None or end is None:
+            endpoint_status = "endpoint_not_confirmed_on_fine_axis"
+        elif start.index >= end.index:
+            endpoint_status = "endpoint_order_invalid"
+        elif start.high == end.high:
+            endpoint_status = "endpoint_direction_invalid"
+        else:
+            interior = consolidate_pivots(p for p in events if start.index < p.index < end.index)
+            near_start = interior[0] if interior and interior[0].high == start.high else None
+            near_end = interior[-1] if interior and interior[-1].high == end.high else None
+
+            def exceeds(neighbor, anchor):
+                return neighbor is not None and (
+                    neighbor.price > anchor.price if anchor.high else neighbor.price < anchor.price
+                )
+
+            if exceeds(near_start, start) or exceeds(near_end, end):
+                endpoint_status = "anchored_extreme_overrun"
+            else:
+                pivots = [start, *interior[int(near_start is not None):len(interior) - int(near_end is not None)], end]
+                bounded = len(pivots) > pivot_limit
+                endpoint_status = "pivot_limit" if bounded else "insufficient_fine_pivots" if len(pivots) < 4 else "exact"
+                if bounded:
+                    pivots = []
+    exact_prices = tuple(Fraction(str(p.price)) for p in pivots)
     exhausted=False
     def node(kind, indices, result, children):
         points=[pivots[i] for i in indices]
@@ -248,8 +275,8 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     def interval(a,b):
         x,y=pivots[a],pivots[b]
         interior=bars[x.index+1:y.index]
-        return (min([x.price,y.price]+[v["low"] for v in interior]),
-                max([x.price,y.price]+[v["high"] for v in interior]))
+        return (Fraction(str(min([x.price, y.price] + [v["low"] for v in interior]))),
+                Fraction(str(max([x.price, y.price] + [v["high"] for v in interior]))))
     def partitions(a,b,n,min_leg):
         if n==1:
             if b-a>=min_leg and (b-a)%2==1:
@@ -298,7 +325,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                     return kept()
                 examined+=1
                 pts=[pivots[i] for i in indices]
-                result=geometry(kind,[x.price for x in pts],[x.index for x in pts],
+                result=geometry(kind, [exact_prices[i] for i in indices], [x.index for x in pts],
                                 [interval(x,y) for x,y in pairwise(indices)])
                 if result["status"]=="invalid":
                     continue
@@ -400,7 +427,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     return {"profile":PROFILE,"pivot_radius":1,"pivot_count":len(pivots),
             "search_bounded":bounded or exhausted or beam_pruned,"partitions_examined":examined,
             "combinations_examined":combinations,"beam_width":beam_width,"beam_pruned":beam_pruned,
-            "budget_exhausted":exhausted,
+            "budget_exhausted":exhausted, "endpoint_status": endpoint_status,
             "primary":None,"root_role":"unknown","leaf_policy":"geometry_only_at_finest_pivot_grain",
             "candidates": displayed, "covered_ranges": covered_ranges, "distinct_intervals": len(groups),
             "candidate_count":len(candidates),

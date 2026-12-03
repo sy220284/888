@@ -156,3 +156,24 @@ def test_upstream_frozen_real_etf_annotation():
         assert [item.direction,item.start_index,item.end_index,round(item.start_value*1000),
                 round(item.end_value*1000)]==records[i]
     assert "status" in analyze_f1(bars,case["standard"])
+
+
+def test_next_open_replay_separates_overnight_and_entry_day_return():
+    import pandas as pd
+    import pytest
+
+    from app.indicators.gann_angle_study import next_open_replay
+
+    bars = pd.DataFrame({
+        "open": [100., 200., 220., 250.], "close": [100., 220., 220., 200.],
+        "high": [101., 224., 220., 253.], "low": [98., 198., 220., 194.],
+    })
+    desired = pd.Series([1, 0, 1, 0])
+    result = next_open_replay(bars, desired, 1, 0.)
+    assert result["strategy_return"] == pytest.approx(1.1 * .8 - 1)
+    assert result["benchmark_return"] == pytest.approx(0.)
+    assert result["turnover_events"] == 3
+    assert result["one_price_assumed_fills"] == 1
+    assert result["fill_assumption"] == "observed_open_ignores_order_availability"
+    with pytest.raises(ValueError, match="前收盘信号"):
+        next_open_replay(bars, desired, 0, 0.)

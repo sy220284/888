@@ -110,3 +110,18 @@ def test_structure_only_replay_matches_full_analyzer_by_observation():
         assert actual["status"] == status
         assert actual["segments"] == segments
         assert actual["levels"] == analyze_movement_levels(moves, rows)
+
+
+def test_september_new_stroke_counts_original_lines_and_disjoint_merged_triples():
+    from app.indicators.chan_strokes import analyze_chan_profile
+
+    ranges = [(5, 9), (3, 7), (4, 8), (5, 8), (6, 10), (7, 11), (6, 9)]
+    def rows(ranges):
+        return [{"dt": datetime(2025, 1, 1) + timedelta(days=i), "low": low, "high": high,
+                 "open": (low + high) / 2, "close": (low + high) / 2, "volume": 1.}
+                for i, (low, high) in enumerate(ranges)]
+    new = analyze_chan_profile(rows(ranges), "2007-09-18")
+    assert [(bi.start_value, bi.end_value) for bi in new.bis] == [(3, 11)]
+    assert not analyze_chan_profile(rows(ranges[:-1]), "2007-09-18").bis
+    assert not analyze_chan_profile(rows(ranges), "81").bis
+    assert not analyze_chan_profile(rows(ranges[:3] + ranges[5:]), "2007-09-18").bis

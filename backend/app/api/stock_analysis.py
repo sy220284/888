@@ -22,6 +22,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from app.indicators.chan_strict import StrictChanRequest, analyze_strict_chan
+from app.indicators.chan_strokes import BiStandard
 from app.indicators.levels import compute_levels, summarize_levels
 from app.market_time import cn_now, cn_today
 from app.services import stock_reports
@@ -159,7 +160,7 @@ def get_theories(
     anchor: date | None = None,
     anchor_side: Literal["high", "low"] | None = None,
     price_per_bar: float | None = Query(None, gt=0, le=1_000_000, allow_inf_nan=False),
-    bi_standard: Literal["81", "106"] = "81",
+    bi_standard: BiStandard = "81",
     price_basis: Literal["raw", "qfq", "hfq"] = "raw",
     verify_intraday: bool = False,
     minutes: int = Query(5, ge=1, le=60),

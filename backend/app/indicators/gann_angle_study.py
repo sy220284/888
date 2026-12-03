@@ -227,6 +227,38 @@ def holdout_placebo(bt, valid, n_draws=2000, seed=447):
             "placebo_mean_annual_spread":float(means.mean()),"on_run":on_len,"off_run":off_len}
 
 
+def next_open_replay(frame: pd.DataFrame, desired: pd.Series, start: int, cost_bps: float) -> dict:
+    """Use the prior close signal, carry overnight separately, and flag unverified fills."""
+    if not 1 <= start < len(frame) or len(desired) != len(frame):
+        raise ValueError("次日开盘回放须有对应的前收盘信号和留后行情")
+    if not 0 <= cost_bps < 10_000:
+        raise ValueError("单边交易成本须小于全部成交额")
+    position = False
+    portfolio = benchmark = 1.0
+    trades = one_price_trades = 0
+    open_count = len(frame) - start
+    for i in range(start, len(frame)):
+        row, prior = frame.iloc[i], frame.iloc[i - 1]
+        overnight = float(row["open"] / prior["close"])
+        intraday = float(row["close"] / row["open"])
+        portfolio *= overnight if position else 1.0
+        benchmark *= intraday * (overnight if i > start else 1.0)
+        target = bool(desired.iloc[i - 1])
+        if target != position:
+            trades += 1
+            one_price_trades += int(row["high"] == row["low"])
+            portfolio *= 1.0 - cost_bps / 10_000
+            position = target
+        portfolio *= intraday if position else 1.0
+    return {
+        "execution_model": "prior_close_next_open_ohlc_simulation",
+        "sessions": open_count, "turnover_events": trades, "one_price_assumed_fills": one_price_trades,
+        "strategy_return": portfolio - 1.0, "benchmark_return": benchmark - 1.0,
+        "cost_bps": cost_bps, "fill_assumption": "observed_open_ignores_order_availability",
+        "end_position_open": position,
+    }
+
+
 def angle_holdout(bars: list[dict]) -> dict:
     """Freeze calibration on the first 60%, evaluate only later returns."""
     split = len(bars) * 3 // 5
@@ -253,4 +285,6 @@ def angle_holdout(bars: list[dict]) -> dict:
         "exposure": finite(bt["pos"][valid].mean()),
         "placebo": holdout_placebo(bt, valid),
         "execution_model": "previous_close_signal_close_to_close_hypothetical",
+        "next_open_replay": next_open_replay(frame, bt["regime"], split, bt["cost_bps"])
+        if "open" in frame else None,
     }

@@ -9,11 +9,13 @@ from hashlib import sha256
 import json
 
 from chan import (
-    BAR_KEYS, ConfirmedMoveType, analyze_point_chain, chan_fx_bi, confirm_level_up, find_xds, validate_bars,
+    BAR_KEYS, ConfirmedMoveType, analyze_point_chain, confirm_level_up, find_xds, validate_bars,
     scan_strict_divergence, strict_completion_cascade, strict_nested_chain,
     track_center_lineage, travel_force,
 )
 from chan.recurse import _level_up_traced
+
+from app.indicators.chan_strokes import stroke_structure
 
 
 def _segment_id(segment):
@@ -189,7 +191,7 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None):
     def completed_prefix(stop):
         # Only inclusion, fractals, strokes and segments can affect F1.
         # The full analyzer also recalculates oscillators and point candidates.
-        _, _, strokes = chan_fx_bi(raw[:stop], standard=bi_standard)
+        _, _, strokes = stroke_structure(raw[:stop], standard=bi_standard)
         return [segment for segment in find_xds(strokes[:-1]) if segment.complete]
 
     def batches():
