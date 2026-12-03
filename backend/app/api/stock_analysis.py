@@ -160,6 +160,8 @@ def get_theories(
     anchor_side: Literal["high", "low"] | None = None,
     price_per_bar: float | None = Query(None, gt=0, le=1_000_000, allow_inf_nan=False),
     bi_standard: Literal["81", "106"] = "81",
+    price_basis: Literal["raw", "qfq", "hfq"] = "raw",
+    verify_intraday: bool = False,
 ):
     if (anchor is None) != (anchor_side is None):
         raise HTTPException(422, "锚点日期与高低点类型必须同时填写")
@@ -167,6 +169,7 @@ def get_theories(
         return analyze_three_theories(
             request.app.state.repo, symbol, period, cn_now(), as_of=as_of,
             anchor=anchor, side=anchor_side, unit=price_per_bar, bi_standard=bi_standard,
+            price_basis=price_basis, verify_intraday=verify_intraday,
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc

@@ -1742,6 +1742,23 @@ class KlineRepository:
             raise ValueError("所选标的没有本地原始日 K，请先同步行情")
         return prices
 
+    def get_theory_factor_events(self, symbol: str, end: date, asset_type: str) -> pl.DataFrame:
+        """Read the archive prefix without fail-open or future effective dates."""
+        if asset_type not in ("stock", "etf"):
+            raise ValueError("该资产没有复权因子")
+        path = self.store.data_dir / ("adj_factor_etf" if asset_type == "etf" else "adj_factor") / "all.parquet"
+        if not path.exists():
+            raise ValueError("本地复权因子档案缺失，请先同步")
+        before = path.stat()
+        rows = guarded_collect(pl.scan_parquet(path, glob=False)
+                               .filter(pl.col("symbol") == symbol)
+                               .select("symbol", "trade_date", "ex_factor")
+                               .filter(pl.col("trade_date").is_null() | (pl.col("trade_date") <= end)))
+        after = path.stat()
+        if (before.st_mtime_ns, before.st_size, before.st_ino) != (after.st_mtime_ns, after.st_size, after.st_ino):
+            raise ValueError("复权因子档案在读取期间发生变更，请重新分析")
+        return rows
+
     def get_index_daily(
         self,
         symbol: str,

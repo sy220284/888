@@ -422,7 +422,11 @@ def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
     if period not in ("day", "week", "month"):
         raise ValueError("周期须为 day、week、month")
     as_of = date.fromisoformat(args["as_of"]) if args.get("as_of") else None
-    result = analyze_three_theories(_require_repo(ctx), symbol, period, cn_now(), as_of=as_of)
+    price_basis = args.get("price_basis", "raw")
+    if price_basis not in ("raw", "qfq", "hfq"):
+        raise ValueError("价格口径须为 raw、qfq、hfq")
+    result = analyze_three_theories(_require_repo(ctx), symbol, period, cn_now(), as_of=as_of,
+                                    price_basis=price_basis, verify_intraday=args.get("verify_intraday", False) is True)
     structures = result.pop("chan")
     result.pop("bars")
     result["chan"] = (
@@ -473,6 +477,8 @@ def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
             indicator["ambiguous_count"] = len(indicator["ambiguous_dates"])
             for key in ("turns", "breaks", "ambiguous_dates", "ambiguity_evidence"):
                 indicator[key] = indicator[key][-4:]
+    if result.get("gann_intraday_evidence"):
+        result["gann_intraday_evidence"]["rows"] = result["gann_intraday_evidence"]["rows"][-4:]
     if result.get("gann_weekly_trend"):
         for key in ("turns", "breaks", "ambiguous_dates", "ambiguity_evidence"):
             result["gann_weekly_trend"][key] = result["gann_weekly_trend"][key][-4:]

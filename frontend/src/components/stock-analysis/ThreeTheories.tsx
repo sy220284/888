@@ -123,7 +123,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
     setScenario(0)
     setAnchorDraft('')
     setAnchorPicking(false)
-    setOptions(current => ({ period, as_of: asOf || undefined, bi_standard: current.bi_standard }))
+    setOptions(current => ({ period, as_of: asOf || undefined, bi_standard: current.bi_standard, price_basis: current.price_basis, verify_intraday: current.verify_intraday }))
   }
 
   return (
@@ -136,6 +136,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               {Object.entries(periods).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
             </select>
           </label>
+          <label className={labelClass}>价格口径<select className={inputClass} value={options.price_basis ?? "raw"} onChange={e => {setScenario(0); setOptions(old => ({...old, price_basis:e.target.value as "raw" | "qfq" | "hfq", anchor:undefined, anchor_side:undefined, price_per_bar:undefined}));}}><option value="raw">不复权</option><option value="qfq">前复权</option><option value="hfq">后复权</option></select></label>
           <label className={labelClass}>回放日期
             <input className={inputClass} type="date" value={options.as_of ?? ''} onChange={e => changeWindow(options.period, e.target.value)} />
           </label>
@@ -296,6 +297,8 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 <p className="text-muted">前收盘信号、收盘到收盘假设收益，单边成本 {data.gann_angle_holdout.cost_bps} 基点；未模拟涨跌停、滑点和真实成交。</p>
               </> : <p>历史不足或校准区间无价格变动。</p>}
             </details>}
+            {options.period === "day" && <label className={labelClass}><input type="checkbox" checked={options.verify_intraday ?? false} onChange={e => setOptions(old => ({...old, verify_intraday:e.target.checked}))}/>用原始分钟 K 核验双极值顺序</label>}
+            {data.gann_intraday_evidence && <details className="text-xs space-y-1" open><summary>日内顺序证据 · {data.gann_intraday_evidence.ordered_count ?? 0}/{data.gann_intraday_evidence.requested_count ?? 0}</summary><p>{data.gann_intraday_evidence.reason ?? data.gann_intraday_evidence.status}</p>{data.gann_intraday_evidence.rows.map(row => <p key={row.date}>{row.date} · {row.order === "high_then_low" ? "先高后低" : row.order === "low_then_high" ? "先低后高" : "顺序未能唯一确定"} · {row.status}</p>)}</details>}
             {data.gann_weekly_trend && <p className="text-xs">已收盘周线主趋势 · {data.gann_weekly_trend.direction ?? "待确认"} · 结构突破 {data.gann_weekly_trend.structural_break_direction ?? "未确认"}</p>}
             {data.gann?.original_tools?.volume_observation && <p className="text-xs">当前量 / 前 {data.gann.original_tools.volume_observation.lookback} 根均量 · {data.gann.original_tools.volume_observation.ratio?.toFixed(2) ?? "数据不足"} 倍</p>}
             {data.gann?.original_tools?.angle_observations && <details className="space-y-1 text-xs"><summary>各角线独立触位与突破</summary>{data.gann.original_tools.angle_observations.map(ray => <p key={ray.ratio}>{ray.ratio} · {ray.position} · {ray.events.map(event => `${event.date} ${event.kind}`).join("；") || "暂无已观测事件"}</p>)}</details>}

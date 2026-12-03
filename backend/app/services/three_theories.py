@@ -24,6 +24,8 @@ from app.indicators.gann import (
 )
 from app.indicators.gann_angle_study import angle_holdout
 from app.indicators.gann_original import original_analysis, reverse_swing_observation
+from app.indicators.gann_intraday import intraday_evidence
+from app.services.theory_price_basis import project_prices
 from app.services.today_research import VENUES, calendar_days, closed_through
 
 Period = Literal["day", "week", "month"]
@@ -216,6 +218,8 @@ def analyze_three_theories(
     repo, symbol: str, period: Period, now: datetime, as_of: date | None = None,
     anchor: date | None = None, side: str | None = None, unit: float | None = None,
     bi_standard: str = "81",
+    price_basis: Literal["raw", "qfq", "hfq"] = "raw",
+    verify_intraday: bool = False,
 ) -> dict:
     cutoff = closed_through(now)
     if as_of is not None and as_of > cutoff:
@@ -233,13 +237,21 @@ def analyze_three_theories(
     # Read once across the longest horizon, then preserve each period's
     # previous input bounds for independent candidates and shared context.
     history_start = (end - timedelta(days=9000)).replace(day=1)
-    history = _read_bars(repo, symbol, history_start, end)
+    raw_history = _read_bars(repo, symbol, history_start, end)
+    history = raw_history
+    basis_meta = {"mode": "raw", "availability": "current_archive_closed_prefix"}
+    basis_label = PRICE_BASIS
+    if price_basis != "raw":
+        asset = repo.resolve_asset_type(symbol)
+        factors = repo.get_theory_factor_events(symbol, end, asset).to_dicts()
+        history, basis_meta = project_prices(raw_history, factors, symbol, end, price_basis)
+        basis_label = ("前复权" if price_basis == "qfq" else "后复权") + "（当前档案按截止日生效事件重算）"
     rows = _aggregate([row for row in history if row["date"] >= start], period, end, sessions)[-420:]
     bars = [{**row, "date": row["date"].isoformat()} for row in rows]
-    payload = {"symbol": symbol, "period": period, "cutoff": end.isoformat(), "price_basis": PRICE_BASIS,
+    payload = {"symbol": symbol, "period": period, "cutoff": end.isoformat(), "price_basis": basis_label, "price_basis_evidence": basis_meta,
                "latest_bar": bars[-1]["date"] if bars else None, "bars": bars,
                "chan": None, "elliott": [], "elliott_grammar": None, "elliott_cross_period": None, "elliott_top_down": None, "gann": None, "gann_timing_replay": None,
-               "gann_calendar_replay": None, "gann_trend_indicators": None, "gann_weekly_trend": None, "gann_angle_holdout": None}
+               "gann_calendar_replay": None, "gann_trend_indicators": None, "gann_weekly_trend": None, "gann_intraday_evidence": None, "gann_angle_holdout": None}
     if not rows:
         if anchor is not None:
             raise ValueError("当前周期没有可供选取的江恩锚点")
@@ -292,6 +304,9 @@ def analyze_three_theories(
             indicator["reverse_comparison"] = reverse_swing_observation(bars, indicator)
         # GN-T03: closed weekly chart retains an independent primary trend.
         payload["gann_weekly_trend"] = gann_swing_indicator(period_bars["week"], 1)
+        if verify_intraday:
+            dates = set().union(*(indicator["ambiguous_dates"] for indicator in payload["gann_trend_indicators"].values()))
+            payload["gann_intraday_evidence"] = intraday_evidence(repo, symbol, raw_history, dates)
         payload["gann_calendar_replay"] = gann_calendar_replay(
             bars,
             lambda anchor, confirmed: visible_sessions(

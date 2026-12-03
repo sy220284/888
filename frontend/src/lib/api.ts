@@ -258,6 +258,8 @@ export interface TheoryRequest {
   anchor_side?: 'high' | 'low'
   price_per_bar?: number
   bi_standard?: '81' | '106'
+  price_basis?: 'raw' | 'qfq' | 'hfq'
+  verify_intraday?: boolean
 }
 interface TheoryPoint {
   date: string
@@ -361,6 +363,7 @@ export interface TheoryResult {
     scope: string
   } | null
   gann_angle_holdout?: { samples: number; reason?: string; calibration_end?: string; holdout_start?: string; slope?: number; cost_bps?: number; strategy_return?: number | null; benchmark_return?: number | null; hac_t?: number | null; exposure?: number | null } | null
+  gann_intraday_evidence?: { status: string; ordered_count?: number; requested_count?: number; reason?: string; rows: { date: string; status: string; order: string | null }[] } | null
   gann_weekly_trend?: { direction: string | null; structural_break_direction: string | null } | null
   gann_trend_indicators?: Record<'minor' | 'main', {
     reversal_days: number
