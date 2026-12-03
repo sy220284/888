@@ -32,7 +32,34 @@ def period_key(d, period):
     return d.year,d.month
 
 
+def sample_symbols(instruments):
+    """Deterministic exchange-balanced sample, with historical-ended intervals.
+    Selection uses only archived symbol IDs/lifecycle metadata, never returns.
+    This is a diagnostic sample, not a market-weighted estimate.
+    """
+    result=[]
+    for exchange in ("SH","SZ","BJ"):
+        eligible=[s for s,intervals in instruments.items() if s.startswith(exchange)
+                  and min(a for a,b in intervals)<=date(2024,1,1)
+                  and max(b for a,b in intervals)>=date(2007,1,1)]
+        ordered=sorted(eligible,key=lambda s:sha256(("benchmark-sample-v1:"+s).encode()).hexdigest())
+        fixed=[s for s in QUICK if s in eligible]
+        ended=[s for s in ordered if s not in fixed and max(b for a,b in instruments[s])<date(2026,12,2)]
+        chosen=fixed+ended[:min(3,12-len(fixed))]
+        chosen.extend([s for s in ordered if s not in chosen][:12-len(chosen)])
+        if len(chosen)!=12:
+            raise ValueError(f"insufficient sample universe {exchange}")
+        result.extend(chosen)
+    return sorted(result)
+
+
 def observation_dates(sessions, profile, start_year=2000, end_year=2026):
+    if profile=="sample":
+        # Fixed quarter-end grid covering major historical regimes, independent
+        # of individual securities' subsequent outcomes.
+        targets=("2007-09-30","2008-09-30","2015-06-30","2018-12-31",
+                 "2021-06-30","2022-09-30","2024-06-30","2025-09-30","2026-09-30")
+        return [max(d for d in sessions if d<=date.fromisoformat(s)) for s in targets if start_year<=int(s[:4])<=end_year]
     if profile=="quick":
         return [max(d for d in sessions if d<=date.fromisoformat(s)) for s in ("2014-12-31","2019-12-31","2024-06-28") if start_year<=int(s[:4])<=end_year]
     # Frozen quarterly or annual grid. No selection on realized price.
@@ -128,6 +155,8 @@ def run(args):
         symbols=[s for s in QUICK if s in archive.instruments]
         if len(symbols)<4:
             raise ValueError("quick sample missing")
+    elif args.profile=="sample":
+        symbols=sample_symbols(archive.instruments)
     assigned=[s for i,s in enumerate(symbols) if i%args.shards==args.shard]
     dates=observation_dates(archive.sessions,args.profile,args.start_year,args.end_year)
     if not dates:
@@ -203,11 +232,11 @@ def run(args):
                         coverage["analysis_error"]+=1
                         errors.append({"symbol":symbol,"cutoff":cutoff.isoformat(),"period":period,"basis":basis,"error":str(exc)[:200]})
     result={"schema":3,"profile":args.profile,"start_year":args.start_year,"end_year":args.end_year,"shard":args.shard,"shards":args.shards,"archive_sha256":args.archive_sha,
-            "commit":args.commit,"coverage":dict(coverage),"assigned_symbols":len(assigned),
+            "commit":args.commit,"coverage":dict(coverage),"assigned_symbols":len(assigned),"sample_symbols":assigned,
             "label_records":len(labels),"label_sha256":label_sha,"metrics":{k:{name:dict(m) for name,m in v.items()} for k,v in groups.items()},
             "errors":errors[:100],"scope":"retrospective current archive; no historical publication vintages; no intraday"}
     Path(args.output).write_text(json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2)+"\n")
-    print(json.dumps({"shard":args.shard,"coverage":dict(coverage),"assigned_symbols":len(assigned)},ensure_ascii=False))
+    print(json.dumps({"shard":args.shard,"coverage":dict(coverage),"assigned_symbols":len(assigned),"errors":errors[:10]},ensure_ascii=False))
     if coverage["load_error"] or coverage["analysis_error"] or not coverage["successful"]:
         raise SystemExit("replay execution errors or no successful observations; inspect report")
 
@@ -230,18 +259,41 @@ def merge(args):
                 groups[key][name].update(m)
     summary={k:{name:rates(m) for name,m in value.items()} for k,value in sorted(groups.items())}
     overall=counters()
+    by_period=defaultdict(counters)
+    by_regime=defaultdict(counters)
+    by_horizon=defaultdict(counters)
     # Different horizons repeat recognition observations, and separate raw/qfq
     # views are correlated. Preserve all strata; don't average them as IID.
     for key, group in groups.items():
-        if key.split("|")[3]=="5" and key.split("|")[2]=="qfq" and key.startswith("retrospective_holdout|day|"):
+        split_name,period,basis,horizon,exchange,regime=key.split("|")
+        if split_name=="retrospective_holdout" and basis=="qfq":
             for name,m in group.items():
-                overall[name].update(m)
+                by_horizon[period+"|"+horizon][name].update(m)
+                if horizon=="5":
+                    by_period[period][name].update(m)
+                    if period=="day":
+                        overall[name].update(m)
+                        by_regime[regime][name].update(m)
     out={**{k:first[k] for k in identity},"coverage":dict(coverage),
          "assigned_symbols":sum(r["assigned_symbols"] for r in reports),
          "primary_holdout_daily_qfq_h5":{k:rates(v) for k,v in overall.items()},"strata":summary,
+         "holdout_qfq_by_period_h5":{k:{name:rates(v) for name,v in g.items()} for k,g in sorted(by_period.items())},
+         "holdout_qfq_by_regime_day_h5":{k:{name:rates(v) for name,v in g.items()} for k,g in sorted(by_regime.items())},
+         "holdout_qfq_by_horizon":{k:{name:rates(v) for name,v in g.items()} for k,g in sorted(by_horizon.items())},
+         "sample_symbols":sorted(s for r in reports for s in r.get("sample_symbols",[])),
          "manual_shape_labels":first["label_records"],"errors":[e for r in reports for e in r["errors"]][:100]}
     Path(args.output).write_text(json.dumps(out,ensure_ascii=False,allow_nan=False,indent=2)+"\n")
     print(json.dumps({"coverage":out["coverage"],"assigned_symbols":out["assigned_symbols"],"primary_holdout_daily_qfq_h5":out["primary_holdout_daily_qfq_h5"]},ensure_ascii=False))
+    # Compact diagnostics in logs allow inspection even without downloading ZIP.
+    keys=("observations","point_predicted","point_reference","point_matched","point_precision","point_recall",
+          "mean_point_time_error_bars","mean_confirm_delay_bars","mean_cycle_interval_error_bars",
+          "direction_n","direction_correct","direction_accuracy","direction_coverage","momentum_accuracy",
+          "signal_direction_n","signal_direction_accuracy","target_n","target_hit_rate","atr_target_hit_rate",
+          "mean_target_relative_error","mean_atr_target_relative_error","calendar_date_n","calendar_hit_rate",
+          "calendar_baseline_rate","session_date_n","session_hit_rate","session_baseline_rate",
+          "paired_n","majority_accuracy","paired_chan_accuracy","paired_elliott_accuracy","paired_gann_accuracy","paired_momentum_accuracy")
+    for section in ("holdout_qfq_by_period_h5","holdout_qfq_by_regime_day_h5","holdout_qfq_by_horizon"):
+        print(json.dumps({"diagnostic":section,"scores":{k:{name:{f:m[f] for f in keys if f in m} for name,m in g.items()} for k,g in out[section].items()}},ensure_ascii=False))
     if coverage["load_error"] or coverage["analysis_error"] or not coverage["successful"]:
         raise SystemExit("benchmark incomplete")
 
@@ -275,7 +327,7 @@ def main():
     sub=parser.add_subparsers(dest="command",required=True)
     p=sub.add_parser("run")
     p.add_argument("--data",required=True)
-    p.add_argument("--profile",choices=["quick","annual","quarterly"],required=True)
+    p.add_argument("--profile",choices=["quick","sample","annual","quarterly"],required=True)
     p.add_argument("--shards",type=int,default=1)
     p.add_argument("--shard",type=int,default=0)
     p.add_argument("--archive-sha",required=True)

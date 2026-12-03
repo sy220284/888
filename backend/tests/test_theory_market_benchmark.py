@@ -116,3 +116,14 @@ def test_observation_grid_year_bounds():
     sessions=[date(2014,12,31),date(2019,12,31),date(2024,6,28),date(2026,12,2)]
     assert observation_dates(sessions,"quick",2019,2024)==sessions[1:3]
     assert observation_dates(sessions,"annual",2014,2019)==sessions[:2]
+
+
+def test_sample_is_balanced_reproducible_and_keeps_historical_intervals():
+    from app.services.theory_market_benchmark import sample_symbols
+    universe={f"{venue}{i:06d}":[(date(2010,1,1),date(2020 if i<4 else 2026,12,2))]
+              for venue in ("SH","SZ","BJ") for i in range(30)}
+    chosen=sample_symbols(universe)
+    assert len(chosen)==len(set(chosen))==36
+    assert all(sum(s.startswith(venue) for s in chosen)==12 for venue in ("SH","SZ","BJ"))
+    assert all(sum(s.startswith(venue) and int(s[2:])<4 for s in chosen)>=3 for venue in ("SH","SZ","BJ"))
+    assert chosen==sample_symbols(dict(reversed(list(universe.items()))))
