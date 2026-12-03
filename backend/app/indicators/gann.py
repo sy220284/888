@@ -233,7 +233,7 @@ def gann_swing_indicator(bars: Sequence[dict], reversal_days: int) -> dict:
 
     The 1/3-day rules use daily extrema, never close. Outside bars require intraday
     order to establish both turns, so the daily-only calculation records ambiguity
-    and resets the consecutive reversal count rather than inventing a path.
+    and retires the affected open leg rather than inventing a path.
     Commodity-specific wide-range exceptions and point buffers are not inferred.
     """
     if reversal_days not in (1, 3):
@@ -253,6 +253,9 @@ def gann_swing_indicator(bars: Sequence[dict], reversal_days: int) -> dict:
         lower = row["low"] < prev["low"]
         if higher and lower:
             ambiguous.append(row["date"])
+            # The active leg spans an unknown intraday sequence. Retire it
+            # without manufacturing a confirmed turn at the earlier extreme.
+            direction, extreme = None, None
             run_direction, run_length = None, 0
             continue
         move = "up" if higher else "down" if lower else None

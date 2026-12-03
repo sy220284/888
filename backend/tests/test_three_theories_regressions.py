@@ -77,4 +77,6 @@ def test_gann_outside_bar_does_not_invent_intraday_order():
             for i, (h, lo) in enumerate([(10, 9), (11, 10), (12, 8), (10, 7)])]
     result = gann_swing_indicator(bars, 1)
     assert result["ambiguous_dates"] == ["2"]
-    assert result["turns"][0]["confirmed_at"] == "3"
+    assert result["turns"] == []
+    assert result["direction"] == "down"
+    assert result["active_extreme"]["date"] == "3"

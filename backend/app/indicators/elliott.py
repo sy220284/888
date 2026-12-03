@@ -273,8 +273,11 @@ def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], b
             # Empty children at the finest resolution remain explicitly unresolved.
             row["recursive_status"] = (
                 "分辨率不足" if not children else
-                "逐层符合" if all(item.get("recursive_status") == "逐层符合" for item in children) else
-                "深层待确认"
+                "可观测细分符合，末端分辨率不足" if all(
+                    item["status"] == "细分符合" and item.get("recursive_status") in (
+                        "分辨率不足", "可观测细分符合，末端分辨率不足",
+                    ) for item in children
+                ) else "深层待确认"
             )
             row.update({
                 "pattern": shape.name,
