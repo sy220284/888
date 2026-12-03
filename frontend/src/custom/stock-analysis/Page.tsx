@@ -91,9 +91,9 @@ export function StockAnalysis() {
         }
       />
 
-      <div className="w-full px-8 py-6 space-y-6">
+      <div className="w-full space-y-6 px-4 py-6 lg:px-8">
         {/* 搜索栏 */}
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <div className="w-72">
             <StockFinancialSearch onSelect={onSelect} assetTypes="stock,index" />
           </div>
@@ -129,7 +129,7 @@ export function StockAnalysis() {
         </div>
 
         {/* 主体:左侧当前个股看板 + 右侧常驻历史报告 */}
-        <div className="grid grid-cols-[1fr_288px] gap-6 items-start">
+        <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_288px]">
           <div className="min-w-0">
             {!symbol ? (
               <EmptyState

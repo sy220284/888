@@ -13,6 +13,7 @@ from app.api.stock_analysis import router
 from app.indicators.elliott import Pivot, _correction_chain, _shape, confirmed_pivots
 from app.indicators.gann import gann_geometry
 from app.services.three_theories import _aggregate, analyze_three_theories
+from app.services.today_research import calendar_days
 
 NOW = datetime(2026, 11, 13, 16, tzinfo=ZoneInfo("Asia/Shanghai"))
 
@@ -147,3 +148,35 @@ def test_assistant_reads_same_bounded_result(monkeypatch):
     assert len(result["elliott"]) <= 3
     assert len(result["chan"]["bis"]) <= 4
     assert "bars" not in result
+
+
+def test_panel_session_and_persisted_stock_prices(tmp_path, monkeypatch):
+    from app.main import app
+    from app.repository import DataStore, KlineRepository
+    from app.services import auth
+
+    repo = KlineRepository(DataStore(tmp_path))
+    try:
+        trading_days = {day.trading_date for day in calendar_days("XSHG", 2026) if day.is_open}
+        source = {date.fromisoformat(row["date"]): row for row in bars()}
+        repo.append_daily(pl.DataFrame([
+            {**row, "date": day, "symbol": "600000.SH", "volume": 1000., "amount": 20000.}
+            for day, row in source.items() if day in trading_days
+        ]))
+        monkeypatch.setattr(app.state, "repo", repo, raising=False)
+        monkeypatch.setattr(auth, "is_configured", lambda: True)
+        monkeypatch.setattr(auth, "is_valid_session", lambda token: token == "analysis-session")
+        monkeypatch.setattr("app.api.stock_analysis.cn_now", lambda: NOW)
+        client = TestClient(app, client=("127.0.0.1", 12345))
+        path = "/api/stock-analysis/theories"
+        params = {"symbol": "600000.SH", "period": "week", "as_of": "2026-11-12"}
+        assert client.get(path, params=params).status_code == 401
+        client.cookies.set("tf_session", "analysis-session")
+        response = client.get(path, params=params)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["latest_bar"] == "2026-11-06"
+        assert result["price_basis"] == "原始日 K（不复权）"
+        assert result["bars"][-1]["close"] == source[date(2026, 11, 6)]["close"]
+    finally:
+        repo.db.close()
