@@ -165,6 +165,15 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                   {signal.dt.slice(0, 10)} · {signal.type}{signal.side}候选 · {formatPrice(signal.price)} · {signal.basis}
                 </p>)}
             </details>}
+            {chan.auxiliary && <details className="space-y-2 text-xs text-muted">
+              <summary className="cursor-pointer font-medium">原著辅助规则：均线、力度、缺口与 MACD</summary>
+              <p>均线 {chan.auxiliary.ma_periods.join(' / ')} · 体位 {chan.auxiliary.alignment === 'up' ? '短均线在上' : chan.auxiliary.alignment === 'down' ? '短均线在下' : chan.auxiliary.alignment ?? '待确认'} · MACD 双线负区 {chan.auxiliary.macd_below_zero == null ? '待确认' : chan.auxiliary.macd_below_zero ? '是' : '否'}</p>
+              {chan.auxiliary.ma_strength && <p>即时平均力度 {formatPrice(chan.auxiliary.ma_strength.avg_cur)} · 前次 {formatPrice(chan.auxiliary.ma_strength.avg_prev)} · {chan.auxiliary.ma_strength.forming_weak == null ? '证据不足' : chan.auxiliary.ma_strength.forming_weak ? '力度减弱候选' : '未减弱'}</p>}
+              <p>均线吻 {chan.auxiliary.kisses.length} · 面积背驰候选 {chan.auxiliary.ma_divergence_candidates.length} · 平均力度背驰候选 {chan.auxiliary.ma_average_divergence_candidates.length}</p>
+              {chan.auxiliary.ma_divergence_candidates.slice(-4).map(row => <p key={row.idx}>{data.bars[row.idx]?.date} · {row.note}</p>)}
+              <p>缺口 {chan.auxiliary.gaps.length} 个（原始 K 线，含可能的除权跳变）</p>
+              {chan.auxiliary.gaps.slice(-6).map(row => <p key={row.dt_b}>{row.dt_b.slice(0, 10)} · {formatPrice(row.lower)}—{formatPrice(row.upper)} · {({ unfilled: '未回补', filled_new_extreme: '回补后创新极值', filled_no_new_extreme: '回补后暂未创新极值' } as Record<string, string>)[row.status] ?? row.status}</p>)}
+            </details>}
             {chan.segment_decomposition && <details className="space-y-2 text-xs text-muted">
               <summary className="cursor-pointer font-medium">同级别分解与逐级上推</summary>
               <p>以已完成线段为输入。分解中的级别随走势结构递归，和日线、周线选项各自计算。</p>

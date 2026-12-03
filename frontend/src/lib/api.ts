@@ -307,6 +307,16 @@ export interface TheoryResult {
     sell_points: { dt: string; type: number; price: number; basis: string }[]
     trend_bc: unknown[]
     pan_bc: unknown[]
+    auxiliary?: {
+      ma_periods: number[]
+      alignment: string | null
+      kisses: { kind: string; direction: string; start_idx: number; end_idx: number; open: boolean }[]
+      gaps: { direction: string; lower: number; upper: number; dt_b: string; status: string; strength: string }[]
+      ma_divergence_candidates: { direction: string; idx: number; note: string }[]
+      ma_average_divergence_candidates: { direction: string; idx: number; note: string }[]
+      ma_strength: { direction: string; avg_cur: number; avg_prev: number | null; forming_weak: boolean | null } | null
+      macd_below_zero: boolean | null
+    }
     segment_decomposition?: {
       same_level: ChanDecompositionMove[]
       recursive_levels: { level: number; count: number; moves: ChanDecompositionMove[] }[]

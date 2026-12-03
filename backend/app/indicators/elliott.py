@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from itertools import combinations, pairwise, product
+from itertools import pairwise, product
 from math import log
 
 
@@ -170,7 +170,7 @@ def _record(points: Sequence[Pivot], shape: Shape, bars: Sequence[dict], radius:
     confirmation = max(p.confirmed_at for p in points)
     score = 2 * end / len(bars) + magnitude / scale + (0 if shape.developing else 0.25)
     return {
-        "pattern": shape.name, "radius": radius, "status": "形成中" if shape.developing else "已识别",
+        "pattern": shape.name, "radius": radius, "status": "形成中" if shape.developing else "价格形态候选",
         "degree": {"bars": end - start, "pivot_radius": radius},
         "direction": "上行" if points[1].high else "下行",
         "as_of": bars[confirmation]["date"], "score": round(score, 6),
@@ -190,7 +190,6 @@ _SUBDIVISIONS = {
     "普通平台": (3, 3, 5), "扩张平台": (3, 3, 5), "顺势平台": (3, 3, 5),
     "收敛三角调整": (3, 3, 3, 3, 3), "扩张三角调整": (3, 3, 3, 3, 3),
 }
-_MAX_INTERIOR = 12
 
 
 def _child_pattern(path: Sequence[Pivot], count: int, diagonal: str | None = None) -> Shape | None:
@@ -208,24 +207,39 @@ def _child_pattern(path: Sequence[Pivot], count: int, diagonal: str | None = Non
 
 def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, diagonal: str | None = None):
     interval = [pivot for pivot in fine if start.index < pivot.index < end.index]
-    choices = interval
-    if len(choices) > _MAX_INTERIOR:
-        edge = sorted(choices, key=lambda p: (min(p.index - start.index, end.index - p.index), p.index))[:4]
-        extremes = sorted(choices, key=lambda p: (-p.price if p.high else p.price, p.index))
-        high = [p for p in extremes if p.high][:4]
-        low = [p for p in extremes if not p.high][:4]
-        choices = sorted(set(edge + high + low), key=lambda p: p.index)
-    for middle in combinations(choices, count - 1):
-        path = (start, *middle, end)
+    # Search the full set of extrema. Build edges only when the skipped
+    # extrema lie inside the leg's price range; impossible paths are pruned
+    # before enumeration, without discarding eligible interior pivots.
+    nodes = [start, *interval, end]
+    terminal = len(nodes) - 1
+    edges: list[list[int]] = [[] for _ in nodes]
+    for i, left in enumerate(nodes[:-1]):
+        low = high = left.price
+        for j in range(i + 1, len(nodes)):
+            right = nodes[j]
+            if (left.high != right.high and
+                min(left.price, right.price) <= low <= high <= max(left.price, right.price)):
+                edges[i].append(j)
+            low, high = min(low, right.price), max(high, right.price)
+    # Reachability by exact remaining leg count prevents exploring dead ends.
+    reachable = [{terminal}]
+    for _ in range(count):
+        reachable.append({i for i, targets in enumerate(edges) if any(j in reachable[-1] for j in targets)})
+
+    def paths(i, remaining, path):
+        if remaining == 0:
+            if i == terminal:
+                yield tuple(nodes[j] for j in path)
+            return
+        for j in edges[i]:
+            if j in reachable[remaining - 1]:
+                yield from paths(j, remaining - 1, (*path, j))
+
+    for path in paths(0, count, (0,)):
         shape = _child_pattern(path, count, diagonal)
-        # A selected leg cannot skip a larger extremum inside that leg.
-        if shape is not None and all(
-            all(min(left.price, right.price) <= p.price <= max(left.price, right.price)
-                for p in interval if left.index < p.index < right.index)
-            for left, right in pairwise(path)
-        ):
-            return path, shape, len(interval) + 1, len(interval) > len(choices)
-    return None, None, len(interval) + 1, len(interval) > len(choices)
+        if shape is not None:
+            return path, shape, len(interval) + 1, False
+    return None, None, len(interval) + 1, False
 
 
 def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], bars: Sequence[dict],
@@ -255,6 +269,13 @@ def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], b
                 not children or any(item["status"] != "细分符合" for item in children)
             ):
                 row["status"] = "细分待确认"
+            # A matched immediate shape is not evidence of its descendants.
+            # Empty children at the finest resolution remain explicitly unresolved.
+            row["recursive_status"] = (
+                "分辨率不足" if not children else
+                "逐层符合" if all(item.get("recursive_status") == "逐层符合" for item in children) else
+                "深层待确认"
+            )
             row.update({
                 "pattern": shape.name,
                 "points": [
@@ -332,11 +353,11 @@ def wave_analysis(bars: Sequence[dict]) -> list[dict]:
             fifth = next((row for row in record["subdivision"] if row["leg"] == "5"), None)
             if fifth and fifth["status"] == "细分符合":
                 record["pattern"] = "失败五浪"
-                record["status"] = "第五浪细分符合"
+                record["status"] = "第五浪直接细分符合"
             else:
                 record["status"] = "第五浪待细分"
         if record["subdivision"] and all(row["status"] == "细分符合" for row in record["subdivision"]):
-            record["status"] = "价格结构与细分符合"
+            record["status"] = "价格结构与直接细分符合"
     return sorted(candidates, key=lambda record: (
-        record["status"] != "价格结构与细分符合", -record["score"], record["radius"],
+        record["status"] != "价格结构与直接细分符合", -record["score"], record["radius"],
     ))[:12]

@@ -432,6 +432,13 @@ def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
         if structures else None
     )
     if structures:
+        auxiliary = structures["auxiliary"]
+        result["chan"]["auxiliary"] = {
+            **auxiliary,
+            **{key: auxiliary[key][-4:] for key in (
+                "kisses", "gaps", "ma_divergence_candidates", "ma_average_divergence_candidates",
+            )},
+        }
         decomposition = structures["segment_decomposition"]
         result["chan"]["segment_decomposition"] = {
             "basis": decomposition["basis"], "same_level": decomposition["same_level"][-3:],

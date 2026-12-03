@@ -6,7 +6,10 @@ from math import isfinite
 from statistics import median
 from typing import Literal
 
-from chan import analyze_bars, decompose_levels, find_xds, same_level_decompose
+from chan import (
+    alignment_series, analyze_bars, avg_strength_state, classify_gap, decompose_levels,
+    find_gaps, find_kisses, find_ma_bc, find_xds, macd_below_zero, same_level_decompose, sma_series,
+)
 
 from app.indicators.elliott import confirmed_pivots, wave_analysis
 from app.indicators.gann import gann_geometry, gann_timing_replay, price_time_squares
@@ -139,6 +142,23 @@ def _gann(
     return result
 
 
+def chan_auxiliary(inputs: list[dict], chan_result) -> dict:
+    """Original-lesson auxiliary rules; all observations use the same closed prefix."""
+    closes = [row["close"] for row in inputs]
+    short, long = sma_series(closes, 5), sma_series(closes, 10)
+    state = avg_strength_state(short, long)
+    return {
+        "ma_periods": [5, 10],
+        "alignment": alignment_series(short, long)[-1] if closes else None,
+        "kisses": [item.to_dict() for item in find_kisses(short, long)],
+        "ma_divergence_candidates": find_ma_bc(short, long),
+        "ma_average_divergence_candidates": find_ma_bc(short, long, use_avg=True),
+        "ma_strength": state.to_dict() if state else None,
+        "gaps": [{**gap.to_dict(), **classify_gap(gap, inputs)} for gap in find_gaps(inputs)],
+        "macd_below_zero": macd_below_zero(float(chan_result.dif[-1]), float(chan_result.dea[-1])) if closes else None,
+    }
+
+
 def analyze_three_theories(
     repo, symbol: str, period: Period, now: datetime, as_of: date | None = None,
     anchor: date | None = None, side: str | None = None, unit: float | None = None,
@@ -171,6 +191,7 @@ def analyze_three_theories(
     chan_result = analyze_bars(inputs, bi_standard=bi_standard)
     confirmed_segments = [segment for segment in find_xds(chan_result.bis[:-1]) if segment.complete]
     chan = chan_result.to_dict()
+    chan["auxiliary"] = chan_auxiliary(inputs, chan_result)
     chan["segment_decomposition"] = {
         "basis": "已完成线段",
         "same_level": [move.to_dict() for move in same_level_decompose(confirmed_segments)],
