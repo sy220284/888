@@ -119,3 +119,50 @@ def test_gann_vector_line_exact_and_tied_pivots():
                 j=eligible[-1]
                 lines[i]=low[j]+.125*(i-j)
         np.testing.assert_array_equal(gann_regime(frame,win,slope=.125)["line"],lines)
+
+def test_chart_cache_content_revision_and_mutation_isolation():
+    from app.services.three_theories import _cached_chart, _CHART_WORK
+    _CHART_WORK.clear()
+    rows=bars(20)
+    calls=[]
+    def calculate():
+        calls.append(1)
+        return {"value":[rows[-1]["close"]]}
+    first=_cached_chart(rows,"test",calculate,False)
+    first["value"].clear()
+    assert _cached_chart(rows,"test",calculate,False)["value"]==[rows[-1]["close"]]
+    assert len(calls)==1
+    rows[-1]["close"]+=1e-9
+    assert _cached_chart(rows,"test",calculate,False)["value"]==[rows[-1]["close"]]
+    assert len(calls)==2
+    _CHART_WORK.clear()
+
+
+def test_full_analysis_cache_validates_new_input_and_returns_independent_values():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from app.services.three_theories import analyze_three_theories, _ANALYSIS_WORK
+    from app.services.today_research import calendar_days
+    _ANALYSIS_WORK.clear()
+    rows=bars(260)
+    # Real calendar only covers recent years; use an old prefix to test the
+    # explicit unverified-calendar path without creating fabricated sessions.
+    class Repo:
+        def resolve_asset_type(self,symbol): return "stock"
+        def get_backtest_raw_daily(self,symbols,start,end,**kwargs):
+            return pl.DataFrame([{"date":date.fromisoformat(r["date"]),
+                                  **{"raw_"+k:r[k] for k in ("open","high","low","close","volume")}}
+                                 for r in rows])
+    repo=Repo()
+    cutoff=date.fromisoformat(rows[-1]["date"])
+    now=datetime.combine(cutoff,datetime.min.time().replace(hour=16),ZoneInfo("Asia/Shanghai"))
+    a=analyze_three_theories(repo,"600000.SH","day",now,cutoff)
+    b=analyze_three_theories(repo,"600000.SH","day",now,cutoff)
+    assert a==b and _ANALYSIS_WORK.cache_info()["entries"]==1
+    a["bars"].clear()
+    assert b["bars"]
+    rows[-1]["close"]+=1e-9
+    c=analyze_three_theories(repo,"600000.SH","day",now,cutoff)
+    assert c["provenance"]["raw_daily_sha256"]!=b["provenance"]["raw_daily_sha256"]
+    assert _ANALYSIS_WORK.cache_info()["entries"]==2
+    _ANALYSIS_WORK.clear()

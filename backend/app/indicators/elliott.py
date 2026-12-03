@@ -64,11 +64,14 @@ def _shape(points: Sequence[Pivot], bars: Sequence[dict] | None = None) -> list[
     a, b, c, *tail = oriented
     extrema = None
     if bars is not None:
-        extrema = [
-            (min(left.price, right.price, *(row["low"] for row in bars[left.index + 1:right.index])),
-             max(left.price, right.price, *(row["high"] for row in bars[left.index + 1:right.index])))
-            for left, right in pairwise(points)
-        ]
+        axis = price_axis(bars)
+        extrema = []
+        for left, right in pairwise(points):
+            if right.index-left.index <= 1:
+                extrema.append((min(left.price,right.price),max(left.price,right.price)))
+            else:
+                low, high = axis.interval(left.index+1,right.index-1)
+                extrema.append((min(left.price,right.price,low),max(left.price,right.price,high)))
 
     def check(kind):
         return geometry(kind, prices, [p.index for p in points], extrema)

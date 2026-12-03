@@ -5,6 +5,7 @@ memoizes interval/family states (NexusHero WaveGrammarParser approach).
 The root is conditional until its parent position is supplied.
 """
 from fractions import Fraction
+from bisect import bisect_left, bisect_right
 from functools import lru_cache
 from itertools import product, pairwise
 
@@ -202,7 +203,7 @@ def validate_pattern(kind, prices, children, parent_role=None, times=None, extre
 
 
 def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True, beam_width=4,
-                       confirmed_lattice=None, confirmed_events=None):
+                       confirmed_lattice=None, confirmed_events=None, event_coordinates=None, event_indices=None):
     """Search coherent trees on a shared fine-pivot lattice, not independent labels."""
     from app.indicators.elliott import confirmed_pivots, consolidate_pivots, pivot_events
 
@@ -222,7 +223,8 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     endpoint_status = None
     if endpoint_query is not None:
         events = list(pivot_events(bars, 1)) if confirmed_events is None else confirmed_events
-        by_coordinate = {(date_label(bars[p.index]["date"]), p.price): p for p in events}
+        by_coordinate = (event_coordinates if event_coordinates is not None else
+                         {(date_label(bars[p.index]["date"]), p.price): p for p in events})
         start, end = [by_coordinate.get((date_label(target["date"]), target["price"])) for target in endpoint_query]
         pivots = []
         bounded = False
@@ -233,7 +235,8 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         elif start.high == end.high:
             endpoint_status = "endpoint_direction_invalid"
         else:
-            interior = consolidate_pivots(p for p in events if start.index < p.index < end.index)
+            indices = event_indices if event_indices is not None else [p.index for p in events]
+            interior = consolidate_pivots(iter(events[bisect_right(indices,start.index):bisect_left(indices,end.index)]))
             near_start = interior[0] if interior and interior[0].high == start.high else None
             near_end = interior[-1] if interior and interior[-1].high == end.high else None
 

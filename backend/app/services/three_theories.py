@@ -65,6 +65,26 @@ _F1_WORK = SharedWork("theory.f1", max_pending=32, max_entries=64,
                       size_of=lambda value: len(json.dumps(value, default=str).encode()))
 
 
+# Reuse deterministic structures across chart periods and requests. Values are
+# copied at the boundary so presentation cannot mutate shared evidence.
+_CHART_WORK = SharedWork("theory.chart", max_pending=64, max_entries=256,
+                         max_bytes=32 * 1024**2,
+                         size_of=lambda value: len(json.dumps(value, default=str).encode()))
+_ANALYSIS_WORK = SharedWork("theory.analysis", max_pending=32, max_entries=128,
+                            max_bytes=64 * 1024**2,
+                            size_of=lambda value: len(json.dumps(value, default=str).encode()))
+
+
+def _content_digest(value):
+    return sha256(json.dumps(value, sort_keys=True, default=str, allow_nan=False,
+                             separators=(",", ":")).encode()).hexdigest()
+
+
+def _cached_chart(bars, kind, calculate, *options):
+    key = (kind, options, _content_digest(bars))
+    return deepcopy(_CHART_WORK.run(key, calculate, ttl_s=300))
+
+
 def _cached_daily_f1(inputs, standard):
     # Key the whole observed prefix, including revisions, volume and standard.
     key = (standard, sha256(json.dumps(inputs, default=str, sort_keys=True).encode()).hexdigest())
@@ -403,6 +423,33 @@ def _analyze_three_theories(
         if anchor is not None:
             raise ValueError("当前周期没有可供选取的江恩锚点")
         return payload
+    def calculate():
+        return _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit,
+                                   bi_standard, price_basis, verify_intraday, raw_history,
+                                   history, sessions, nontrading, rows, bars, daily_coverage, payload)
+
+    # Intraday verification reads additional source minutes; its evidence
+    # cannot be keyed by daily input alone. Other analysis inputs have all
+    # been frozen and hashed before admitting shared computation.
+    if verify_intraday:
+        return calculate()
+    calendar_version = None
+    if period == "day":
+        venue = VENUES[symbol.rsplit(".", 1)[-1]]
+        # Include publication times, not just the list visible at the latest
+        # cutoff: historical Gann target windows depend on earlier knowledge.
+        calendar_version = _content_digest([
+            (d.trading_date, d.is_open, d.available_at)
+            for year in range(rows[0]["date"].year, max(rows[0]["date"].year, end.year+1)+1)
+            for d in calendar_days(venue, year)
+        ])
+    key = _content_digest((payload, calendar_version, str(now.tzinfo)))
+    return deepcopy(_ANALYSIS_WORK.run(key, calculate, ttl_s=300))
+
+
+def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_standard,
+                        price_basis, verify_intraday, raw_history, history, sessions,
+                        nontrading, rows, bars, daily_coverage, payload):
     bind_axis(bars, symbol)
     inputs = _chan_inputs(rows)
     chan_result = analyze_chan_profile(inputs, bi_standard)
@@ -416,7 +463,7 @@ def _analyze_three_theories(
         item["end_coordinate"] = coordinates[stroke.end_index]
     chan["auxiliary"] = chan_auxiliary(inputs, chan_result)
     chan["fractal_formation"] = latest_fractal_formation(inputs, chan_result, period)
-    chan["tail_state"] = tail_state(chan_result)
+    chan["tail_state"] = _cached_chart(bars, "chan_tail", lambda: tail_state(chan_result), bi_standard)
     # Daily F1 can use a longer contiguous source prefix than the display.
     # Never join across a missing session or give the first segment a proven origin.
     f1_rows, f1_coverage = _complete_input(history, "day", end, sessions, nontrading) if period == "day" else (rows, daily_coverage)
@@ -440,8 +487,8 @@ def _analyze_three_theories(
     }
     # Price-structure calculations and the reference MACD are independent of volume.
     payload["chan"] = {**chan, "bi_standard": bi_standard, "signal_mode": "笔级候选"}
-    payload["elliott"] = wave_analysis(bars, intraday=period == "minute")
-    payload["elliott_grammar"] = parse_wave_grammar(bars)
+    payload["elliott"] = _cached_chart(bars, "wave", lambda: wave_analysis(bars, intraday=period == "minute"), period == "minute")
+    payload["elliott_grammar"] = _cached_chart(bars, "grammar", lambda: parse_wave_grammar(bars))
     if period == "minute":
         payload["gann"] = _gann(bars, None, None, unit, [], period)
         payload["gann_timing_replay"] = gann_timing_replay(bars)
@@ -461,10 +508,11 @@ def _analyze_three_theories(
         aggregate = _aggregate(complete, other, end, sessions)[-420:]
         other_bars = [{**row, "date": row["date"].isoformat()} for row in aggregate]
         bind_axis(other_bars, symbol)
-        period_counts[other] = wave_analysis(other_bars)
+        period_counts[other] = _cached_chart(other_bars, "wave", lambda: wave_analysis(other_bars), False)
         period_bars[other] = other_bars
         other_inputs = _chan_inputs(aggregate)
-        chart_states[other] = {**tail_state(analyze_chan_profile(other_inputs, bi_standard)),
+        chart_states[other] = {**_cached_chart(other_bars, "chan_tail",
+                                     lambda: tail_state(analyze_chan_profile(other_inputs, bi_standard)), bi_standard),
                                "latest_bar": other_bars[-1]["date"] if other_bars else None}
     payload["chan"]["chart_context"] = {"states": chart_states, "comparisons": [
         {"higher": higher, "lower": lower,

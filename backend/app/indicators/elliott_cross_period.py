@@ -20,8 +20,9 @@ def _groups(bars, period):
     return groups
 
 
-def source_endpoints(parent, period, daily_bars):
-    groups = _groups(daily_bars, period)
+def source_endpoints(parent, period, daily_bars, *, groups=None):
+    if groups is None:
+        groups = _groups(daily_bars, period)
     points = parent["endpoints"]
     mapped = []
     for i, point in enumerate(points):
@@ -125,8 +126,10 @@ def reconcile_candidates(candidates,period,daily_bars,budget=24000):
         return None
     search, spent = _shared_search(daily_bars, budget)
     evaluated=[]
+    groups = _groups(daily_bars, period)
     for i,parent in enumerate(candidates):
-        result=reconcile_period(parent,period,daily_bars,searcher=search)
+        result=reconcile_period(parent,period,daily_bars,searcher=search,
+                                mapped=source_endpoints(parent,period,daily_bars,groups=groups))
         result["candidate_index"]=i
         result["parent_score"]=parent["score"]
         result["joint_score"]=.7*parent["score"]+.3*result.get("child_score",0.)
@@ -151,6 +154,8 @@ def reconcile_candidates(candidates,period,daily_bars,budget=24000):
 
 def _shared_search(bars, budget):
     events = list(pivot_events(bars, 1))
+    event_coordinates = {(bars[p.index]['date'], p.price): p for p in events}
+    event_indices = [p.index for p in events]
     remaining = budget
     cache = {}
 
@@ -163,6 +168,7 @@ def _shared_search(bars, budget):
             parsed = parse_wave_grammar(
                 bars, endpoint_query=(a, b), families=kinds, final=final,
                 pivot_limit=45, budget=min(4000, remaining), confirmed_lattice=(), confirmed_events=events,
+                event_coordinates=event_coordinates, event_indices=event_indices,
             )
             remaining -= parsed["partitions_examined"] + parsed["combinations_examined"]
             cache[key] = parsed
@@ -175,16 +181,18 @@ def reconcile_month_through_weeks(candidates, daily_bars, weekly_bars, budget=24
     """Test adjacent-period grammar, requiring each week extreme to share its daily source."""
     weekly = {bucket(date.fromisoformat(row["date"]), "week"): row for row in weekly_bars}
     daily_by_week = _groups(daily_bars, "week")
+    daily_by_month = _groups(daily_bars, "month")
     week_search, week_spent = _shared_search(weekly_bars, budget // 2)
     day_search, day_spent = _shared_search(daily_bars, budget - budget // 2)
 
     def finer_proof(candidate, final):
-        proof = reconcile_period(candidate, "week", daily_bars, searcher=day_search, final=final)
+        proof = reconcile_period(candidate, "week", daily_bars, searcher=day_search, final=final,
+                                 mapped=source_endpoints(candidate,"week",daily_bars,groups=daily_by_week))
         return {key: proof[key] for key in ("status", "reason", "confirmed_at", "bounded", "endpoints")}
 
     evaluated = []
     for index, parent in enumerate(candidates):
-        mapped = source_endpoints(parent, "month", daily_bars)
+        mapped = source_endpoints(parent, "month", daily_bars, groups=daily_by_month)
         for point in mapped:
             source = point["date"]
             point["source_date"] = source
