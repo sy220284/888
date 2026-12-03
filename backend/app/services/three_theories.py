@@ -32,6 +32,7 @@ from chan import (
     sma_series,
 )
 
+from app.indicators.theory_compute import bind_axis, theory_scope
 from app.indicators.chan_context import compare_chart_states, latest_fractal_formation, tail_state
 from app.indicators.chan_f1 import analyze_f1
 from app.indicators.chan_strokes import BiStandard, analyze_chan_profile
@@ -316,7 +317,7 @@ def _chan_inputs(rows: list[dict]) -> list[dict]:
     ]
 
 
-def analyze_three_theories(
+def _analyze_three_theories(
     repo, symbol: str, period: Period, now: datetime, as_of: date | None = None,
     anchor: date | None = None, side: str | None = None, unit: float | None = None,
     bi_standard: BiStandard = "81",
@@ -402,6 +403,7 @@ def analyze_three_theories(
         if anchor is not None:
             raise ValueError("当前周期没有可供选取的江恩锚点")
         return payload
+    bind_axis(bars, symbol)
     inputs = _chan_inputs(rows)
     chan_result = analyze_chan_profile(inputs, bi_standard)
     confirmed_segments = [segment for segment in find_xds(chan_result.bis[:-1]) if segment.complete]
@@ -458,6 +460,7 @@ def analyze_three_theories(
         complete, _ = _complete_input([row for row in history if row["date"] >= boundary], other, end, sessions, nontrading)
         aggregate = _aggregate(complete, other, end, sessions)[-420:]
         other_bars = [{**row, "date": row["date"].isoformat()} for row in aggregate]
+        bind_axis(other_bars, symbol)
         period_counts[other] = wave_analysis(other_bars)
         period_bars[other] = other_bars
         other_inputs = _chan_inputs(aggregate)
@@ -471,6 +474,7 @@ def analyze_three_theories(
     if period != "day" and payload["elliott_grammar"]["candidates"]:
         daily_rows, axis_coverage = _complete_input(history, "day", end, sessions, nontrading)
         daily_axis = [{**row, "date": row["date"].isoformat()} for row in daily_rows]
+        bind_axis(daily_axis, symbol)
         candidates = payload["elliott_grammar"]["candidates"]
         cross = reconcile_candidates(candidates, period, daily_axis)
         cross["price_basis"] = price_basis
@@ -479,6 +483,7 @@ def analyze_three_theories(
         if period == "month":
             weekly = _aggregate(daily_rows, "week", end, sessions)
             weekly_axis = [{**row, "date": row["date"].isoformat()} for row in weekly]
+            bind_axis(weekly_axis, symbol)
             cross["adjacent_period"] = reconcile_month_through_weeks(candidates, daily_axis, weekly_axis)
         payload["elliott_cross_period"] = cross
     payload["gann"] = _gann(bars, anchor, side, unit, sessions, period)
@@ -508,6 +513,19 @@ def analyze_three_theories(
             ),
         )
     return payload
+
+
+def analyze_three_theories(
+    repo, symbol: str, period: Period, now: datetime, as_of: date | None = None,
+    anchor: date | None = None, side: str | None = None, unit: float | None = None,
+    bi_standard: BiStandard = "81",
+    price_basis: Literal["raw", "qfq", "hfq"] = "raw",
+    verify_intraday: bool = False,
+    minutes: int = 5, session_count: int = 10,
+) -> dict:
+    with theory_scope():
+        return _analyze_three_theories(repo, symbol, period, now, as_of, anchor, side, unit,
+                                      bi_standard, price_basis, verify_intraday, minutes, session_count)
 
 
 def theory_response_section(payload: dict, section: str) -> dict:

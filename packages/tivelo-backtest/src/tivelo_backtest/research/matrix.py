@@ -204,11 +204,14 @@ def build_market_data_matrix(
     *,
     field_columns: set[str] | frozenset[str] | None = None,
     price_limit_provider: Callable | None = None,
+    price_dtype: type = np.float32,
 ) -> MarketDataMatrix:
     """Encode a long base panel into immutable ``time x asset`` arrays."""
     if panel.is_empty():
         raise ValueError("cannot build MarketDataMatrix from an empty panel")
 
+    if np.dtype(price_dtype) not in (np.dtype(np.float32), np.dtype(np.float64)):
+        raise ValueError("matrix price_dtype must be float32 or float64")
     timestamp_col, unique_timestamps, symbol_values, time_id, asset_id = _encode_axes(panel)
     shape = (len(unique_timestamps), len(symbol_values))
 
@@ -217,7 +220,8 @@ def build_market_data_matrix(
         default: float = np.nan,
         null_fill: float | None = None,
     ) -> np.ndarray:
-        return _float_matrix(panel, column, shape, time_id, asset_id, default, null_fill)
+        return _float_matrix(panel, column, shape, time_id, asset_id, default, null_fill,
+                             dtype=price_dtype)
 
     open_ = float_matrix("open")
     high = float_matrix("high")
@@ -742,13 +746,14 @@ def _float_matrix(
     asset_id: np.ndarray,
     default: float = np.nan,
     null_fill: float | None = None,
+    *, dtype: type = np.float32,
 ) -> np.ndarray:
-    out = np.full(shape, default, dtype=np.float32)
+    out = np.full(shape, default, dtype=dtype)
     if column not in panel.columns:
         return out
     values = np.array(
-        panel[column].cast(pl.Float32, strict=False).to_numpy(),
-        dtype=np.float32,
+        panel[column].cast(pl.Float64 if np.dtype(dtype) == np.dtype(np.float64) else pl.Float32, strict=False).to_numpy(),
+        dtype=dtype,
         copy=True,
     )
     values[~np.isfinite(values)] = np.nan if null_fill is None else null_fill

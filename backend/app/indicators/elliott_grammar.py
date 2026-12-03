@@ -250,6 +250,8 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                 endpoint_status = "pivot_limit" if bounded else "insufficient_fine_pivots" if len(pivots) < 4 else "exact"
                 if bounded:
                     pivots = []
+    from app.indicators.theory_compute import price_axis
+    axis = price_axis(bars)
     exact_prices = tuple(Fraction(str(p.price)) for p in pivots)
     exhausted=False
     def node(kind, indices, result, children):
@@ -277,9 +279,12 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     @lru_cache(None)
     def interval(a,b):
         x,y=pivots[a],pivots[b]
-        interior=bars[x.index+1:y.index]
-        return (Fraction(str(min([x.price, y.price] + [v["low"] for v in interior]))),
-                Fraction(str(max([x.price, y.price] + [v["high"] for v in interior]))))
+        # Only interior bars count; endpoint bars contribute the selected
+        # extremum, not their unordered opposite extremum.
+        if y.index-x.index <= 1:
+            return Fraction(str(min(x.price,y.price))), Fraction(str(max(x.price,y.price)))
+        lo, hi = axis.interval(x.index+1,y.index-1)
+        return Fraction(str(min(x.price,y.price,lo))), Fraction(str(max(x.price,y.price,hi)))
     def partitions(a,b,n,min_leg):
         if n==1:
             if b-a>=min_leg and (b-a)%2==1:

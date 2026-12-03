@@ -27,10 +27,9 @@ def confirmed_pivot_lows(low: pd.Series, win: int = PIVOT_WIN) -> pd.Series:
     lv = low.to_numpy(dtype=float)
     n = lv.size
     is_piv = np.zeros(n, dtype=bool)
-    for i in range(h, n - h):
-        seg = lv[i - h:i + h + 1]
-        if lv[i] == seg.min():
-            is_piv[i] = True
+    if n >= 2*h+1:
+        windows = np.lib.stride_tricks.sliding_window_view(lv, 2*h+1)
+        is_piv[h:n-h if h else n] = lv[h:n-h if h else n] == windows.min(axis=1)
     return pd.Series(is_piv, index=low.index)
 
 
@@ -70,20 +69,13 @@ def gann_regime(bars: pd.DataFrame, win: int = PIVOT_WIN, *, slope: float,
     piv = confirmed_pivot_lows(bars["low"], win).to_numpy()
 
     line = np.full(n, np.nan)
-    anchor_t = -1
-    anchor_p = np.nan
-    # a pivot at bar j becomes usable at bar j+h; scan forward keeping the latest usable one
-    usable_at = {}  # bar index -> (t0, P0)
-    for j in range(n):
-        if piv[j]:
-            uj = j + h
-            if uj < n:
-                usable_at.setdefault(uj, (j, float(bars['low'].iloc[j])))
-    for t in range(n):
-        if t in usable_at:
-            anchor_t, anchor_p = usable_at[t]
-        if anchor_t >= 0:
-            line[t] = anchor_p + slope * (t - anchor_t)
+    anchors = np.full(n, -1, dtype=np.int64)
+    indices = np.flatnonzero(piv)
+    indices = indices[indices+h<n]
+    anchors[indices+h] = indices
+    np.maximum.accumulate(anchors, out=anchors)
+    visible = anchors >= 0
+    line[visible] = bars["low"].to_numpy(dtype=float)[anchors[visible]] + slope * (np.flatnonzero(visible)-anchors[visible])
 
     above = close >= line
     above = np.where(np.isnan(line), np.nan, above.astype(float))

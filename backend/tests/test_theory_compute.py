@@ -1,0 +1,121 @@
+"""Exact equivalence of the shared computation path with the reference rules."""
+from datetime import date, timedelta
+from math import sin
+
+import numpy as np
+import pandas as pd
+import polars as pl
+import pytest
+
+from app.indicators.elliott import pivot_events, Pivot
+from app.indicators.theory_compute import price_axis, theory_scope, bind_axis, hilo_state
+from app.indicators.chan_f1 import _structure_prefixes
+from app.indicators.gann_angle_study import gann_regime, confirmed_pivot_lows
+from tivelo_backtest.research.matrix import build_market_data_matrix
+
+
+def bars(n):
+    return [{"date": (date(2001,1,1)+timedelta(days=i)).isoformat(),
+             "open": p, "close": p, "high": p+.2, "low": p-.2,
+             "volume": None if i%7==0 else 100.}
+            for i in range(n) for p in [20+sin(i/4)+sin(i/11)*2+i/1e9]]
+
+
+def reference(rows, r):
+    out=[]
+    for i in range(r,len(rows)-r):
+        neighbors=[rows[j] for j in range(i-r,i+r+1) if j!=i]
+        top=all(rows[i]["high"]>b["high"] for b in neighbors)
+        bottom=all(rows[i]["low"]<b["low"] for b in neighbors)
+        if top!=bottom:
+            out.append(Pivot(i,rows[i]["high" if top else "low"],top,i+r))
+    return out
+
+
+def test_float64_matrix_and_cached_pivots_and_ranges():
+    rows=bars(420)
+    rows[20]["high"]=rows[19]["high"]+1e-10
+    rows[21]["low"]=rows[20]["low"]
+    with theory_scope() as scope:
+        bind_axis(rows,"600000.SH")
+        axis=price_axis(rows)
+        assert axis.market.high.dtype==np.float64
+        assert axis.market.field("volume_known")[0,0]==0
+        assert list(axis.high)==[r["high"] for r in rows]
+        for radius in (1,2,4,8,16,420):
+            expected=reference(rows,radius)
+            assert list(pivot_events(rows,radius))==expected
+            assert list(pivot_events(rows,radius))==expected
+        for first in range(0,len(rows),13):
+            for last in range(first,len(rows),17):
+                assert axis.interval(first,last)==(min(r["low"] for r in rows[first:last+1]),
+                                                  max(r["high"] for r in rows[first:last+1]))
+        assert scope.cache.snapshot()["hits"]>=6
+    assert list(pivot_events(rows,4))==reference(rows,4)
+
+
+def test_matrix_default_stays_float32():
+    df=pl.DataFrame([{"symbol":"A","date":date(2020,1,1),"open":1.00000001,
+                      "high":1.00000002,"low":1.,"close":1.00000001}])
+    assert build_market_data_matrix(df).high.dtype==np.float32
+    assert build_market_data_matrix(df,price_dtype=np.float64).high[0,0]==1.00000002
+
+
+@pytest.mark.parametrize("standard",["81","106","2007-09-18"])
+def test_unchanged_prefix_elision_preserves_all_confirmed_states(standard):
+    from datetime import datetime
+    raw=[{**{k:r[k] for k in ("open","high","low","close")},"volume":100.,
+          "dt":datetime.fromisoformat(r["date"])} for r in bars(1260)]
+    every=list(_structure_prefixes(raw,standard))
+    updates=dict(_structure_prefixes(raw,standard,changed_only=True))
+    def visible(strokes):
+        return [b.to_dict() for b in strokes[:-1]]
+    prev=[]
+    for i, strokes in enumerate(every):
+        if i in updates:
+            prev=visible(updates[i])
+        assert prev==visible(strokes)
+    assert 1259 in updates and len(updates)<len(every)
+
+
+def test_hilo_compiled_state_against_scalar_transition():
+    rng=np.random.default_rng(42)
+    close=rng.uniform(1,20,400)
+    hi=rng.uniform(10,20,400)
+    lo=rng.uniform(1,10,400)
+    hi[:10]=np.nan
+    lo[22]=np.nan
+    line,reg=hilo_state(close,hi,lo)
+    expected=np.full(400,np.nan)
+    states=np.zeros(400,dtype=int)
+    s=1
+    for i,(c,h,l) in enumerate(zip(close,hi,lo)):
+        if np.isnan(h) or np.isnan(l):
+            continue
+        if s==1 and c<l:
+            s=-1
+        elif s==-1 and c>h:
+            s=1
+        expected[i]=l if s==1 else h
+        states[i]=s
+    np.testing.assert_array_equal(line,expected)
+    np.testing.assert_array_equal(reg,states)
+
+
+def test_gann_vector_line_exact_and_tied_pivots():
+    frame=pd.DataFrame(bars(400))
+    frame.loc[10:13,"low"]=1.
+    low=frame["low"].to_numpy()
+    for win in (1,5,10):
+        h=win//2
+        expected=np.zeros(len(frame),bool)
+        for i in range(h,len(frame)-h):
+            expected[i]=low[i]==min(low[i-h:i+h+1])
+        np.testing.assert_array_equal(confirmed_pivot_lows(frame.low,win),expected)
+        lines=np.full(len(frame),np.nan)
+        for i in range(len(frame)):
+            eligible=np.flatnonzero(expected[:max(0,i-h+1)])
+            if len(eligible):
+                j=eligible[-1]
+                lines[i]=low[j]+.125*(i-j)
+        np.testing.assert_array_equal(gann_regime(frame,win,slope=.125)["line"],lines)

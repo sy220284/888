@@ -9,6 +9,7 @@ from datetime import datetime
 from app.indicators.elliott_grammar import geometry
 from app.indicators.elliott_guidelines import guideline_score, project_channels
 from app.indicators.wavecycle_targets import calculate
+from app.indicators.theory_compute import price_axis
 
 
 @dataclass(frozen=True)
@@ -21,15 +22,9 @@ class Pivot:
 
 def pivot_events(bars: Sequence[dict], radius: int) -> Iterator[Pivot]:
     """Yield each confirmed extremum before same-side consolidation."""
-    for i in range(radius, len(bars) - radius):
-        neighbors = [bars[j] for j in range(i - radius, i + radius + 1) if j != i]
-        high, low = bars[i]["high"], bars[i]["low"]
-        top = all(high > bar["high"] for bar in neighbors)
-        bottom = all(low < bar["low"] for bar in neighbors)
-        # The order of both extremes in an outside bar is unknowable from OHLC.
-        if top == bottom:
-            continue
-        yield Pivot(i, high if top else low, top, i + radius)
+    for index, is_top in price_axis(bars).pivots(radius):
+        i, top = int(index), bool(is_top)
+        yield Pivot(i, bars[i]["high" if top else "low"], top, i + radius)
 
 
 def confirmed_pivots(bars: Sequence[dict], radius: int) -> list[Pivot]:
@@ -303,7 +298,7 @@ def wave_analysis(bars: Sequence[dict], *, intraday: bool = False) -> list[dict]
     scenarios = []
     fine_by_radius = {radius: confirmed_pivots(bars, radius) for radius in (1, 2, 4, 8)}
     for radius in (2, 4, 8, 16):
-        pivots = confirmed_pivots(bars, radius)
+        pivots = fine_by_radius[radius] if radius in fine_by_radius else confirmed_pivots(bars, radius)
         for end in range(max(3, len(pivots) - 10), len(pivots) + 1):
             for count in (3, 4, 5, 6, 8, 10, 12, 14):
                 if end < count:

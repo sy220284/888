@@ -1,0 +1,144 @@
+"""Shared matrix/feature runtime for exact closed-price theory axes.
+
+Only the service's already validated, gap-bounded bars are bound to a market
+matrix. The matrix's trading mask is not a substitute for source gap evidence.
+Preserve float64 prices: converting to the strategy engine's default float32
+would change equal extremes and exact Elliott hard rules.
+"""
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import datetime
+
+import numpy as np
+import polars as pl
+from tivelo_backtest.research.matrix import build_market_data_matrix
+from tivelo_backtest.research.matrix_features import MatrixComputeCache, njit
+
+_ACTIVE = ContextVar("theory_compute_scope", default=None)
+
+
+class PriceAxis:
+    def __init__(self, bars, cache=None, market=None):
+        self.bars = bars
+        self.cache = cache
+        self.market = market
+        self.high = market.high[:, 0] if market is not None else np.asarray([b["high"] for b in bars], dtype=np.float64)
+        self.low = market.low[:, 0] if market is not None else np.asarray([b["low"] for b in bars], dtype=np.float64)
+        self._extrema = None
+
+    def _compute(self, name, params, fn):
+        if self.cache is None:
+            return fn()
+        inputs = (self.market.high, self.market.low) if self.market is not None else (self.high, self.low)
+        return self.cache.get_or_compute(name, inputs, params, fn)
+
+    def pivots(self, radius):
+        if radius < 1:
+            raise ValueError("pivot radius must be positive")
+        def calculate():
+            n = len(self.high)
+            if n <= radius * 2:
+                return np.empty((0, 2), dtype=np.int64)
+            center_hi = self.high[radius:n-radius]
+            center_lo = self.low[radius:n-radius]
+            top = np.ones(len(center_hi), dtype=bool)
+            bottom = top.copy()
+            for offset in range(1, radius + 1):
+                top &= (center_hi > self.high[radius-offset:n-radius-offset]) & (center_hi > self.high[radius+offset:n-radius+offset])
+                bottom &= (center_lo < self.low[radius-offset:n-radius-offset]) & (center_lo < self.low[radius+offset:n-radius+offset])
+            indices = np.flatnonzero(top ^ bottom)
+            return np.column_stack((indices + radius, top[indices].astype(np.int64)))
+        return self._compute("theory.strict_pivots", radius, calculate)
+
+    def interval(self, first, last):
+        """Inclusive low/high query, preserving the original binary64 extrema."""
+        if not 0 <= first <= last < len(self.high):
+            raise ValueError("invalid price interval")
+        if self._extrema is None:
+            def build():
+                n = len(self.high)
+                levels = n.bit_length()
+                table = np.empty((2, levels, n), dtype=np.float64)
+                table[0, 0], table[1, 0] = self.low, self.high
+                for level in range(1, levels):
+                    step = 1 << (level - 1)
+                    count = n - 2 * step + 1
+                    table[0, level, :count] = np.minimum(table[0, level-1, :count], table[0, level-1, step:step+count])
+                    table[1, level, :count] = np.maximum(table[1, level-1, :count], table[1, level-1, step:step+count])
+                    table[:, level, count:] = np.nan
+                return table
+            self._extrema = self._compute("theory.range_extrema", (), build)
+        level = (last-first+1).bit_length()-1
+        tail = last-(1 << level)+1
+        table = self._extrema
+        return float(min(table[0, level, first], table[0, level, tail])), float(max(table[1, level, first], table[1, level, tail]))
+
+
+class TheoryScope:
+    def __init__(self):
+        self.cache = MatrixComputeCache(max_bytes=32 * 1024**2, max_item_bytes=16 * 1024**2)
+        self.axes = {}
+
+    def bind(self, bars, symbol):
+        if not bars or id(bars) in self.axes:
+            return
+        panel = pl.DataFrame([{"symbol": symbol, "datetime": datetime.fromisoformat(str(b["date"])),
+                               **{k: b[k] for k in ("open", "high", "low", "close", "volume")},
+                               "volume_known": float(b["volume"] is not None)} for b in bars])
+        market = build_market_data_matrix(panel, price_dtype=np.float64, field_columns={"volume_known"})
+        self.cache.register_market(market)
+        self.axes[id(bars)] = PriceAxis(bars, self.cache, market)
+
+    def axis(self, bars):
+        axis = self.axes.get(id(bars))
+        if axis is None:
+            # Sliced axes can be queried without rebuilding a complete panel.
+            axis = self.axes[id(bars)] = PriceAxis(bars, self.cache)
+        return axis
+
+
+@contextmanager
+def theory_scope():
+    scope = TheoryScope()
+    token = _ACTIVE.set(scope)
+    try:
+        yield scope
+    finally:
+        _ACTIVE.reset(token)
+        scope.cache.close()
+
+
+def bind_axis(bars, symbol):
+    scope = _ACTIVE.get()
+    if scope is not None:
+        scope.bind(bars, symbol)
+
+
+def price_axis(bars):
+    scope = _ACTIVE.get()
+    return scope.axis(bars) if scope is not None else PriceAxis(bars)
+
+
+@njit(cache=True, nogil=True)
+def hilo_state(cl, shi, slo):
+    """Compiled causal transition, with the upstream warm-up and strict ties."""
+    n = len(cl)
+    act = np.full(n, np.nan)
+    reg = np.zeros(n, dtype=np.int64)
+    state = 1
+    for t in range(n):
+        if np.isnan(shi[t]) or np.isnan(slo[t]):
+            continue
+        if state == 1:
+            line = slo[t]
+            if cl[t] < line:
+                state = -1
+                line = shi[t]
+        else:
+            line = shi[t]
+            if cl[t] > line:
+                state = 1
+                line = slo[t]
+        act[t] = line
+        reg[t] = state
+    return act, reg

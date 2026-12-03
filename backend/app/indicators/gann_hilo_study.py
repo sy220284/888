@@ -4,6 +4,7 @@ See licenses/open-alpha-lab-mit.txt.
 """
 import numpy as np
 import pandas as pd
+from app.indicators.theory_compute import hilo_state
 
 def hilo_activator(bars: pd.DataFrame, period: int = 10):
     """The flipping Gann Hi-Lo Activator line and its regime over ``bars.index``.
@@ -19,30 +20,7 @@ def hilo_activator(bars: pd.DataFrame, period: int = 10):
     sma_hi = high.rolling(period).mean().shift(1)
     sma_lo = low.rolling(period).mean().shift(1)
 
-    n = len(bars)
-    act = np.full(n, np.nan)
-    reg = np.zeros(n, dtype=int)
-    cl = close.to_numpy()
-    shi = sma_hi.to_numpy()
-    slo = sma_lo.to_numpy()
-    regime = 1
-    for t in range(n):
-        if np.isnan(shi[t]) or np.isnan(slo[t]):
-            reg[t] = 0
-            continue
-        # current activator under the standing regime
-        if regime == 1:
-            line = slo[t]
-            if cl[t] < line:               # close below the long-stop -> flip short
-                regime = -1
-                line = shi[t]
-        else:
-            line = shi[t]
-            if cl[t] > line:               # close above the short-stop -> flip long
-                regime = +1
-                line = slo[t]
-        act[t] = line
-        reg[t] = regime
+    act, reg = hilo_state(close.to_numpy(), sma_hi.to_numpy(), sma_lo.to_numpy())
     idx = bars.index
     return pd.Series(act, index=idx), pd.Series(reg, index=idx)
 

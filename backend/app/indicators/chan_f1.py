@@ -188,7 +188,7 @@ def analyze_movement_levels(base, inputs, max_levels=8):
     return levels
 
 
-def _structure_prefixes(raw, standard):
+def _structure_prefixes(raw, standard, *, changed_only=False):
     """Update the unstable tail using the pinned upstream inclusion and fractal rules."""
     groups, fractals, aligned_ma = [], [], []
     strokes = []
@@ -211,6 +211,7 @@ def _structure_prefixes(raw, standard):
         # The stable fractal prefix retains its exact stroke state. Roll back
         # the tentative tail before advancing only the changed fractals.
         stable = len(fractals)
+        old_visible = max(0, len(strokes)-1)
         last, count, final = checkpoints[stable]
         del checkpoints[stable + 1:]
         del strokes[count:]
@@ -224,7 +225,13 @@ def _structure_prefixes(raw, standard):
             fractals.append(fx)
             last = advance_stroke(raw, standard, groups, aligned_ma, strokes, last, fx)
             checkpoints.append((last, len(strokes), strokes[-1] if strokes else None))
-        yield list(strokes)
+        if not changed_only:
+            yield list(strokes)
+        elif (index == len(raw)-1 or max(0, len(strokes)-1) != old_visible
+              or max(0,count-1) < old_visible):
+            # Checkpoint rollback can only replace the last retained stroke
+            # or later strokes. Skip an unchanged confirmed prefix entirely.
+            yield index, list(strokes)
 
 
 def analyze_f1(inputs, bi_standard="81", final_segments=None):
@@ -241,7 +248,7 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None):
     def batches():
         previous = ()
         segments = []
-        for i, strokes in enumerate(_structure_prefixes(raw, bi_standard)):
+        for i, strokes in _structure_prefixes(raw, bi_standard, changed_only=True):
             visible = strokes[:-1]
             # XD only reads these stroke coordinates and range. A changed
             # unconfirmed tail cannot alter an earlier output or its date.

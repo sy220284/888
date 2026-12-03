@@ -140,6 +140,7 @@ def gann_calendar_replay(
     tolerance, shift = 2, 5
     counts = (7, 14, 21, 28, 45, 60)
     results = {}
+    known_sessions = {}
     for axis in ("calendar", "session"):
         windows = []
         exclusions = dict(unpublished_calendar=0, missing_market_bar=0, unsettled=0,
@@ -148,7 +149,10 @@ def gann_calendar_replay(
             if point.confirmed_at < holdout:
                 continue
             anchor, confirmed = dates[point.index], dates[point.confirmed_at]
-            sessions = list(sessions_at(anchor, confirmed))
+            key = (anchor, confirmed)
+            if key not in known_sessions:
+                known_sessions[key] = tuple(sessions_at(anchor, confirmed))
+            sessions = known_sessions[key]
             if anchor not in sessions:
                 exclusions["unpublished_calendar"] += len(counts)
                 continue
