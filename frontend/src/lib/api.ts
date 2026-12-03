@@ -365,12 +365,13 @@ export interface TheoryResult {
     channels?: { kind: string; origin: string; slope: number; baseline: number; parallel: number; target_date: string | null; target_low: number | null; target_high: number | null }[]
   }[]
   elliott_grammar?: { profile: string; search_bounded: boolean; partitions_examined: number; combinations_examined?: number; beam_width?: number; beam_pruned?: boolean; budget_exhausted?: boolean; primary: GrammarWave | null; root_role: string; candidates: GrammarWave[]; candidate_count: number } | null
-  elliott_cross_period?: { period: TheoryPeriod; family: string; status: string; reason: string; bounded: boolean; confirmed_at: string; endpoints: { period_date: string; date: string | null; price: number; status: string }[]; legs: { start: { date: string; price: number }; end: { date: string; price: number }; candidate_count: number; recursive_count: number; chosen: GrammarWave | null }[] } | null
+  elliott_cross_period?: { candidate_index?: number; alternatives?: { candidate_index: number; family: string; status: string; joint_score: number }[]; search_evaluations?: number; search_budget?: number; period: TheoryPeriod; family: string; status: string; reason: string; bounded: boolean; confirmed_at: string; endpoints: { period_date: string; date: string | null; price: number; status: string }[]; legs: { start: { date: string; price: number }; end: { date: string; price: number }; candidate_count: number; recursive_count: number; chosen: GrammarWave | null }[] } | null
   elliott_top_down?: {
     counts: { period: TheoryPeriod; candidate_index: number | null; pattern: string | null; direction: string | null; status: string; points: TheoryPoint[] }[]
     links: { parent: TheoryPeriod; child: TheoryPeriod; verdict: string; reason: string; survivors: number; context: { parent_leg: string; direction: string; expected_class: string; window_low: number; window_high: number; earliest_start: string } }[]
     scope: string
   } | null
+  gann_hilo_holdout?: { scope: string; status: string; period: number; line?: number; direction?: string; horizons: { horizon: number; samples: number; mean_return: number | null; random_mean: number | null; p_value: number | null; win_rate: number | null }[] } | null
   gann_angle_holdout?: { samples: number; reason?: string; calibration_end?: string; holdout_start?: string; slope?: number; cost_bps?: number; strategy_return?: number | null; benchmark_return?: number | null; hac_t?: number | null; exposure?: number | null; placebo?: { status: string; p_value: number | null; draws?: number; placebo_mean_annual_spread?: number } } | null
   gann_intraday_evidence?: { status: string; ordered_count?: number; requested_count?: number; reason?: string; rows: { date: string; status: string; order: string | null }[] } | null
   gann_weekly_trend?: { direction: string | null; structural_break_direction: string | null } | null
@@ -416,10 +417,10 @@ export interface TheoryResult {
     original_tools?: { profile_id: string; anniversaries: { basis: string; count: number; date: string }[]; divisions: { midpoint: number; absolute_half_high: number; levels: { ratio: string; from_low: number; from_high: number; absolute_high: number }[] } | null; anchor_events: { date: string; level: number; kind: string }[]; chart_landmarks: { profile_id: string; value: number; x: number; y: number; source: string }[]; hex_ring_ends: number[]; source_unverified: string[]; point_swing: { direction: string | null; reversal_points?: number; turns: { date: string; price: number; kind: string; confirmed_at: string }[] }; point_swing_scope: string; volume_observation?: { status: string; ratio: number | null; lookback: number }; angle_observations?: { ratio: string; price: number; position: string; events: { date: string; kind: string; price: number }[] }[]; historical_angles?: { profile_id: string; status: string; price: number }[] }
     confluence: { active: boolean }
     original_squares?: {
-      kind: 'high' | 'low' | 'range'; anchor_date: string; price_points: number; period: TheoryPeriod
+      kind: 'high' | 'low' | 'range'; anchor_date: string; known_at?: string; price_points: number; period: TheoryPeriod
       breached_at: string | null
       windows: { multiple: number; exact_periods: number; whole_periods: number
-        date: string | null; calendar_date: string | null; session_date: string | null }[]
+        date: string | null; calendar_date: string | null; session_date: string | null; axis_status?: Record<string, string> }[]
     }[]
   } | null
 }

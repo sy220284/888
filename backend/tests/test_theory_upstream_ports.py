@@ -114,3 +114,45 @@ def test_placebo_is_seeded_and_handles_degenerate_regimes():
     assert 0 < first["p_value"] <= 1
     bt["pos"] = pd.Series([0]*n)
     assert holdout_placebo(bt,valid)["p_value"] is None
+
+
+def test_hilo_shifted_and_lagged_holdout():
+    from app.indicators.gann_hilo_study import hilo_activator,hilo_holdout
+    values=[100+abs(i%20-10)*3 for i in range(160)]
+    bars=[{"date":(date(2025,1,1)+timedelta(days=i)).isoformat(),
+           "high":v+1,"low":v-1,"close":v} for i,v in enumerate(values)]
+    frame=pd.DataFrame(bars)
+    act,reg=hilo_activator(frame,period=10)
+    prefix,states=hilo_activator(frame.iloc[:40],period=10)
+    pd.testing.assert_series_equal(prefix,act.iloc[:40])
+    pd.testing.assert_series_equal(states,reg.iloc[:40])
+    assert pd.isna(act.iloc[9])
+    result=hilo_holdout(bars,n_draws=20)
+    assert result==hilo_holdout(bars,n_draws=20)
+    assert result["scope"]=="krausz_derived_daily"
+    assert any(row["samples"] for row in result["horizons"])
+    assert all(row["p_value"] is None or 0<row["p_value"]<=1 for row in result["horizons"])
+
+
+def test_upstream_frozen_real_etf_annotation():
+    # Pinned chan-lun-core real_strict_trend_completed.json, independent manual labels.
+    import json
+    from pathlib import Path
+    from datetime import datetime
+    from chan import analyze_bars
+    from app.indicators.chan_f1 import analyze_f1
+    data=json.loads((Path(__file__).parent/"fixtures"/"chan_upstream_completed.json").read_text())
+    case=data["cases"][0]
+    bars=[{"dt":datetime.fromisoformat(row["dt"]),"open":row["open"],"high":row["high"],
+           "low":row["low"],"close":row["close"],"volume":row["vol"]} for row in case["raw_rows"]]
+    result=analyze_bars(bars,bi_standard=case["standard"])
+    records=[[bi.direction,bi.start_index,bi.end_index,round(bi.start_value*1000),round(bi.end_value*1000)]
+             for bi in result.bis]
+    assert records==case["foundation"]["bis"]
+    for i,count in enumerate(case["foundation"]["bis_confirmed_raw_count"]):
+        prefix=analyze_bars(bars[:count],bi_standard=case["standard"])
+        assert len(prefix.bis[:-1])>=i+1
+        item=prefix.bis[i]
+        assert [item.direction,item.start_index,item.end_index,round(item.start_value*1000),
+                round(item.end_value*1000)]==records[i]
+    assert "status" in analyze_f1(bars,case["standard"])

@@ -91,3 +91,15 @@ def test_reverse_comparison_uses_previous_same_direction_completed_leg():
     assert not result["structure_broken"]
     swing["ambiguous_dates"] = ["8"]
     assert reverse_swing_observation(bars, swing)["status"] == "intrabar_order_unknown"
+
+
+def test_square_windows_do_not_survive_early_range_break():
+    from datetime import timedelta
+    from app.indicators.gann import price_time_squares
+    bars=[{"date":(date(2025,1,1)+timedelta(days=i)).isoformat(),
+           "low":48,"high":61 if i>=8 else 60} for i in range(15)]
+    anchors={"low":{"index":0,"price":48},"high":{"index":0,"price":60}}
+    result=next(r for r in price_time_squares(bars,anchors,[],"day") if r["kind"]=="range")
+    assert result["breached_at"]==bars[8]["date"]
+    assert result["windows"][0]["axis_status"]["date"]=="cancelled"
+    assert result["windows"][0]["axis_status"]["calendar_date"]=="cancelled"

@@ -2,6 +2,7 @@
 from datetime import date
 from itertools import pairwise, product
 
+from app.indicators.elliott import confirmed_pivots
 from app.indicators.elliott_grammar import child_templates, parse_wave_grammar, valid_children
 
 
@@ -29,7 +30,7 @@ def source_endpoints(parent, period, daily_bars):
     return mapped
 
 
-def reconcile_period(parent, period, daily_bars):
+def reconcile_period(parent, period, daily_bars, searcher=None):
     """Attempt exact direct-child coverage of one declared coarse candidate."""
     mapped = source_endpoints(parent, period, daily_bars)
     result = {"period": period, "family": parent["family"], "endpoints": mapped,
@@ -46,8 +47,9 @@ def reconcile_period(parent, period, daily_bars):
     for i,(a,b) in enumerate(pairwise(mapped)):
         kinds = tuple(dict.fromkeys(k for template in templates for k in template[i]))
         final = parent["family"] not in ("MZ", "CMB") or i == len(mapped)-2
-        search = parse_wave_grammar(daily_bars, endpoint_query=(a,b), families=kinds, final=final,
-                                    pivot_limit=45, budget=4000)
+        search = (searcher(a,b,kinds,final) if searcher is not None else
+                  parse_wave_grammar(daily_bars, endpoint_query=(a,b), families=kinds, final=final,
+                                     pivot_limit=45, budget=4000))
         result["bounded"] |= search["search_bounded"]
         eligible = [c for c in search["candidates"] if c["status"] == "recursive_pass"]
         choices.append(eligible)
@@ -55,13 +57,59 @@ def reconcile_period(parent, period, daily_bars):
                                "candidate_count": len(search["candidates"]),
                                "recursive_count": len(eligible), "chosen": None})
     if all(choices):
-        for children in product(*choices):
-            if valid_children(parent["family"], tuple(c["family"] for c in children)):
-                for leg, child in zip(result["legs"],children,strict=True):
-                    leg["chosen"] = child
-                result["confirmed_at"] = max([result["confirmed_at"], *[c["confirmed_at"] for c in children]])
-                result["status"] = "exact_direct_children"
-                result["reason"] = "shared_daily_endpoints_and_parent_grammar"
-                return result
+        legal = (children for children in product(*choices)
+                 if valid_children(parent["family"],tuple(c["family"] for c in children)))
+        children = max(legal,key=lambda group:sum(c["score"] for c in group),default=None)
+        if children is not None:
+            for leg, child in zip(result["legs"],children,strict=True):
+                leg["chosen"] = child
+            result["confirmed_at"] = max([result["confirmed_at"], *[c["confirmed_at"] for c in children]])
+            result["status"] = "exact_direct_children"
+            result["reason"] = "shared_daily_endpoints_and_parent_grammar"
+            result["child_score"] = sum(c["score"] for c in children)/len(children)
+            return result
     result["reason"] = "bounded_search" if result["bounded"] else "no_complete_direct_child_proof"
     return result
+
+
+def reconcile_candidates(candidates,period,daily_bars,budget=24000):
+    """Rank every displayed parent, using a shared lattice, cache and budget."""
+    if budget<1:
+        raise ValueError("跨周期搜索预算必须为正")
+    if not candidates:
+        return None
+    pivots=confirmed_pivots(daily_bars,1)
+    remaining=budget
+    cache={}
+    def search(a,b,kinds,final):
+        nonlocal remaining
+        key=(a["date"],a["price"],b["date"],b["price"],kinds,final)
+        if key not in cache:
+            if remaining<=0:
+                return {"search_bounded":True,"candidates":[]}
+            parsed=parse_wave_grammar(daily_bars,endpoint_query=(a,b),families=kinds,final=final,
+                                      pivot_limit=45,budget=min(4000,remaining),confirmed_lattice=pivots)
+            remaining-=parsed["partitions_examined"]+parsed["combinations_examined"]
+            cache[key]=parsed
+        return cache[key]
+    evaluated=[]
+    for i,parent in enumerate(candidates):
+        result=reconcile_period(parent,period,daily_bars,searcher=search)
+        result["candidate_index"]=i
+        result["parent_score"]=parent["score"]
+        result["joint_score"]=.7*parent["score"]+.3*result.get("child_score",0.)
+        evaluated.append(result)
+    def rank(result):
+        return (result["status"]!="exact_direct_children",
+                -sum(leg["recursive_count"]>0 for leg in result["legs"]),
+                -result["joint_score"],result["candidate_index"])
+    evaluated.sort(key=rank)
+    best=dict(evaluated[0])
+    best["alternatives"]=[{"candidate_index":r["candidate_index"],"family":r["family"],
+                           "status":r["status"],"reason":r["reason"],"joint_score":r["joint_score"],
+                           "bounded":r["bounded"],"covered_legs":sum(leg["recursive_count"]>0 for leg in r["legs"])}
+                          for r in evaluated]
+    best["search_evaluations"]=budget-remaining
+    best["search_budget"]=budget
+    best["bounded"]=any(r["bounded"] for r in evaluated)
+    return best

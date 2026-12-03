@@ -199,13 +199,13 @@ def validate_pattern(kind, prices, children, parent_role=None, times=None, extre
             "reason":None if parent_role is not None else "parent_role_unknown"}
 
 
-def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True, beam_width=4):
+def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True, beam_width=4, confirmed_lattice=None):
     """Search coherent trees on a shared fine-pivot lattice, not independent labels."""
     if pivot_limit<4 or budget<1 or beam_width<1:
         # The precise endpoint query may intentionally declare a too-small bound.
         if pivot_limit<1 or budget<1 or beam_width<1:
             raise ValueError("搜索边界必须为正")
-    all_pivots=confirmed_pivots(bars,1)
+    all_pivots=confirmed_pivots(bars,1) if confirmed_lattice is None else confirmed_lattice
     pivots=all_pivots[-pivot_limit:]
     examined=0
     combinations=0

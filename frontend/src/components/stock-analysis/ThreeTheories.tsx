@@ -233,7 +233,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
             <p className="text-xs text-muted">蓝线为笔，橙线为线段，橙色虚线为未完成线段，紫色上下沿为中枢。</p>
           </div>}
           {tab === 'elliott' && <div className="space-y-3 text-sm">
-            {data.elliott_cross_period && <details className="space-y-2 text-xs rounded-md border border-border/60 p-3" open><summary>粗周期 → 原始日线精确端点复核</summary><p>{data.elliott_cross_period.status === "exact_direct_children" ? "直接子浪语法及日线端点吻合" : "直接子浪证据待确认"} · {data.elliott_cross_period.bounded ? "搜索范围受限" : "已检查当前候选"}</p>{data.elliott_cross_period.endpoints.map((point,i) => <p key={i}>{point.period_date} → {point.date ?? "实际转折日未唯一确定"} · {formatPrice(point.price)}</p>)}{data.elliott_cross_period.legs.map((leg,i) => <div key={i}><p>{leg.start.date}—{leg.end.date} · {leg.recursive_count} 个递归候选</p>{leg.chosen && <GrammarTree node={leg.chosen} />}</div>)}</details>}
+            {data.elliott_cross_period && <details className="space-y-2 text-xs rounded-md border border-border/60 p-3" open><summary>粗周期 → 原始日线精确端点复核</summary>{data.elliott_cross_period.alternatives && <p>已比较 {data.elliott_cross_period.alternatives.length} 个父浪候选 · 选中第 {(data.elliott_cross_period.candidate_index ?? 0)+1} 个 · 搜索 {data.elliott_cross_period.search_evaluations}/{data.elliott_cross_period.search_budget}</p>}<p>{data.elliott_cross_period.status === "exact_direct_children" ? "直接子浪语法及日线端点吻合" : "直接子浪证据待确认"} · {data.elliott_cross_period.bounded ? "搜索范围受限" : "已检查当前候选"}</p>{data.elliott_cross_period.endpoints.map((point,i) => <p key={i}>{point.period_date} → {point.date ?? "实际转折日未唯一确定"} · {formatPrice(point.price)}</p>)}{data.elliott_cross_period.legs.map((leg,i) => <div key={i}><p>{leg.start.date}—{leg.end.date} · {leg.recursive_count} 个递归候选</p>{leg.chosen && <GrammarTree node={leg.chosen} />}</div>)}</details>}
             {data.elliott_grammar && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
               <summary className="cursor-pointer font-medium">原著规则递归浪树</summary>
               <p className="text-muted">候选 {data.elliott_grammar.candidate_count} · 已检查分割 {data.elliott_grammar.partitions_examined} / 组合 {data.elliott_grammar.combinations_examined ?? 0} · {data.elliott_grammar.search_bounded ? '限定范围搜索' : '当前范围搜索'} · {data.elliott_grammar.primary ? '主数已确认' : '父位待证，保留备选'}</p>
@@ -302,6 +302,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 </div>
               </> : <p className="text-muted">留后区间内可同时验证的窗口不足。</p>}
             </details>}
+            {data.gann_hilo_holdout && <details className="space-y-1 text-xs"><summary>Krausz 后期衍生 HiLo 指标与留后对照（非江恩原典）</summary><p>{data.gann_hilo_holdout.period} 日 · {data.gann_hilo_holdout.direction ? moveNames[data.gann_hilo_holdout.direction] : "数据不足"} · {formatPrice(data.gann_hilo_holdout.line ?? null)}</p>{data.gann_hilo_holdout.horizons.map(row => <p key={row.horizon}>{row.horizon} 日 · {row.samples} 个完成窗口 · 模型均值 {row.mean_return == null ? "—" : `${(row.mean_return*100).toFixed(2)}%`} · 随机对照 {row.random_mean == null ? "—" : `${(row.random_mean*100).toFixed(2)}%`} · p {row.p_value?.toFixed(3) ?? "—"}</p>)}</details>}
             {data.gann_angle_holdout && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs">
               <summary className="cursor-pointer font-medium">1×1 角度留后收益检验</summary>
               {data.gann_angle_holdout.samples > 0 ? <>
@@ -362,14 +363,14 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 <summary className="cursor-pointer font-medium">原版三种时价方正</summary>
                 {gann.original_squares.map(square => <div key={square.kind} className="overflow-x-auto">
                   <p>{squareNames[square.kind]} · {square.anchor_date} · {formatPrice(square.price_points)} 点
-                    {square.breached_at && ` · ${square.breached_at} 越界`}</p>
+                    {square.known_at && ` · 锚确认 ${square.known_at}`}{square.breached_at && ` · ${square.breached_at} 越界`}</p>
                   <table className="w-full text-left">
                     <thead><tr><th>倍次</th><th>精确周期</th><th>整周期日期</th>
                       {square.period === 'day' && <><th>自然日</th><th>交易日</th></>}
                     </tr></thead>
                     <tbody>{square.windows.map(w => <tr key={w.multiple}>
-                      <td>{w.multiple}</td><td>{formatPrice(w.exact_periods)}</td><td>{w.date ?? `第 ${w.whole_periods} 根`}</td>
-                      {square.period === 'day' && <><td>{w.calendar_date ?? '—'}</td><td>{w.session_date ?? '—'}</td></>}
+                      <td>{w.multiple}</td><td>{formatPrice(w.exact_periods)}</td><td>{w.date ?? `第 ${w.whole_periods} 根`} {({cancelled:"已取消",pre_confirmation:"确认前",same_bar_order_unknown:"同根待证",elapsed:"已过",pending:"待到期",target_unavailable:"无日期"} as Record<string,string>)[w.axis_status?.date ?? ""]}</td>
+                      {square.period === 'day' && <><td>{w.calendar_date ?? '—'} {({cancelled:"已取消",pre_confirmation:"确认前",same_bar_order_unknown:"同根待证",elapsed:"已过",pending:"待到期",target_unavailable:"无日期"} as Record<string,string>)[w.axis_status?.calendar_date ?? ""]}</td><td>{w.session_date ?? '—'} {({cancelled:"已取消",pre_confirmation:"确认前",same_bar_order_unknown:"同根待证",elapsed:"已过",pending:"待到期",target_unavailable:"无日期"} as Record<string,string>)[w.axis_status?.session_date ?? ""]}</td></>}
                     </tr>)}</tbody>
                   </table>
                 </div>)}

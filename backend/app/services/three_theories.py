@@ -18,12 +18,13 @@ from app.indicators.chan_f1 import analyze_f1
 from app.indicators.chan_context import compare_chart_states, latest_fractal_formation, tail_state
 from app.indicators.elliott import confirmed_pivots, wave_analysis
 from app.indicators.elliott_grammar import parse_wave_grammar
-from app.indicators.elliott_cross_period import reconcile_period
+from app.indicators.elliott_cross_period import reconcile_candidates
 from app.indicators.elliott_top_down import top_down_analysis
 from app.indicators.gann import (
     gann_calendar_replay, gann_geometry, gann_swing_indicator, gann_timing_replay, price_time_squares,
 )
 from app.indicators.gann_angle_study import angle_holdout
+from app.indicators.gann_hilo_study import hilo_holdout
 from app.indicators.gann_original import original_analysis, reverse_swing_observation
 from app.indicators.gann_intraday import intraday_evidence
 from app.services.theory_price_basis import project_prices
@@ -146,14 +147,14 @@ def _gann(
     # the subsequent range up to the latest quote.
     if anchor is not None:
         kind = "high" if high else "low"
-        anchor_prices = {kind: {"index": index, "price": price}}
+        anchor_prices = {kind: {"index": index, "price": price, "known_index": len(bars)-1}}
         opposite = next((p for p in reversed(anchor_inputs) if p.high != high), None)
         if opposite is not None:
-            anchor_prices["low" if high else "high"] = {"index": opposite.index, "price": opposite.price}
+            anchor_prices["low" if high else "high"] = {"index": opposite.index, "price": opposite.price, "known_index": len(bars)-1}
     else:
         anchor_prices = {}
         for p in reversed(anchor_inputs):
-            anchor_prices.setdefault("high" if p.high else "low", {"index": p.index, "price": p.price})
+            anchor_prices.setdefault("high" if p.high else "low", {"index": p.index, "price": p.price, "known_index": p.confirmed_at})
     result["original_squares"] = price_time_squares(bars, anchor_prices, sessions, period)
     result["original_tools"] = original_analysis(bars, result)
     return result
@@ -262,7 +263,7 @@ def analyze_three_theories(
     payload = {"symbol": symbol, "period": period, "cutoff": end.isoformat(), "price_basis": basis_label, "price_basis_evidence": basis_meta,
                "latest_bar": bars[-1]["date"] if bars else None, "bars": bars,
                "chan": None, "elliott": [], "elliott_grammar": None, "elliott_cross_period": None, "elliott_top_down": None, "gann": None, "gann_timing_replay": None,
-               "gann_calendar_replay": None, "gann_trend_indicators": None, "gann_weekly_trend": None, "gann_intraday_evidence": None, "gann_angle_holdout": None}
+               "gann_calendar_replay": None, "gann_trend_indicators": None, "gann_weekly_trend": None, "gann_intraday_evidence": None, "gann_angle_holdout": None, "gann_hilo_holdout": None}
     if coverage is not None:
         payload["minute_coverage"] = coverage
     if not rows:
@@ -320,13 +321,14 @@ def analyze_three_theories(
     payload["elliott_top_down"] = top_down_analysis(period_counts)
     if period != "day" and payload["elliott_grammar"]["candidates"]:
         daily_axis = [{**row, "date": row["date"].isoformat()} for row in history]
-        payload["elliott_cross_period"] = reconcile_period(
-            payload["elliott_grammar"]["candidates"][0], period, daily_axis,
+        payload["elliott_cross_period"] = reconcile_candidates(
+            payload["elliott_grammar"]["candidates"], period, daily_axis,
         )
     payload["gann"] = _gann(bars, anchor, side, unit, sessions, period)
     payload["gann_timing_replay"] = gann_timing_replay(bars)
     if period == "day":
         payload["gann_angle_holdout"] = angle_holdout(bars)
+        payload["gann_hilo_holdout"] = hilo_holdout(bars)
         payload["gann_trend_indicators"] = {
             "minor": gann_swing_indicator(bars, 1), "main": gann_swing_indicator(bars, 3),
         }

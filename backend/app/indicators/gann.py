@@ -207,6 +207,11 @@ def price_time_squares(
             origins["range"] = (max(hi_index, lo_index), high - low)
     output = []
     for kind, (index, points) in origins.items():
+        known_index = (max(anchors["high"].get("known_index", hi_index), anchors["low"].get("known_index", lo_index))
+                       if kind == "range" else anchors[kind].get("known_index", index))
+        if not index <= known_index < len(bars):
+            raise ValueError("方正锚确认位置超出可见行情")
+        known_at = bars[known_index]["date"]
         anchor_label = bars[index]["date"]
         anchor = date.fromisoformat(anchor_label) if period == "day" else None
         future = [day for day in sessions if day > anchor] if period == "day" and anchor in sessions else []
@@ -230,7 +235,18 @@ def price_time_squares(
         else:
             breached = next((bar["date"] for bar in subsequent
                              if Decimal(str(bar["high"])) > high or Decimal(str(bar["low"])) < low), None)
-        output.append({"kind": kind, "anchor_date": anchor_label, "price_points": float(points),
+        def window_status(target, axis):
+            if target is None:
+                return "cancelled" if axis == "date" and breached else "target_unavailable"
+            if target <= known_at:
+                return "pre_confirmation"
+            if breached and target >= breached:
+                return "same_bar_order_unknown" if target == breached else "cancelled"
+            return "elapsed" if target <= bars[-1]["date"] else "pending"
+        for window in windows:
+            window["axis_status"] = {axis: window_status(window[axis], axis)
+                                     for axis in ("date", "calendar_date", "session_date")}
+        output.append({"kind": kind, "anchor_date": anchor_label, "known_at": known_at, "price_points": float(points),
                        "period": period, "breached_at": breached, "windows": windows})
     return output
 
