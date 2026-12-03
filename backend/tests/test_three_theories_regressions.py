@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta
 from chan import analyze_bars
 
 from app.indicators.elliott import Pivot, _child_path, _record, _shape
-from app.indicators.gann import gann_calendar_replay
+from app.indicators.gann import gann_calendar_replay, gann_swing_indicator
 from app.services.three_theories import chan_auxiliary
 
 
@@ -58,3 +58,23 @@ def test_gann_calendar_and_session_replay_use_confirmation_calendar():
         assert date.fromisoformat(row["target"]) >= date.fromisoformat(row["anchor"]) + timedelta(days=row["count"])
     unknown = gann_calendar_replay(bars, lambda a, c: [d for d in sessions if a <= d <= c])
     assert all(row["samples"] == 0 and row["unavailable_pairs"] > 0 for row in unknown.values())
+
+
+def test_gann_three_day_swing_confirms_only_after_three_reversal_days():
+    highs = [10, 11, 12, 13, 12, 11, 10, 9, 10, 11, 12, 14]
+    bars = [{"date": str(i), "high": h, "low": h - 1} for i, h in enumerate(highs)]
+    result = gann_swing_indicator(bars, 3)
+    assert result["turns"][0] == {"date": "3", "price": 13, "kind": "top", "confirmed_at": "6"}
+    assert result["turns"][1] == {"date": "7", "price": 8, "kind": "bottom", "confirmed_at": "10"}
+    assert result["structural_break_direction"] == "up"
+    assert gann_swing_indicator(bars[:6], 3)["turns"] == []
+    minor = gann_swing_indicator(bars, 1)
+    assert minor["turns"][0]["confirmed_at"] == "4"
+
+
+def test_gann_outside_bar_does_not_invent_intraday_order():
+    bars = [{"date": str(i), "high": h, "low": lo}
+            for i, (h, lo) in enumerate([(10, 9), (11, 10), (12, 8), (10, 7)])]
+    result = gann_swing_indicator(bars, 1)
+    assert result["ambiguous_dates"] == ["2"]
+    assert result["turns"][0]["confirmed_at"] == "3"

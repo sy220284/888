@@ -226,3 +226,69 @@ def price_time_squares(
         output.append({"kind": kind, "anchor_date": anchor.isoformat(), "price_points": float(points),
                        "period": period, "breached_at": breached, "windows": windows})
     return output
+
+
+def gann_swing_indicator(bars: Sequence[dict], reversal_days: int) -> dict:
+    """Gann high/low swing-line core, with separate swing and structural break states.
+
+    The 1/3-day rules use daily extrema, never close. Outside bars require intraday
+    order to establish both turns, so the daily-only calculation records ambiguity
+    and resets the consecutive reversal count rather than inventing a path.
+    Commodity-specific wide-range exceptions and point buffers are not inferred.
+    """
+    if reversal_days not in (1, 3):
+        raise ValueError("reversal_days must be 1 or 3")
+    direction = None
+    extreme = None
+    turns = []
+    ambiguous = []
+    breaks = []
+    structural = None
+    run_direction = None
+    run_length = 0
+    last_top = last_bottom = None
+    for i in range(1, len(bars)):
+        prev, row = bars[i - 1], bars[i]
+        higher = row["high"] > prev["high"]
+        lower = row["low"] < prev["low"]
+        if higher and lower:
+            ambiguous.append(row["date"])
+            run_direction, run_length = None, 0
+            continue
+        move = "up" if higher else "down" if lower else None
+        if move is None:
+            run_direction, run_length = None, 0
+            continue
+        if move == run_direction:
+            run_length += 1
+        else:
+            run_direction, run_length = move, 1
+        price = row["high" if move == "up" else "low"]
+        if last_top is not None and higher and price > last_top and structural != "up":
+            structural = "up"
+            breaks.append({"date": row["date"], "direction": "up", "level": last_top, "price": price})
+        if last_bottom is not None and lower and price < last_bottom and structural != "down":
+            structural = "down"
+            breaks.append({"date": row["date"], "direction": "down", "level": last_bottom, "price": price})
+        if direction == move:
+            if (move == "up" and price > extreme["price"]) or (move == "down" and price < extreme["price"]):
+                extreme = {"date": row["date"], "price": price}
+            continue
+        if run_length < reversal_days:
+            continue
+        if extreme is not None:
+            turns.append({**extreme, "kind": "top" if direction == "up" else "bottom",
+                          "confirmed_at": row["date"]})
+            if direction == "up":
+                last_top = extreme["price"]
+            else:
+                last_bottom = extreme["price"]
+        direction = move
+        extreme = {"date": row["date"], "price": price}
+    return {
+        "reversal_days": reversal_days, "direction": direction, "structural_break_direction": structural,
+        "active_extreme": extreme, "last_top": last_top, "last_bottom": last_bottom,
+        "turns": turns, "breaks": breaks, "ambiguous_dates": ambiguous,
+        "reversal_run": {"direction": run_direction, "days": run_length},
+        "scope": "daily_high_low_core",
+    }

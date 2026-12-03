@@ -330,6 +330,17 @@ export interface TheoryResult {
     subdivision: WaveSubdivision[]
     extension_leg?: number | null
   }[]
+  gann_trend_indicators?: Record<'minor' | 'main', {
+    reversal_days: number
+    direction: 'up' | 'down' | null
+    structural_break_direction: 'up' | 'down' | null
+    active_extreme: { date: string; price: number } | null
+    last_top: number | null
+    last_bottom: number | null
+    turns: { date: string; price: number; kind: string; confirmed_at: string }[]
+    breaks: { date: string; direction: string; level: number; price: number }[]
+    ambiguous_dates: string[]
+  }> | null
   gann_calendar_replay?: Record<'calendar' | 'session', {
     samples: number
     hits: number

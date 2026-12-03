@@ -242,6 +242,20 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 </div>
               </> : <p className="text-muted">留后区间内可同时验证的窗口不足。</p>}
             </details>}
+            {data.gann_trend_indicators && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
+              <summary className="cursor-pointer font-medium">江恩趋势指示器（日线高低点核心规则）</summary>
+              <p className="text-muted">摆动方向与突破已确认顶底的方向分别记录；日内高低顺序不明时标记待确认。快速反转例外尚未接入。</p>
+              {(['minor', 'main'] as const).map(key => {
+                const item = data.gann_trend_indicators![key]
+                return <div key={key} className="space-y-1">
+                  <p>{item.reversal_days} 日趋势线 · 摆动 {item.direction ? moveNames[item.direction] : '待确认'} · 结构突破 {item.structural_break_direction ? moveNames[item.structural_break_direction] : '待确认'}</p>
+                  <p>最近确认顶 {formatPrice(item.last_top)} · 最近确认底 {formatPrice(item.last_bottom)} · 日内歧义 {item.ambiguous_dates.length} 次</p>
+                  {item.active_extreme && <p>当前极值 {item.active_extreme.date} · {formatPrice(item.active_extreme.price)}</p>}
+                  {item.turns.slice(-4).map(row => <p key={row.confirmed_at}>{row.kind === 'top' ? '顶' : '底'} · {row.date} · {formatPrice(row.price)} · {row.confirmed_at} 确认</p>)}
+                  {item.breaks.slice(-2).map(row => <p key={row.date}>{row.date} · {moveNames[row.direction]}突破 {formatPrice(row.level)} · 极值 {formatPrice(row.price)}</p>)}
+                </div>
+              })}
+            </details>}
             {data.gann_calendar_replay && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs">
               <summary className="cursor-pointer font-medium">自然日与交易日留后对照</summary>
               <p className="text-muted">使用锚点确认时已经公开的交易日历。自然日非交易日顺延；缺少行情或日历的窗口不计入命中率。</p>
