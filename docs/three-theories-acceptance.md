@@ -11,18 +11,18 @@
 | C05 | 严格背驰、区间套、完成级联 | chan_strict.analyze_strict_chan | 依赖外部确认走势；最小级别自动识别待完成 |
 | C06 | 11/12/15课均线体位、吻、面积和平均力度 | three_theories.chan_auxiliary | 合成正反例、成交量证据与真实样本待补 |
 | C07 | 77课缺口、103课MACD双线负区 | three_theories.chan_auxiliary | 前缀与回补正反例；除权和停牌口径待核 |
-| C08 | 中阴、震荡、线段谱系、转折定理、表里关系、板块和强弱 | 上游可用独立接口 | 尚未全部接入，须核对调用条件 |
+| C08 | 中阴、震荡、中枢谱系、转折定理、表里关系、板块和强弱 | chan_strict / chan_auxiliary | 中阴、震荡、谱系、布林辅助已接入；转折定理、表里关系、板块和强弱仍待接入 |
 | E01 | 双向推动、三硬规则 | elliott._shape | 形态正反例、跨级别与复权稳健性 |
 | E02 | 锯齿、平台、收敛/扩张三角 | elliott._shape | 完整内部结构与原著标注 |
 | E03 | 双重/三重组合 | elliott._correction_chain | 混合子类型、X浪内部结构及组合语法待补 |
 | E04 | 倾斜、延长、失败五浪 | elliott._child_pattern / _extension | 父浪位置及内部结构；更多原著分支待验 |
 | E05 | 多级数浪、备选排序、目标和失效 | elliott.wave_analysis | 日周月统一浪树、全部合法子浪组合、置信度校准待完成 |
-| E06 | 完整波浪指南 | 未完整接入 | 交替、通道、浪级命名、成交量及独立真实标注待验 |
+| E06 | 完整波浪指南 | elliott_guidelines | 移植交替、比例、通道、时间评分；浪级命名、成交量及真实标注待验 |
 | G01 | 九方图、角度线、八分位 | gann.gann_geometry | 单位/尺度、长期样本与原著示例 |
 | G02 | 时间周期和时价方正 | gann.price_time_squares | 已记录历史示例，独立多标的验证待补 |
 | G03 | K线、自然日、交易日留后对照 | gann.gann_timing_replay / gann_calendar_replay | 冻结日历、同轴配对、无未来数据；自然日/交易日真实样本待验证 |
 | G04 | 一日与三日趋势指示 | gann.gann_swing_indicator | 日线高低点核心已接入，快速反转、品种尺度、日内顺序待验 |
-| G05 | 周期、阻力、趋势交易法与风控 | 部分几何和周期入口 | 原版完整交易规则尚未验收 |
+| G05 | 周期、阻力、趋势交易法与风控 | 几何、周期及 gann_angle_study | 1×1留后收益检验已接入；原版完整交易规则及真实成交尚未验收 |
 | X01 | 页面、CLI、AI使用同一计算 | services.three_theories | 后端、前端、CLI及端到端验收 |
 | X02 | 真实行情与有效性 | docs/three-theories.md | 合成测试验证规则，真实样本外验证效果；分开报告 |
 | X03 | 输入粒度、复权、历史可见性 | services.three_theories | 目前仅原始日K，分钟走势、复权和行情版本快照待补 |

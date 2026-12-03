@@ -6,6 +6,11 @@ from typing import Annotated, Literal
 from chan import (
     ConfirmedMove,
     confirm_level_up,
+    oscillation_monitor,
+    osc_strength,
+    track_center_lineage,
+    track_zhongyin,
+    zn_next_estimate,
     scan_strict_divergence,
     strict_completion_cascade,
     strict_nested_chain,
@@ -56,6 +61,7 @@ class StrictChanRequest(BaseModel):
     layers: list[Layer] = Field(default_factory=list, max_length=4)
     completion_layers: list[Layer] = Field(default_factory=list, max_length=4)
     force_method: Literal["structure_only", "travel"] = "structure_only"
+    upper_level: Level | None = None
 
 
 def analyze_strict_chan(request: StrictChanRequest) -> dict:
@@ -77,7 +83,23 @@ def analyze_strict_chan(request: StrictChanRequest) -> dict:
              "force_method": "unit_travel"} if request.force_method == "travel" else {}
     scan = scan_strict_divergence(units, as_of, request.trend_level, **force)
     completed = confirm_level_up(units, as_of, request.trend_level)
+    lineage = track_center_lineage(units, as_of, request.trend_level, request.upper_level)
+    phase = None
+    if completed:
+        last = completed[-1]
+        visible = [unit for unit in units if unit.confirmed_dt <= as_of and unit.start_dt >= last.end_dt]
+        zhongyin = track_zhongyin(visible)
+        phase = {"after_move_id": last.move_id, "state": zhongyin.to_dict(), "oscillation": None}
+        if zhongyin.center is not None:
+            # Only monitor units within the formed center's observed episode.
+            formed = next(i for i, kind in zhongyin.events if kind == "center_formed")
+            consumed = visible[formed:zhongyin.seg[1] + 1]
+            report = oscillation_monitor(zhongyin.center, consumed)
+            phase["oscillation"] = {**report.to_dict(), "strength": osc_strength(report),
+                                    "next_range_estimate": zn_next_estimate(consumed) if zhongyin.stage != "ended" else None}
     return {
+        "center_lineage": lineage.to_dict(),
+        "zhongyin": phase,
         "symbol": request.symbol, "price_basis": request.price_basis,
         "source_version": request.source_version, "as_of": as_of,
         "evidence_source": "调用方提供的已确认走势类型", "force_method": request.force_method,

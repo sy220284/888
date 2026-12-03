@@ -4,6 +4,10 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from itertools import pairwise, product
 from math import log
+from datetime import date
+
+from app.indicators.elliott_guidelines import guideline_score, project_channels
+from app.indicators.wavecycle_targets import calculate
 
 
 @dataclass(frozen=True)
@@ -135,15 +139,15 @@ def _correction_chain(points: Sequence[Pivot]) -> Shape | None:
 def _targets(points: Sequence[Pivot], shape: Shape) -> list[dict]:
     if not shape.developing:
         return []
-    direction = 1 if points[1].high else -1
-    length = abs(points[1].price - points[0].price)
-    anchor = points[-1].price
+    direction = "up" if points[1].high else "down"
+    ratios = (0.236, 0.382, 0.5) if len(points) == 4 else (
+        (1., 1.618, 2.618) if len(points) == 3 else (0.618, 1., 1.618)
+    )
     if len(points) == 4:
-        values = [(ratio, anchor - direction * length * ratio) for ratio in (0.236, 0.382, 0.5)]
-    else:
-        ratios = (1., 1.618, 2.618) if len(points) == 3 else (0.618, 1., 1.618)
-        values = [(ratio, anchor + direction * length * ratio) for ratio in ratios]
-    return [{"ratio": ratio, "price": price} for ratio, price in values if price > 0]
+        direction = "down" if direction == "up" else "up"
+    result = calculate(points[0].price, points[1].price, "projection", ratios,
+                       points[-1].price, direction)
+    return [row for row in result["values"] if row["price"] > 0]
 
 
 def _extension(points: Sequence[Pivot]) -> int | None:
@@ -361,6 +365,15 @@ def wave_analysis(bars: Sequence[dict]) -> list[dict]:
                 record["status"] = "第五浪待细分"
         if record["subdivision"] and all(row["status"] == "细分符合" for row in record["subdivision"]):
             record["status"] = "价格结构与直接细分符合"
+        dates = [date.fromisoformat(point["date"]) for point in record["points"]]
+        days = [(day - dates[0]).days for day in dates]
+        record["guidelines"] = guideline_score(
+            record["pattern"], [point["price"] for point in record["points"]], days,
+            [row.get("pattern") if row["status"] == "细分符合" else None for row in record["subdivision"]],
+        )
+        labels = [point["label"] for point in record["points"]]
+        record["channels"] = project_channels(record["points"]) if labels[:3] == ["0", "1", "2"] else []
     return sorted(candidates, key=lambda record: (
-        record["status"] != "价格结构与直接细分符合", -record["score"], record["radius"],
+        record["status"] != "价格结构与直接细分符合",
+        -(record["score"] + record["guidelines"].get("score", 0) * .5), record["radius"],
     ))[:12]

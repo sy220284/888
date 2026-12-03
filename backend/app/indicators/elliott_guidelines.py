@@ -1,0 +1,80 @@
+"""Python port of NexusHero/ElliotWaveAnalyzer 21173af:
+WaveGuidelineScorer, WaveScoringOptions and ChannelProjector.
+MIT; see licenses/nexushero-mit.txt. Calendar days are the time axis.
+"""
+from datetime import date, timedelta
+from math import sqrt
+from statistics import mean
+
+
+def guideline_score(pattern: str, prices: list[float], days: list[int], child_kinds: list[str | None]) -> dict:
+    """Rank hard-rule survivors, never turn a guideline into a hard rule."""
+    motive = pattern in ("五浪推动", "失败五浪候选", "失败五浪", "倾斜三角")
+    zigzag = pattern == "锯齿调整"
+    flat = pattern in ("普通平台", "扩张平台", "顺势平台")
+    triangle = pattern in ("收敛三角调整", "扩张三角调整")
+    if not ((motive or triangle) and len(prices) == 6 or (zigzag or flat) and len(prices) == 4):
+        return {}
+    p = prices
+    values = []
+
+    def add(numerator, denominator, targets):
+        if denominator:
+            ratio = abs(numerator) / abs(denominator)
+            values.append(max(0., 1 - min(abs(ratio - t) for t in targets) / .30))
+
+    if motive:
+        add(p[2]-p[1], p[1]-p[0], (.382, .5, .618))
+        add(p[3]-p[2], p[1]-p[0], (1.618, 2., 2.618))
+        add(p[4]-p[3], p[3]-p[2], (.236, .382, .5))
+        add(p[5]-p[4], p[1]-p[0], (.618, 1.))
+    elif zigzag or flat:
+        add(p[2]-p[1], p[1]-p[0], (.382, .5, .618) if zigzag else (1.,))
+        add(p[3]-p[2], p[1]-p[0], (1., 1.618))
+    else:
+        for i in (3, 4, 5):
+            add(p[i]-p[i-1], p[i-2]-p[i-3], (.618,))
+    durations = [max(1, b-a) for a, b in zip(days, days[1:])]
+    components = {"fib": mean(values) if values else 0.,
+                  "time": max(0., min(1., (30 - max(durations)/min(durations))/22))}
+    weights = {"fib": .4, "time": .2}
+    if motive:
+        w1, w3 = abs(p[1]-p[0]), abs(p[3]-p[2])
+        depth = min(1., abs(abs(p[2]-p[1])/w1 - abs(p[4]-p[3])/w3)/.3) if w1 and w3 else 0.
+        k2, k4 = (child_kinds[1], child_kinds[3]) if len(child_kinds) >= 4 else (None, None)
+        components["alternation"] = (1. if k2 != k4 else min(depth, .25)) if k2 and k4 else depth
+        weights["alternation"] = .2
+    if pattern == "五浪推动":
+        x, y = days[1::2], p[1::2]
+        dx, dy = [v-mean(x) for v in x], [v-mean(y) for v in y]
+        vx, vy = sum(v*v for v in dx), sum(v*v for v in dy)
+        components["channel"] = min(1., (sum(a*b for a,b in zip(dx,dy))/sqrt(vx*vy))**2) if vx and vy else 1.
+        weights["channel"] = .2
+    score = sum(weights[k]*v for k,v in components.items())/sum(weights.values())
+    return {"score": round(score, 6), "components": components}
+
+
+def project_channels(points: list[dict]) -> list[dict]:
+    """Linear-price base 0–2 and acceleration 2–4 channels from the upstream projector."""
+    if len(points) < 3:
+        return []
+    origin = date.fromisoformat(points[0]["date"])
+    x = [(date.fromisoformat(p["date"])-origin).days for p in points]
+    y = [p["price"] for p in points]
+    rows = []
+    for kind, a, b, parallel in (("base", 0, 2, 1), ("acceleration", 2, 4, 3)):
+        if b >= len(points) or x[b] == x[a]:
+            continue
+        slope = (y[b]-y[a])/(x[b]-x[a])
+        intercept = y[a]-slope*x[a]
+        other = y[parallel]-slope*x[parallel]
+        at = x[b]+(x[b]-x[a])
+        row = {"kind": kind, "origin": origin.isoformat(), "slope": slope,
+               "baseline": intercept, "parallel": other,
+               "target_date": None, "target_low": None, "target_high": None}
+        if kind == "acceleration":
+            row.update(target_date=(origin+timedelta(days=at)).isoformat(),
+                       target_low=min(intercept+slope*at, other+slope*at),
+                       target_high=max(intercept+slope*at, other+slope*at))
+        rows.append(row)
+    return rows

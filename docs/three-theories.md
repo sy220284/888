@@ -81,3 +81,10 @@ tsp --session stock theories 002358.SZ --query anchor=2026-11-25 --query anchor_
 
 - 日线外包K线同时创新高和新低时，中止受影响的未确认摆动，随后从新可辨识的方向建立走势，保留歧义日期，避免虚构确认顶底。
 - 规则验收总表见 [三理论规则验收矩阵](three-theories-acceptance.md)。
+
+## 直接移植的计算能力
+
+- WaveCycle-BigA b08d57d：原样移入 scripts/target_calc.py 的 calculate 与倍率常量，删除 CLI 包装；波浪投射改用此函数。MIT 许可随代码保存。
+- NexusHero 21173af：WaveGuidelineScorer、WaveScoringOptions、ChannelProjector 跨语言移植，硬规则先筛，软规则仅参与排序，保留比例、交替、时间、通道分项。通道先接入线性价格坐标；不是完整的上游递归语法解析器。
+- Open-Alpha-Lab 08970c36 Study 447：直接移植 confirmed_pivot_lows、daily_slope、gann_regime、backtest、_sharpe、hac_t；修正锚价为最低价而非收盘价，必须传入冻结斜率，前60%校准、后40%检验，输出模型收益、基准、HAC t及成本。仅描述原始日K收盘收益模型，不模拟真实成交；原版全量样本拟合斜率不用于留后检验。
+- chan-lun-core 1.2.6：直接调用 boll_bands、boll_state、boll_events、boll_bs1_hints，以及严格证据入口的 track_center_lineage、track_zhongyin、oscillation_monitor、osc_strength、zn_next_estimate。中阴分析从最近完成走势之后的确认单元开始；谱系可选 upper_level 指定升级级别。未自动生成底层确认走势。

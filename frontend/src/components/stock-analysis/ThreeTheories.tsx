@@ -172,6 +172,10 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               {chan.auxiliary.ma_strength && <p>即时平均力度 {formatPrice(chan.auxiliary.ma_strength.avg_cur)} · 前次 {formatPrice(chan.auxiliary.ma_strength.avg_prev)} · {chan.auxiliary.ma_strength.forming_weak == null ? '证据不足' : chan.auxiliary.ma_strength.forming_weak ? '力度减弱候选' : '未减弱'}</p>}
               <p>均线吻 {chan.auxiliary.kisses.length} · 面积背驰候选 {chan.auxiliary.ma_divergence_candidates.length} · 平均力度背驰候选 {chan.auxiliary.ma_average_divergence_candidates.length}</p>
               {chan.auxiliary.ma_divergence_candidates.slice(-4).map(row => <p key={row.idx}>{data.bars[row.idx]?.date} · {row.note}</p>)}
+              {chan.auxiliary.bollinger && <div>
+                <p>布林通道 · {chan.auxiliary.bollinger.state ?? '样本不足'} · {chan.auxiliary.bollinger.band?.map(formatPrice).join(' / ')}</p>
+                {chan.auxiliary.bollinger.first_point_hints.slice(-4).map(row => <p key={row.index}>{data.bars[row.index]?.date} · {row.kind === 'bs1_buy_hint' ? '一买辅助提示' : '一卖辅助提示'}</p>)}
+              </div>}
               <p>缺口 {chan.auxiliary.gaps.length} 个（原始 K 线，含可能的除权跳变）</p>
               {chan.auxiliary.gaps.slice(-6).map(row => <p key={row.dt_b}>{row.dt_b.slice(0, 10)} · {formatPrice(row.lower)}—{formatPrice(row.upper)} · {({ unfilled: '未回补', filled_new_extreme: '回补后创新极值', filled_no_new_extreme: '回补后暂未创新极值' } as Record<string, string>)[row.status] ?? row.status}</p>)}
             </details>}
@@ -208,6 +212,8 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 <summary className="cursor-pointer text-xs">展开子浪与逐层校验</summary>
                 <WaveTree rows={wave.subdivision} />
               </details>}
+              {wave.guidelines?.score != null && <p>软规则匹配 {(wave.guidelines.score * 100).toFixed(1)}%（排序分，非成功概率） · {Object.entries(wave.guidelines.components ?? {}).map(([key, value]) => `${({ fib: '斐波那契', time: '时间比例', alternation: '交替', channel: '通道' } as Record<string, string>)[key]} ${(value * 100).toFixed(0)}`).join(' · ')}</p>}
+              {wave.channels?.map(channel => <p key={channel.kind}>{channel.kind === 'base' ? '0–2 基准通道' : '2–4 加速通道'} · 每自然日斜率 {formatPrice(channel.slope)}{channel.target_date && ` · ${channel.target_date} 投影区间 ${formatPrice(channel.target_low)}—${formatPrice(channel.target_high)}`}</p>)}
               {wave.targets.length > 0 && <p>投影目标 {wave.targets.map(item => `${item.ratio} → ${formatPrice(item.price)}`).join(' · ')}</p>}
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
                 {wave.points.map(point => <span key={point.date}>{point.label} · {point.date} · {formatPrice(point.price)} · {point.confirmed_at} 确认</span>)}
@@ -241,6 +247,14 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                   {data.gann_timing_replay.windows.map((row, i) => <p key={i}>{row.count} 根 · {row.target} {row.hit ? '命中' : '未命中'} · 对照 {row.baseline} {row.baseline_hit ? '命中' : '未命中'}</p>)}
                 </div>
               </> : <p className="text-muted">留后区间内可同时验证的窗口不足。</p>}
+            </details>}
+            {data.gann_angle_holdout && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs">
+              <summary className="cursor-pointer font-medium">1×1 角度留后收益检验</summary>
+              {data.gann_angle_holdout.samples > 0 ? <>
+                <p>校准至 {data.gann_angle_holdout.calibration_end} · 留后从 {data.gann_angle_holdout.holdout_start} 起 · {data.gann_angle_holdout.samples} 个收益观测</p>
+                <p>模型收益 {data.gann_angle_holdout.strategy_return == null ? '—' : `${(data.gann_angle_holdout.strategy_return * 100).toFixed(2)}%`} · 持有基准 {data.gann_angle_holdout.benchmark_return == null ? '—' : `${(data.gann_angle_holdout.benchmark_return * 100).toFixed(2)}%`} · HAC t {formatPrice(data.gann_angle_holdout.hac_t ?? null)}</p>
+                <p className="text-muted">前收盘信号、收盘到收盘假设收益，单边成本 {data.gann_angle_holdout.cost_bps} 基点；未模拟涨跌停、滑点和真实成交。</p>
+              </> : <p>历史不足或校准区间无价格变动。</p>}
             </details>}
             {data.gann_trend_indicators && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
               <summary className="cursor-pointer font-medium">江恩趋势指示器（日线高低点核心规则）</summary>

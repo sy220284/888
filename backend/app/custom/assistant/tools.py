@@ -439,6 +439,10 @@ def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
                 "kisses", "gaps", "ma_divergence_candidates", "ma_average_divergence_candidates",
             )},
         }
+        boll = auxiliary["bollinger"]
+        result["chan"]["auxiliary"]["bollinger"] = {
+            **boll, "events": boll["events"][-4:], "first_point_hints": boll["first_point_hints"][-4:],
+        }
         decomposition = structures["segment_decomposition"]
         result["chan"]["segment_decomposition"] = {
             "basis": decomposition["basis"], "same_level": decomposition["same_level"][-3:],

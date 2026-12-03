@@ -56,6 +56,11 @@ export function StrictChanEvidence({ symbol }: { symbol: string }) {
         {chain.turn_dt && ` · ${chain.turn_dt}`}{chain.turn_price != null && ` / ${chain.turn_price}`}
         {chain.break_reason && ` · ${outcomes[chain.break_reason] ?? chain.break_reason}`}
       </p>)}
+      {result.center_lineage && <p>中枢谱系 · {result.center_lineage.centers.length} 个快照 · {result.center_lineage.events.length} 个演化事件（完整证据见下载）</p>}
+      {result.zhongyin && <div>
+        <p>最近完成走势后的中阴阶段 · {({ before: '中枢未成', center: '震荡中', ended: '阶段结束' } as Record<string, string>)[result.zhongyin.state.stage] ?? result.zhongyin.state.stage} · {result.zhongyin.state.center?.join('—') ?? '暂无中枢'}</p>
+        {result.zhongyin.oscillation && <p>震荡中轴 {result.zhongyin.oscillation.z} · {result.zhongyin.oscillation.strength} · 下一区间估计 {result.zhongyin.oscillation.next_range_estimate?.join('—') ?? '暂无'}</p>}
+      </div>}
       {result.completion_cascades?.map((cascade, index) => <div key={index} className="space-y-1 border-l border-border pl-2">
         <p>走势完成级联 · {cascade.complete ? '声明层全部确认' : '待复核'} · {cascade.confirmed_dt}</p>
         {cascade.levels.map(level => <p key={level.level}>{level.level} · {level.status === 'confirmed' ? '完成证据吻合' : level.status === 'not_covered' ? '证据未覆盖' : '尚未复核'}{level.confirmed_dt && ` · ${level.confirmed_dt}`}</p>)}

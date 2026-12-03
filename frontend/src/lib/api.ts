@@ -281,6 +281,8 @@ export interface StrictChanResult {
   price_basis: string
   source_version: string
   completed: unknown[]
+  center_lineage?: { centers: unknown[]; events: unknown[] }
+  zhongyin?: { after_move_id: string; state: { stage: string; center: [number, number] | null; upgraded: boolean }; oscillation: { z: number; strength: string; status: string; next_range_estimate: [number, number] | null } | null } | null
   completion_cascades?: { complete: boolean; confirmed_dt: string; levels: { level: string; status: string; confirmed_dt: string | null }[] }[]
   scan: { results: { status: string; reason: string | null; dt: string | null; price: number | null }[] }
   chains: { complete: boolean; break_reason: string | null; turn_dt: string | null; turn_price: number | null }[]
@@ -318,6 +320,7 @@ export interface TheoryResult {
       ma_average_divergence_candidates: { direction: string; idx: number; note: string }[]
       ma_strength: { direction: string; avg_cur: number; avg_prev: number | null; forming_weak: boolean | null } | null
       macd_below_zero: boolean | null
+      bollinger?: { band: [number, number, number] | null; state: string | null; events: { index: number; kind: string }[]; first_point_hints: { index: number; kind: string }[] }
     }
     segment_decomposition?: {
       same_level: ChanDecompositionMove[]
@@ -330,7 +333,10 @@ export interface TheoryResult {
     invalidation: number | null; active_leg: string | null; targets: { ratio: number; price: number }[]
     subdivision: WaveSubdivision[]
     extension_leg?: number | null
+    guidelines?: { score?: number; components?: Record<string, number> }
+    channels?: { kind: string; origin: string; slope: number; baseline: number; parallel: number; target_date: string | null; target_low: number | null; target_high: number | null }[]
   }[]
+  gann_angle_holdout?: { samples: number; reason?: string; calibration_end?: string; holdout_start?: string; slope?: number; cost_bps?: number; strategy_return?: number | null; benchmark_return?: number | null; hac_t?: number | null; exposure?: number | null } | null
   gann_trend_indicators?: Record<'minor' | 'main', {
     reversal_days: number
     direction: 'up' | 'down' | null

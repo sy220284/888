@@ -7,7 +7,8 @@ from statistics import median
 from typing import Literal
 
 from chan import (
-    alignment_series, analyze_bars, avg_strength_state, classify_gap, decompose_levels,
+    alignment_series, analyze_bars, avg_strength_state, boll_bands, boll_bs1_hints, boll_events, boll_state,
+    classify_gap, decompose_levels,
     find_gaps, find_kisses, find_ma_bc, find_xds, macd_below_zero, same_level_decompose, sma_series,
 )
 
@@ -15,6 +16,7 @@ from app.indicators.elliott import confirmed_pivots, wave_analysis
 from app.indicators.gann import (
     gann_calendar_replay, gann_geometry, gann_swing_indicator, gann_timing_replay, price_time_squares,
 )
+from app.indicators.gann_angle_study import angle_holdout
 from app.services.today_research import VENUES, calendar_days, closed_through
 
 Period = Literal["day", "week", "month"]
@@ -149,7 +151,12 @@ def chan_auxiliary(inputs: list[dict], chan_result) -> dict:
     closes = [row["close"] for row in inputs]
     short, long = sma_series(closes, 5), sma_series(closes, 10)
     state = avg_strength_state(short, long)
+    bands = boll_bands(closes)
     return {
+        "bollinger": {"band": bands[-1] if closes else None,
+                      "state": boll_state(closes[-1], bands[-1]) if closes else None,
+                      "events": [{"index": i, "kind": kind} for i, kind in boll_events(closes)],
+                      "first_point_hints": [{"index": i, "kind": kind} for i, kind in boll_bs1_hints(closes)]},
         "ma_periods": [5, 10],
         "alignment": alignment_series(short, long)[-1] if closes else None,
         "kisses": [item.to_dict() for item in find_kisses(short, long)],
@@ -184,7 +191,7 @@ def analyze_three_theories(
     payload = {"symbol": symbol, "period": period, "cutoff": end.isoformat(), "price_basis": PRICE_BASIS,
                "latest_bar": bars[-1]["date"] if bars else None, "bars": bars,
                "chan": None, "elliott": [], "gann": None, "gann_timing_replay": None,
-               "gann_calendar_replay": None, "gann_trend_indicators": None}
+               "gann_calendar_replay": None, "gann_trend_indicators": None, "gann_angle_holdout": None}
     if not rows:
         if anchor is not None:
             raise ValueError("当前周期没有可供选取的江恩锚点")
@@ -206,6 +213,7 @@ def analyze_three_theories(
     payload["gann"] = _gann(bars, anchor, side, unit, sessions, period)
     payload["gann_timing_replay"] = gann_timing_replay(bars)
     if period == "day":
+        payload["gann_angle_holdout"] = angle_holdout(bars)
         payload["gann_trend_indicators"] = {
             "minor": gann_swing_indicator(bars, 1), "main": gann_swing_indicator(bars, 3),
         }
