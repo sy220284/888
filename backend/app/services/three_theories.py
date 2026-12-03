@@ -483,5 +483,8 @@ def analyze_three_theories(
                 symbol, anchor, datetime.combine(confirmed, CLOSE_READY, tzinfo=now.tzinfo),
             ),
         )
-    payload["forecast"] = build_forecast(payload,active_counts,forecast_context,closed_suffix(bars))
+    suffix=closed_suffix(bars)
+    expected_suffix={d.isoformat() for d in sessions if bars[-1]["date"]<d.isoformat()<=end.isoformat()}
+    actual_suffix={row["date"] for row in suffix}
+    payload["forecast"] = build_forecast(payload,active_counts,forecast_context,suffix,gap=bool(expected_suffix-actual_suffix))
     return payload

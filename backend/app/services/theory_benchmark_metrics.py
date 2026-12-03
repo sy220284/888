@@ -1,6 +1,6 @@
 """Independent evaluation of frozen production analysis, not a trading simulator."""
 from bisect import bisect_left
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 import math
 
@@ -269,7 +269,11 @@ def rates(m):
         ("mean_confirm_delay_bars","confirmation_delay_sum","confirmation_delay_count"),
         ("mean_cycle_interval_error_bars","cycle_interval_error_sum","cycle_interval_n"),
         ("signal_direction_accuracy","signal_direction_correct","signal_direction_n"),("signal_direction_coverage","signal_direction_n","signal_direction_outcome_n"),
-        ("direction_accuracy","direction_correct","direction_n"),("direction_coverage","direction_n","direction_outcome_n"),("momentum_accuracy","momentum_correct","direction_n"),
+        ("direction_accuracy","direction_correct","direction_n"),("direction_coverage","direction_n","direction_outcome_n"),
+        ("equal_distance_baseline_rate","equal_distance_baseline_hit","equal_distance_baseline_n"),
+        ("equal_distance_forecast_rate","equal_distance_forecast_hit","equal_distance_baseline_n"),
+        ("time_hit_rate","time_hit","time_n"),("time_baseline_rate","time_baseline_hit","time_n"),
+        ("mean_time_lead_bars","time_lead_sum","time_n"),("paired_left_accuracy","left_correct","paired_n"),("paired_right_accuracy","right_correct","paired_n"),("momentum_accuracy","momentum_correct","direction_n"),
         ("always_up_accuracy","always_up_correct","direction_n"),
         ("target_hit_rate","target_hit","target_n"),("atr_target_hit_rate","atr_target_hit","target_n"),
         ("mean_target_relative_error","target_relative_abs_sum","target_n"),
@@ -293,4 +297,4 @@ def rates(m):
 
 
 def counters():
-    return {k:Counter() for k in ("chan","elliott","gann","consensus")}
+    return defaultdict(Counter,{k:Counter() for k in ("chan","elliott","gann","consensus")})

@@ -9,13 +9,18 @@ from math import isfinite
 from app.indicators.gann import gann_swing_indicator
 
 
-def build_forecast(payload,active_counts,context,post_bars):
+def build_forecast(payload,active_counts,context,post_bars,*,gap=False):
     bars=payload["bars"]
     period=payload["period"]
     cutoff=payload["cutoff"]
     last=bars[-1]
     origin=(post_bars[-1] if post_bars else last)
     close=float(origin["close"])
+    if gap or period!="minute" and origin["date"][:10]!=cutoff[:10]:
+        return {"version":"forward-evidence-v1","status":"unavailable","reason":"missing_observation_session_or_gap",
+                "observed_at":cutoff,"origin_date":origin["date"],"origin_close":close,"period":period,
+                "chan":[],"elliott":[],"gann":[],"gann_geometry":[],"gann_time":[],
+                "selected":{"chan":None,"elliott":None,"gann":None},"agreement":{"directions":{},"status":"insufficient"}}
     def result(source,method,direction,anchor,known,*,targets=(),invalidation=None,scope="conditional",duration=None):
         if direction not in ("up","down") or not anchor or not known or known[:10]>cutoff[:10]:
             return None
@@ -128,7 +133,7 @@ def build_forecast(payload,active_counts,context,post_bars):
     directions={name:item["direction"] for name,item in selected.items() if item}
     votes=list(directions.values())
     verdict="unanimous" if len(votes)==3 and len(set(votes))==1 else "conflict" if len(set(votes))>1 else "partial_agreement" if len(votes)>=2 else "insufficient"
-    return {"version":"forward-evidence-v1","observed_at":cutoff,"origin_date":origin["date"],
+    return {"version":"forward-evidence-v1","status":"available","observed_at":cutoff,"origin_date":origin["date"],
             "origin_close":close,"period":period,"scope":"conditional_hypotheses_not_calibrated_probability",
             "chan":candidates[:12],"elliott":waves[:12],"gann":gs,"gann_geometry":geometry,"gann_time":timing,
             "wave_context":context,"selected":selected,"agreement":{"directions":directions,"status":verdict}}

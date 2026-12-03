@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from app.services.theory_archive import Archive, ReplayRepo, archive_symbol
 from app.services.three_theories import analyze_three_theories
 from app.services.theory_benchmark_metrics import counters, evaluate, rates
+from app.services.theory_forward_metrics import evaluate_forward
 
 QUICK=("SH600519","SZ000001","SZ300750","SH688981","BJ920002","SH000300")
 PERIODS=("day","week","month")
@@ -153,7 +154,8 @@ def run(args):
     archive=Archive(args.data)
     labels=load_labels(args.labels)
     label_sha=sha256(Path(args.labels).read_bytes()).hexdigest() if args.labels else None
-    market_rows,_=archive.load("SH000001") if "SH000001" in archive.instruments else ([],[])
+    market_symbol=next((s for s in ("SH000001","SH000300") if s in archive.instruments),None)
+    market_rows,_=archive.load(market_symbol) if market_symbol else ([],[])
     market_dates=[r["date"] for r in market_rows]
     symbols=sorted(archive.instruments)
     if args.profile=="quick":
@@ -182,6 +184,7 @@ def run(args):
         rowdates=[r["date"] for r in rows]
         by_day={r["date"]:r for r in rows}
         coverage["symbols_loaded"]+=1
+        seen_windows=defaultdict(set)
         for cutoff in dates:
             pos=bisect_left(rowdates,cutoff)
             if pos>=len(rows) or rowdates[pos]!=cutoff or pos<120:
@@ -190,7 +193,7 @@ def run(args):
             repo=ReplayRepo(symbol,rows,events,cutoff)
             market_pos=bisect_left(market_dates,cutoff)
             regime="unknown"
-            if market_pos>=60 and market_pos<len(market_rows) and market_dates[market_pos]==cutoff:
+            if market_pos>=60 and market_pos<len(market_rows) and market_dates[market_pos]==cutoff and market_dates[market_pos-60:market_pos+1]==archive.sessions[bisect_left(archive.sessions,cutoff)-60:bisect_left(archive.sessions,cutoff)+1]:
                 ret=market_rows[market_pos]["close"]/market_rows[market_pos-60]["close"]-1
                 regime="up" if ret>=.10 else "down" if ret<=-.10 else "range"
             # The future slice never enters the production service; only the
@@ -230,16 +233,25 @@ def run(args):
                             target_path=[r for r in path if r["date"]<=outcome[-1]["date"]] if outcome else []
                             evaluate(payload,outcome,timing_daily,metrics,
                                      labels.get((symbol,period,cutoff)),origin_close=origin_close,target_path=target_path)
+                            evaluate_forward(payload,outcome,target_path,timing_daily,metrics,origin_close,seen_windows[(basis,horizon)])
                             coverage["evaluated"]+=1
                             if not outcome:
                                 coverage["outcome_unavailable"]+=1
+                                last_observable=path[-1]["date"] if path else cutoff
+                                if last_observable>=archive.sessions[-1]:
+                                    reason="archive_end"
+                                elif last_observable>=max(b for a,b in archive.instruments[source]):
+                                    reason="instrument_interval_ended"
+                                else:
+                                    reason="missing_session_or_unsettled_period"
+                                coverage["outcome_"+reason]+=1
                         coverage["successful"]+=1
                     except (ValueError,KeyError,TypeError,ArithmeticError) as exc:
                         coverage["analysis_error"]+=1
                         errors.append({"symbol":symbol,"cutoff":cutoff.isoformat(),"period":period,"basis":basis,"error":str(exc)[:200]})
-    result={"schema":3,"profile":args.profile,"start_year":args.start_year,"end_year":args.end_year,"shard":args.shard,"shards":args.shards,"archive_sha256":args.archive_sha,
+    result={"schema":4,"profile":args.profile,"start_year":args.start_year,"end_year":args.end_year,"shard":args.shard,"shards":args.shards,"archive_sha256":args.archive_sha,
             "commit":args.commit,"coverage":dict(coverage),"assigned_symbols":len(assigned),"sample_symbols":assigned,
-            "label_records":len(labels),"label_sha256":label_sha,"metrics":{k:{name:dict(m) for name,m in v.items()} for k,v in groups.items()},
+            "label_records":len(labels),"label_sha256":label_sha,"market_regime_reference":market_symbol,"metrics":{k:{name:dict(m) for name,m in v.items()} for k,v in groups.items()},
             "errors":errors[:100],"scope":"retrospective current archive; no historical publication vintages; no intraday"}
     Path(args.output).write_text(json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2)+"\n")
     print(json.dumps({"shard":args.shard,"coverage":dict(coverage),"assigned_symbols":len(assigned),"errors":errors[:10]},ensure_ascii=False))
@@ -253,7 +265,7 @@ def merge(args):
     if not reports:
         raise ValueError("no shard reports")
     first=reports[0]
-    identity=("schema","profile","archive_sha256","commit","shards","label_sha256","start_year","end_year")
+    identity=("schema","profile","archive_sha256","commit","shards","label_sha256","start_year","end_year","market_regime_reference")
     if any(any(r[k]!=first[k] for k in identity) for r in reports) or sorted(r["shard"] for r in reports)!=list(range(first["shards"])):
         raise ValueError("missing, duplicate, or inconsistent shards")
     coverage=Counter()
@@ -297,9 +309,11 @@ def merge(args):
           "signal_direction_n","signal_direction_accuracy","target_n","target_hit_rate","atr_target_hit_rate",
           "mean_target_relative_error","mean_atr_target_relative_error","calendar_date_n","calendar_hit_rate",
           "calendar_baseline_rate","session_date_n","session_hit_rate","session_baseline_rate",
-          "paired_n","majority_accuracy","paired_chan_accuracy","paired_elliott_accuracy","paired_gann_accuracy","paired_momentum_accuracy")
+          "paired_n","majority_accuracy","paired_chan_accuracy","paired_elliott_accuracy","paired_gann_accuracy","paired_momentum_accuracy",
+          "equal_distance_baseline_n","equal_distance_baseline_rate","equal_distance_forecast_rate","time_n","time_hit_rate","time_baseline_rate","time_forecast_only","time_baseline_only","mean_time_lead_bars","unanimous_n","unanimous_accuracy")
     for section in ("holdout_qfq_by_period_h5","holdout_qfq_by_regime_day_h5","holdout_qfq_by_horizon"):
-        print(json.dumps({"diagnostic":section,"scores":{k:{name:{f:m[f] for f in keys if f in m} for name,m in g.items()} for k,g in out[section].items()}},ensure_ascii=False))
+        for group,values in out[section].items():
+            print(json.dumps({"diagnostic":section,"group":group,"scores":{name:{f:m[f] for f in keys if f in m and m[f] is not None} for name,m in values.items()}},ensure_ascii=False))
     if coverage["load_error"] or coverage["analysis_error"] or not coverage["successful"]:
         raise SystemExit("benchmark incomplete")
 
@@ -307,7 +321,7 @@ def merge(args):
 def compare(args):
     old=json.loads(Path(args.baseline).read_text())
     new=json.loads(Path(args.current).read_text())
-    for key in ("schema","profile","archive_sha256","label_sha256","shards","assigned_symbols","start_year","end_year"):
+    for key in ("schema","profile","archive_sha256","label_sha256","shards","assigned_symbols","start_year","end_year","market_regime_reference","sample_symbols"):
         if old[key]!=new[key]:
             raise ValueError(f"incomparable benchmark: {key}")
     fields=("point_precision","point_recall","mean_point_time_error_bars","mean_point_price_relative_error",
