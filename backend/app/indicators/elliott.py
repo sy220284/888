@@ -4,7 +4,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from itertools import pairwise, product
 from math import log
-from datetime import date
+from datetime import datetime
 
 from app.indicators.elliott_guidelines import guideline_score, project_channels
 from app.indicators.wavecycle_targets import calculate
@@ -363,8 +363,9 @@ def wave_analysis(bars: Sequence[dict]) -> list[dict]:
                 record["status"] = "第五浪待细分"
         if record["subdivision"] and all(row["status"] == "细分符合" for row in record["subdivision"]):
             record["status"] = "价格结构与直接细分符合"
-        dates = [date.fromisoformat(point["date"]) for point in record["points"]]
-        days = [(day - dates[0]).days for day in dates]
+        dates = [datetime.fromisoformat(point["date"]) for point in record["points"]]
+        intraday = len(record["points"][0]["date"]) > 10
+        days = [int((day-dates[0]).total_seconds()//60) if intraday else (day-dates[0]).days for day in dates]
         record["guidelines"] = guideline_score(
             record["pattern"], [point["price"] for point in record["points"]], days,
             [row.get("pattern") if row["status"] == "细分符合" else None for row in record["subdivision"]],

@@ -250,9 +250,11 @@ export interface LevelSeries {
   atr?: { stop_loss: (number | null)[]; take_profit: (number | null)[] }
 }
 
-export type TheoryPeriod = 'day' | 'week' | 'month'
+export type TheoryPeriod = 'day' | 'week' | 'month' | 'minute'
 export interface TheoryRequest {
   period: TheoryPeriod
+  minutes?: 1 | 5 | 15 | 30 | 60
+  session_count?: number
   as_of?: string
   anchor?: string
   anchor_side?: 'high' | 'low'
@@ -306,6 +308,7 @@ interface ChanDecompositionMove {
   centers: [number, number][]
 }
 export interface TheoryResult {
+  minute_coverage?: { requested: number; complete: number; used: number; status?: string; reason?: string; period_minutes: number; rows: { date: string; status: string; source_minutes: number }[] }
   symbol: string
   period: TheoryPeriod
   cutoff: string
@@ -401,7 +404,7 @@ export interface TheoryResult {
     scale: number; elapsed_bars: number
     fan: { ratio: string; price: number }[]
     square_of_nine: { angle: number; lower: number | null; upper: number }[]
-    time_windows: { count: number; calendar_date: string; session_date: string | null; bar_date: string | null }[]
+    time_windows: { count: number; calendar_date: string | null; session_date: string | null; bar_date: string | null }[]
     range_divisions: { ratio: number; price: number }[]
     price_time_square: { price: number }
     original_tools?: { profile_id: string; anniversaries: { basis: string; count: number; date: string }[]; divisions: { midpoint: number; absolute_half_high: number; levels: { ratio: string; from_low: number; from_high: number; absolute_high: number }[] } | null; anchor_events: { date: string; level: number; kind: string }[]; chart_landmarks: { profile_id: string; value: number; x: number; y: number; source: string }[]; hex_ring_ends: number[]; source_unverified: string[]; point_swing: { direction: string | null; reversal_points?: number; turns: { date: string; price: number; kind: string; confirmed_at: string }[] }; point_swing_scope: string; volume_observation?: { status: string; ratio: number | null; lookback: number }; angle_observations?: { ratio: string; price: number; position: string; events: { date: string; kind: string; price: number }[] }[]; historical_angles?: { profile_id: string; status: string; price: number }[] }

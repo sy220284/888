@@ -12,10 +12,11 @@ CYCLES = (7, 14, 21, 28, 30, 45, 60, 90, 120, 144, 180, 270, 360)
 
 def gann_geometry(
     bars: Sequence[dict], index: int, price: float, direction: int, scale: float,
-    sessions: Sequence[date] = (),
+    sessions: Sequence[date] = (), *, bar_only: bool = False,
 ) -> dict:
-    anchor = date.fromisoformat(bars[index]["date"])
-    latest = date.fromisoformat(bars[-1]["date"])
+    anchor_label, latest_label = bars[index]["date"], bars[-1]["date"]
+    anchor = None if bar_only else date.fromisoformat(anchor_label)
+    latest = None if bar_only else date.fromisoformat(latest_label)
     elapsed = len(bars) - 1 - index
     root = sqrt(price)
     wheel = []
@@ -32,7 +33,7 @@ def gann_geometry(
     ]
     future_sessions = [session for session in sessions if session > anchor] if anchor in sessions else []
     windows = [
-        {"count": count, "calendar_date": (anchor + timedelta(days=count)).isoformat(),
+        {"count": count, "calendar_date": (anchor + timedelta(days=count)).isoformat() if anchor is not None else None,
          "bar_date": bars[index + count]["date"] if index + count < len(bars) else None,
          "session_date": future_sessions[count - 1].isoformat() if len(future_sessions) >= count else None}
         for count in CYCLES
@@ -55,14 +56,18 @@ def gann_geometry(
     days = [
         {"axis": key, "date": window[key], "count": window["count"]}
         for window in windows for key in ("calendar_date", "bar_date", "session_date")
-        if window[key] and abs((date.fromisoformat(window[key]) - latest).days) <= 2
+        if not bar_only and window[key] and abs((date.fromisoformat(window[key]) - latest).days) <= 2
     ]
+    if bar_only:
+        days = [{"axis":"bar","date":w["bar_date"],"count":w["count"]} for w in windows
+                if w["bar_date"] and abs(w["count"]-elapsed)<=2]
     return {
-        "anchor": {"date": anchor.isoformat(), "price": price, "direction": direction},
+        "time_axis": "bar" if bar_only else "calendar_and_bar",
+        "anchor": {"date": anchor_label, "price": price, "direction": direction},
         "scale": scale, "elapsed_bars": elapsed, "square_of_nine": wheel, "fan": line_values,
         "square_of_nine_profile": "modern-root-projection",
         "time_windows": windows, "range_divisions": divisions,
-        "box": {"start": anchor.isoformat(), "end": latest.isoformat(), "low": swing_low, "high": swing_high,
+        "box": {"start": anchor_label, "end": latest_label, "low": swing_low, "high": swing_high,
                 "time_divisions": [
                     {"ratio": step / 8, "date": bars[index + round(elapsed * step / 8)]["date"]}
                     for step in range(9)
@@ -202,7 +207,8 @@ def price_time_squares(
             origins["range"] = (max(hi_index, lo_index), high - low)
     output = []
     for kind, (index, points) in origins.items():
-        anchor = date.fromisoformat(bars[index]["date"])
+        anchor_label = bars[index]["date"]
+        anchor = date.fromisoformat(anchor_label) if period == "day" else None
         future = [day for day in sessions if day > anchor] if period == "day" and anchor in sessions else []
         windows = []
         for multiple in (1, 2, 3, 4, 7, 9):
@@ -224,7 +230,7 @@ def price_time_squares(
         else:
             breached = next((bar["date"] for bar in subsequent
                              if Decimal(str(bar["high"])) > high or Decimal(str(bar["low"])) < low), None)
-        output.append({"kind": kind, "anchor_date": anchor.isoformat(), "price_points": float(points),
+        output.append({"kind": kind, "anchor_date": anchor_label, "price_points": float(points),
                        "period": period, "breached_at": breached, "windows": windows})
     return output
 

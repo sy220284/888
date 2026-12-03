@@ -28,7 +28,9 @@ from app.indicators.gann_intraday import intraday_evidence
 from app.services.theory_price_basis import project_prices
 from app.services.today_research import VENUES, calendar_days, closed_through
 
-Period = Literal["day", "week", "month"]
+from app.services.theory_minute import read_minutes
+
+Period = Literal["day", "week", "month", "minute"]
 OHLC = ("open", "high", "low", "close")
 PRICE_BASIS = "原始日 K（不复权）"
 
@@ -136,7 +138,7 @@ def _gann(
     ]
     if unit is None and not slopes:
         return None
-    result = gann_geometry(bars, index, price, -1 if high else 1, unit or median(slopes), sessions)
+    result = gann_geometry(bars, index, price, -1 if high else 1, unit or median(slopes), sessions, bar_only=period == "minute")
     result["anchor"].update({"confirmed_at": confirmed_at, "mode": "manual" if anchor else "confirmed_pivot"})
     result["scale_mode"] = "manual" if unit is not None else "median_recent_swing"
     # Fix the pair at the selected anchor's confirmation rather than taking
@@ -220,12 +222,15 @@ def analyze_three_theories(
     bi_standard: str = "81",
     price_basis: Literal["raw", "qfq", "hfq"] = "raw",
     verify_intraday: bool = False,
+    minutes: int = 5, session_count: int = 10,
 ) -> dict:
     cutoff = closed_through(now)
     if as_of is not None and as_of > cutoff:
         raise ValueError("分析日期必须在已收盘日期范围内")
     end = as_of or cutoff
-    start = end - timedelta(days={"day": 1100, "week": 3000, "month": 9000}[period])
+    if period == "minute" and anchor is not None:
+        raise ValueError("分钟周期使用已确认拐点自动选锚")
+    start = end - timedelta(days={"day": 1100, "week": 3000, "month": 9000, "minute": 90}[period])
     if period == "week":
         start -= timedelta(days=start.weekday())
     elif period == "month":
@@ -236,7 +241,7 @@ def analyze_three_theories(
     sessions = visible_sessions(symbol, end - timedelta(days=480), calendar_now)
     # Read once across the longest horizon, then preserve each period's
     # previous input bounds for independent candidates and shared context.
-    history_start = (end - timedelta(days=9000)).replace(day=1)
+    history_start = start if period == "minute" else (end - timedelta(days=9000)).replace(day=1)
     raw_history = _read_bars(repo, symbol, history_start, end)
     history = raw_history
     basis_meta = {"mode": "raw", "availability": "current_archive_closed_prefix"}
@@ -246,17 +251,24 @@ def analyze_three_theories(
         factors = repo.get_theory_factor_events(symbol, end, asset).to_dicts()
         history, basis_meta = project_prices(raw_history, factors, symbol, end, price_basis)
         basis_label = ("前复权" if price_basis == "qfq" else "后复权") + "（当前档案按截止日生效事件重算）"
-    rows = _aggregate([row for row in history if row["date"] >= start], period, end, sessions)[-420:]
+    coverage = None
+    if period == "minute":
+        rows, coverage = read_minutes(repo, symbol, raw_history, history, minutes, session_count)
+        basis_label = basis_label.replace("原始日 K", "原始分钟 K")
+    else:
+        rows = _aggregate([row for row in history if row["date"] >= start], period, end, sessions)[-420:]
     bars = [{**row, "date": row["date"].isoformat()} for row in rows]
     payload = {"symbol": symbol, "period": period, "cutoff": end.isoformat(), "price_basis": basis_label, "price_basis_evidence": basis_meta,
                "latest_bar": bars[-1]["date"] if bars else None, "bars": bars,
                "chan": None, "elliott": [], "elliott_grammar": None, "elliott_cross_period": None, "elliott_top_down": None, "gann": None, "gann_timing_replay": None,
                "gann_calendar_replay": None, "gann_trend_indicators": None, "gann_weekly_trend": None, "gann_intraday_evidence": None, "gann_angle_holdout": None}
+    if coverage is not None:
+        payload["minute_coverage"] = coverage
     if not rows:
         if anchor is not None:
             raise ValueError("当前周期没有可供选取的江恩锚点")
         return payload
-    inputs = [{**{col: row[col] for col in OHLC}, "dt": datetime.combine(row["date"], datetime.min.time()),
+    inputs = [{**{col: row[col] for col in OHLC}, "dt": row["date"] if isinstance(row["date"], datetime) else datetime.combine(row["date"], datetime.min.time()),
                "volume": row["volume"] if row["volume"] is not None else 0.0,
                "volume_known": row["volume"] is not None} for row in rows]
     chan_result = analyze_bars(inputs, bi_standard=bi_standard)
@@ -273,6 +285,10 @@ def analyze_three_theories(
     payload["chan"] = {**chan, "bi_standard": bi_standard, "signal_mode": "笔级候选"}
     payload["elliott"] = wave_analysis(bars)
     payload["elliott_grammar"] = parse_wave_grammar(bars)
+    if period == "minute":
+        payload["gann"] = _gann(bars, None, None, unit, [], period)
+        payload["gann_timing_replay"] = gann_timing_replay(bars)
+        return payload
     period_counts = {period: payload["elliott"]}
     period_bars = {period: bars}
     for other, lookback in (("month", 9000), ("week", 3000), ("day", 1100)):

@@ -2,7 +2,7 @@
 WaveGuidelineScorer, WaveScoringOptions and ChannelProjector.
 MIT; see licenses/nexushero-mit.txt. Calendar days are the time axis.
 """
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from math import sqrt
 from statistics import mean
 
@@ -58,8 +58,10 @@ def project_channels(points: list[dict]) -> list[dict]:
     """Linear-price base 0–2 and acceleration 2–4 channels from the upstream projector."""
     if len(points) < 3:
         return []
-    origin = date.fromisoformat(points[0]["date"])
-    x = [(date.fromisoformat(p["date"])-origin).days for p in points]
+    intraday = len(points[0]["date"]) > 10
+    parse = datetime.fromisoformat if intraday else date.fromisoformat
+    origin = parse(points[0]["date"])
+    x = [(parse(p["date"])-origin).total_seconds()/60 if intraday else (parse(p["date"])-origin).days for p in points]
     y = [p["price"] for p in points]
     rows = []
     for kind, a, b, parallel in (("base", 0, 2, 1), ("acceleration", 2, 4, 3)):
@@ -69,11 +71,11 @@ def project_channels(points: list[dict]) -> list[dict]:
         intercept = y[a]-slope*x[a]
         other = y[parallel]-slope*x[parallel]
         at = x[b]+(x[b]-x[a])
-        row = {"kind": kind, "origin": origin.isoformat(), "slope": slope,
+        row = {"kind": kind, "origin": origin.isoformat(), "slope": slope, "time_unit": "calendar_minute" if intraday else "calendar_day",
                "baseline": intercept, "parallel": other,
                "target_date": None, "target_low": None, "target_high": None}
         if kind == "acceleration":
-            row.update(target_date=(origin+timedelta(days=at)).isoformat(),
+            row.update(target_date=(origin+(timedelta(minutes=at) if intraday else timedelta(days=at))).isoformat(),
                        target_low=min(intercept+slope*at, other+slope*at),
                        target_high=max(intercept+slope*at, other+slope*at))
         rows.append(row)

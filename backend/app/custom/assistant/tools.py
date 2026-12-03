@@ -419,14 +419,15 @@ def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
 
     symbol = _validate_symbol(args.get("symbol"))
     period = args.get("period", "day")
-    if period not in ("day", "week", "month"):
-        raise ValueError("周期须为 day、week、month")
+    if period not in ("day", "week", "month", "minute"):
+        raise ValueError("周期须为 day、week、month、minute")
     as_of = date.fromisoformat(args["as_of"]) if args.get("as_of") else None
     price_basis = args.get("price_basis", "raw")
     if price_basis not in ("raw", "qfq", "hfq"):
         raise ValueError("价格口径须为 raw、qfq、hfq")
     result = analyze_three_theories(_require_repo(ctx), symbol, period, cn_now(), as_of=as_of,
-                                    price_basis=price_basis, verify_intraday=args.get("verify_intraday", False) is True)
+                                    price_basis=price_basis, verify_intraday=args.get("verify_intraday", False) is True,
+                                    minutes=args.get("minutes",5), session_count=args.get("session_count",10))
     structures = result.pop("chan")
     result.pop("bars")
     result["chan"] = (
@@ -1503,11 +1504,15 @@ def _local_tool_schemas() -> list[dict[str, Any]]:
         ),
         _schema(
             "get_stock_theories",
-            "读取以已收盘日线、周线或月线计算的缠论、波浪与江恩证据。日周线比较分别查询，按候选与确认日期解释。",
+            "读取已收盘分钟、日、周、月线的三理论证据。分钟仅完整交易日连续后缀、最多420根；按候选与确认时间解释。",
             {
                 "symbol": {"type": "string", "description": "证券代码"},
-                "period": {"type": "string", "enum": ["day", "week", "month"]},
+                "period": {"type": "string", "enum": ["day", "week", "month", "minute"]},
                 "as_of": {"type": "string", "description": "可选历史观察日期 YYYY-MM-DD"},
+                "price_basis": {"type":"string","enum":["raw","qfq","hfq"]},
+                "verify_intraday": {"type":"boolean"},
+                "minutes": {"type":"integer","enum":[1,5,15,30,60]},
+                "session_count": {"type":"integer","minimum":1,"maximum":20},
             },
             ["symbol"],
         ),

@@ -96,7 +96,7 @@ jobs:
           uv run --frozen pytest tests/test_tsp_cli_contract.py tests/test_assistant_auto_approve.py -q
 
       - name: 三理论专项规则与集成快速验收
-        run: uv run --frozen pytest tests/test_three_theories.py tests/test_three_theories_depth.py tests/test_three_theories_regressions.py tests/test_theory_upstream_ports.py tests/test_gann_original_profiles.py tests/test_chan_f1.py tests/test_elliott_grammar.py tests/test_elliott_cross_period.py tests/test_theory_price_basis.py -q
+        run: uv run --frozen pytest tests/test_three_theories.py tests/test_three_theories_depth.py tests/test_three_theories_regressions.py tests/test_theory_upstream_ports.py tests/test_gann_original_profiles.py tests/test_chan_f1.py tests/test_elliott_grammar.py tests/test_elliott_cross_period.py tests/test_theory_price_basis.py tests/test_theory_minute.py -q
 
       - name: 后端全量测试
         run: uv run pytest tests -q

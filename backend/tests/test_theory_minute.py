@@ -1,0 +1,81 @@
+from datetime import date, datetime, timedelta
+from math import sin
+import json
+from zoneinfo import ZoneInfo
+
+import polars as pl
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.api.stock_analysis import router
+from app.services.theory_minute import session_minutes, aggregate_minutes
+from app.services.three_theories import analyze_three_theories
+
+DAY=date(2026,11,13)
+NOW=datetime(2026,11,13,16,tzinfo=ZoneInfo("Asia/Shanghai"))
+
+
+def minute_rows(day):
+    return [{"datetime":datetime.combine(day,datetime.min.time()).replace(hour=h,minute=m)+timedelta(minutes=i),
+             "open":p,"high":p+.1,"low":p-.1,"close":p,"volume":100.}
+            for h,m,base in ((9,30,0),(13,0,120)) for i in range(120) for p in (20+sin((base+i)/4),)]
+
+
+class Repo:
+    def __init__(self):
+        self.days=[DAY-timedelta(days=1),DAY]
+        self.rows=[r for d in self.days for r in minute_rows(d)]
+
+    def resolve_asset_type(self,symbol):
+        return "stock"
+
+    def get_backtest_raw_daily(self,symbols,start,end,**kwargs):
+        result=[]
+        for day in self.days:
+            r=minute_rows(day)
+            result.append({"date":day,"raw_open":r[0]["open"],"raw_close":r[-1]["close"],
+                           "raw_high":max(x["high"] for x in r),"raw_low":min(x["low"] for x in r),"raw_volume":24000.})
+        return pl.DataFrame(result)
+
+    def get_minute_for_backtest(self,symbols,dates,**kwargs):
+        return pl.DataFrame([r for r in self.rows if r["datetime"].date() in dates])
+
+
+def test_session_grid_and_no_lunch_bridge():
+    rows=minute_rows(DAY)
+    closed=session_minutes(rows)
+    assert closed[0]["datetime"].minute==31
+    assert session_minutes(closed)==closed
+    broken=[dict(r) for r in rows]
+    broken[120]["datetime"]-=timedelta(minutes=30)
+    assert session_minutes(broken) is None
+    result=aggregate_minutes(closed,60)
+    assert [(r["date"].hour,r["date"].minute) for r in result]==[(10,30),(11,30),(14,0),(15,0)]
+    assert sum(r["volume"] for r in result)==24000
+
+
+def test_minutes_all_three_engines_and_cutoff(monkeypatch):
+    repo=Repo()
+    result=analyze_three_theories(repo,"600000.SH","minute",NOW,minutes=5)
+    assert len(result["bars"])==96
+    assert result["latest_bar"]=="2026-11-13T15:00:00"
+    assert result["chan"] and result["elliott_grammar"] and result["gann"]
+    assert result["gann"]["time_axis"]=="bar"
+    assert all(w["calendar_date"] is None for w in result["gann"]["time_windows"])
+    assert result["gann_trend_indicators"] is None
+    json.dumps(result,allow_nan=False)
+    earlier=analyze_three_theories(repo,"600000.SH","minute",NOW,as_of=repo.days[0],minutes=5)
+    assert len(earlier["bars"])==48
+    repo.rows.pop(0)
+    suffix=analyze_three_theories(repo,"600000.SH","minute",NOW,minutes=5)
+    assert len(suffix["bars"])==48 and suffix["minute_coverage"]["used"]==1
+    monkeypatch.setattr("app.api.stock_analysis.cn_now",lambda:NOW)
+    app=FastAPI()
+    app.state.repo=repo
+    app.include_router(router)
+    client=TestClient(app)
+    response=client.get("/api/stock-analysis/theories",params={"symbol":"600000.SH","period":"minute","minutes":15})
+    assert response.status_code==200,response.text
+    assert len(response.json()["bars"])==16
+    assert client.get("/api/stock-analysis/theories",params={"symbol":"600000.SH","period":"minute","minutes":7}).status_code==422

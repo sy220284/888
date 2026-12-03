@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import type { SeriesMarker, Time } from 'lightweight-charts'
+import type { SeriesMarker, Time, UTCTimestamp } from 'lightweight-charts'
 import { FinancialPlot } from '@/components/charts/FinancialPlot'
 import { api, type TheoryPeriod, type TheoryRequest, type WaveSubdivision, type GrammarWave } from '@/lib/api'
 import type { PlotSeries } from '@/lib/lightweight-model'
@@ -13,15 +13,18 @@ type Point = { date: string; price: number }
 const tabs = { chan: '缠论', elliott: '波浪理论', gann: '江恩理论' }
 const moveNames: Record<string, string> = { up: '上涨', down: '下跌', consolidation: '盘整', incomplete: '未形成' }
 const squareNames = { high: '高点', low: '低点', range: '价差' }
-const periods = { day: '日线', week: '周线', month: '月线' }
+const periods = { day: '日线', week: '周线', month: '月线', minute: '分钟' }
 const formatPrice = (price: number | null) => price == null ? '—' : price.toLocaleString('zh-CN', { maximumFractionDigits: 4 })
 const labelClass = 'flex items-center gap-1.5 text-xs text-muted'
 const inputClass = 'rounded-md border border-border bg-surface px-2 py-1.5 text-xs text-foreground'
 const buttonClass = 'rounded-md border border-border px-2.5 py-1.5 text-xs'
 
-function line(id: string, points: Point[], color: string, lineStyle: 0 | 2 = 0): PlotSeries {
-  const positions = [...new Map(points.map(point => [point.date.slice(0, 10), point.price])).entries()]
-  positions.sort(([a], [b]) => a.localeCompare(b))
+function chartTime(value: string, intraday: boolean): Time {
+  return intraday ? Math.floor(Date.parse(value.replace(' ', 'T') + '+08:00') / 1000) as UTCTimestamp : value.slice(0, 10)
+}
+function line(id: string, points: Point[], color: string, lineStyle: 0 | 2 = 0, intraday = false): PlotSeries {
+  const positions = [...new Map(points.map(point => [chartTime(point.date, intraday), point.price])).entries()]
+  positions.sort(([a], [b]) => String(a).localeCompare(String(b)))
   return { id, pane: 0, type: 'Line', color, lineStyle, data: positions.map(([time, value]) => ({ time, value })) }
 }
 
@@ -65,19 +68,20 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
   const gann = data?.gann
   const chan = data?.chan
   const chart = useMemo(() => {
+    const intraday = data?.period === 'minute'
     const series: PlotSeries[] = [{
       id: 'price', type: 'Candlestick', pane: 0,
-      data: (data?.bars ?? []).map(row => ({ time: row.date, open: row.open, high: row.high, low: row.low, close: row.close })),
+      data: (data?.bars ?? []).map(row => ({ time: chartTime(row.date, intraday), open: row.open, high: row.high, low: row.low, close: row.close })),
     }]
     const markers: SeriesMarker<Time>[] = []
     if (tab === 'chan' && data?.chan) {
       const structures = data.chan
       const strokes = structures.bis.flatMap(b => [{ date: b.start_dt, price: b.start }, { date: b.end_dt, price: b.end }])
-      series.push(line('strokes', strokes, '#60a5fa'))
+      series.push(line('strokes', strokes, '#60a5fa', 0, intraday))
       structures.xds.forEach((segment, i) => series.push(line(
         `segment-${i}`,
         [{ date: segment.start[0], price: segment.start[1] }, { date: segment.end[0], price: segment.end[1] }],
-        '#f59e0b', segment.complete ? 0 : 2,
+        '#f59e0b', segment.complete ? 0 : 2, intraday,
       )))
       for (const [kind, zones, color] of [
         ['bi', structures.bi_zss, '#818cf8'], ['xd', structures.xd_zss, '#c084fc'],
@@ -86,21 +90,21 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
           for (const bound of ['zg', 'zd'] as const) {
             series.push(line(`${kind}-${i}-${bound}`, [
               { date: z.start_dt, price: z[bound] }, { date: z.end_dt, price: z[bound] },
-            ], color, 2))
+            ], color, 2, intraday))
           }
         })
       }
       for (const [signals, buy] of [[structures.buy_points, true], [structures.sell_points, false]] as const) {
         for (const signal of signals) markers.push({
-          time: signal.dt.slice(0, 10), color: buy ? '#34d399' : '#fb7185', text: `${signal.type}${buy ? '买' : '卖'}候选`,
+          time: chartTime(signal.dt, intraday), color: buy ? '#34d399' : '#fb7185', text: `${signal.type}${buy ? '买' : '卖'}候选`,
           position: buy ? 'belowBar' : 'aboveBar', shape: buy ? 'arrowUp' : 'arrowDown',
         })
       }
     }
     if (tab === 'elliott' && wave) {
-      series.push(line('waves', wave.points, '#a78bfa'))
+      series.push(line('waves', wave.points, '#a78bfa', 0, intraday))
       for (const point of wave.points) markers.push({
-        time: point.date, color: '#a78bfa', text: point.label, position: 'aboveBar', shape: 'circle',
+        time: chartTime(point.date, intraday), color: '#a78bfa', text: point.label, position: 'aboveBar', shape: 'circle',
       })
     }
     if (tab === 'gann' && data && gann) {
@@ -112,7 +116,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
       if (last) for (const ray of gann.fan) {
         series.push({ ...line(`fan-${ray.ratio}`, [
           { date: gann.anchor.date, price: gann.anchor.price }, { date: last, price: ray.price },
-        ], ray.ratio === '1×1' ? '#f59e0b' : '#64748b', ray.ratio === '1×1' ? 0 : 2), range })
+        ], ray.ratio === '1×1' ? '#f59e0b' : '#64748b', ray.ratio === '1×1' ? 0 : 2, intraday), range })
       }
     }
     markers.sort((a, b) => String(a.time).localeCompare(String(b.time)))
@@ -123,7 +127,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
     setScenario(0)
     setAnchorDraft('')
     setAnchorPicking(false)
-    setOptions(current => ({ period, as_of: asOf || undefined, bi_standard: current.bi_standard, price_basis: current.price_basis, verify_intraday: current.verify_intraday }))
+    setOptions(current => ({ period, as_of: asOf || undefined, bi_standard: current.bi_standard, price_basis: current.price_basis, verify_intraday: current.verify_intraday, minutes: current.minutes, session_count: current.session_count }))
   }
 
   return (
@@ -136,6 +140,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               {Object.entries(periods).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
             </select>
           </label>
+          {options.period === "minute" && <><label className={labelClass}>分钟周期<select className={inputClass} value={options.minutes ?? 5} onChange={e => {setScenario(0); setOptions(old => ({...old, minutes:Number(e.target.value) as 1 | 5 | 15 | 30 | 60}));}}>{[1,5,15,30,60].map(n => <option key={n} value={n}>{n}分钟</option>)}</select></label><label className={labelClass}>回看交易日<select className={inputClass} value={options.session_count ?? 10} onChange={e => {setScenario(0); setOptions(old => ({...old, session_count:Number(e.target.value)}));}}>{[1,5,10,20].map(n => <option key={n} value={n}>{n}日</option>)}</select></label></>}
           <label className={labelClass}>价格口径<select className={inputClass} value={options.price_basis ?? "raw"} onChange={e => {setScenario(0); setOptions(old => ({...old, price_basis:e.target.value as "raw" | "qfq" | "hfq", anchor:undefined, anchor_side:undefined, price_per_bar:undefined}));}}><option value="raw">不复权</option><option value="qfq">前复权</option><option value="hfq">后复权</option></select></label>
           <label className={labelClass}>回放日期
             <input className={inputClass} type="date" value={options.as_of ?? ''} onChange={e => changeWindow(options.period, e.target.value)} />
@@ -154,13 +159,14 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
         {result.isError && <div role="alert" className="flex gap-3 text-sm text-muted">
           {result.error.message}{options.anchor && <button className={buttonClass} onClick={() => changeWindow(options.period, options.as_of ?? '')}>清除锚点</button>}<button className={buttonClass} onClick={() => result.refetch()}>重试</button>
         </div>}
+        {data?.minute_coverage && <details className="text-xs space-y-1"><summary>分钟覆盖 · 连续完整 {data.minute_coverage.used} / {data.minute_coverage.requested} 日 · 最多420根</summary><p>{data.minute_coverage.reason}</p>{data.minute_coverage.rows.map(row => <p key={row.date}>{row.date} · {row.status === "complete" ? "完整" : row.status} · {row.source_minutes} 根</p>)}</details>}
         {data?.bars.length === 0 && <p className="py-8 text-sm text-muted">截止当日没有已收盘的行情，请同步日 K 或调整回放日期。</p>}
         {tab === 'chan' && <StrictChanEvidence key={symbol} symbol={symbol} />}
         {data && data.bars.length > 0 && <>
           <p className="text-xs text-muted">{data.price_basis} · 截至 {data.cutoff} · 最后 K 线 {data.latest_bar}</p>
           <FinancialPlot scope={`${symbol}-${options.period}-${data.cutoff}-theories`} series={chart.series}
-            markers={chart.markers} height={390} paneHeights={[390]} mainTimeAxis visibleBars={105}
-            onSelect={anchorPicking && tab === 'gann' ? time => { setAnchorDraft(time); setAnchorPicking(false) } : undefined} />
+            markers={chart.markers} intraday={data.period === "minute"} height={390} paneHeights={[390]} mainTimeAxis visibleBars={105}
+            onSelect={data.period !== 'minute' && anchorPicking && tab === 'gann' ? time => { setAnchorDraft(time); setAnchorPicking(false) } : undefined} />
           {tab === 'chan' && chan && <div className="space-y-3 text-sm">
             <label className={labelClass}>成笔标准
               <select className={inputClass} value={options.bi_standard ?? '81'}
@@ -254,7 +260,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 <WaveTree rows={wave.subdivision} />
               </details>}
               {wave.guidelines?.score != null && <p>软规则匹配 {(wave.guidelines.score * 100).toFixed(1)}%（排序分，非成功概率） · {Object.entries(wave.guidelines.components ?? {}).map(([key, value]) => `${({ fib: '斐波那契', time: '时间比例', alternation: '交替', channel: '通道' } as Record<string, string>)[key]} ${(value * 100).toFixed(0)}`).join(' · ')}</p>}
-              {wave.channels?.map(channel => <p key={channel.kind}>{channel.kind === 'base' ? '0–2 基准通道' : '2–4 加速通道'} · 每自然日斜率 {formatPrice(channel.slope)}{channel.target_date && ` · ${channel.target_date} 投影区间 ${formatPrice(channel.target_low)}—${formatPrice(channel.target_high)}`}</p>)}
+              {wave.channels?.map(channel => <p key={channel.kind}>{channel.kind === 'base' ? '0–2 基准通道' : '2–4 加速通道'} · 每{data.period === "minute" ? "自然分钟" : "自然日"}斜率 {formatPrice(channel.slope)}{channel.target_date && ` · ${channel.target_date} 投影区间 ${formatPrice(channel.target_low)}—${formatPrice(channel.target_high)}`}</p>)}
               {wave.targets.length > 0 && <p>投影目标 {wave.targets.map(item => `${item.ratio} → ${formatPrice(item.price)}`).join(' · ')}</p>}
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
                 {wave.points.map(point => <span key={point.date}>{point.label} · {point.date} · {formatPrice(point.price)} · {point.confirmed_at} 确认</span>)}
@@ -262,7 +268,8 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
             </> : <p className="text-muted">当前样本没有通过规则的候选浪型。</p>}
           </div>}
           {tab === 'gann' && <div className="space-y-3 text-sm">
-            <form className="flex flex-wrap items-end gap-2" onSubmit={e => {
+            {data.period === "minute" && <p className="text-xs text-muted">分钟江恩以确认拐点自动选锚，时间以实际 K 线根数计算，不混用自然日或交易日。</p>}
+            {data.period !== "minute" && <form className="flex flex-wrap items-end gap-2" onSubmit={e => {
               e.preventDefault()
               setOptions(old => ({ ...old, anchor: anchorDraft || undefined,
                 anchor_side: anchorDraft ? side : undefined, price_per_bar: unitDraft ? Number(unitDraft) : undefined }))
@@ -277,7 +284,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               <label className={labelClass}>1×1 每根价格变化<input className={`${inputClass} w-24`} type="number" min="0.000001"
                 max="1000000" step="any" placeholder="自动" value={unitDraft} onChange={e => setUnitDraft(e.target.value)} /></label>
               <button className={buttonClass} type="submit">应用</button>
-            </form>
+            </form>}
             {data.gann_timing_replay && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs">
               <summary className="cursor-pointer font-medium">时间窗样本外对照</summary>
               {data.gann_timing_replay.samples ? <>
@@ -341,7 +348,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 <table className="w-full text-left text-xs">
                   <caption className="mb-1 text-left text-sm font-medium">时间窗口</caption>
                   <thead><tr><th>步长</th><th>自然日</th><th>交易日</th><th>第 N 根</th></tr></thead>
-                  <tbody>{gann.time_windows.map(row => <tr key={row.count}><td>{row.count}</td><td>{row.calendar_date}</td><td>{row.session_date ?? '—'}</td><td>{row.bar_date ?? '—'}</td></tr>)}</tbody>
+                  <tbody>{gann.time_windows.map(row => <tr key={row.count}><td>{row.count}</td><td>{row.calendar_date ?? "—"}</td><td>{row.session_date ?? '—'}</td><td>{row.bar_date ?? '—'}</td></tr>)}</tbody>
                 </table>
               </div>
               {!!gann.original_squares?.length && <details className="space-y-2 text-xs">

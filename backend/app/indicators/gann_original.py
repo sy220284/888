@@ -284,7 +284,7 @@ def original_analysis(bars: list[dict], geometry: dict) -> dict:
     # Fixed old anchor levels only. A current box has not existed historically.
     events = level_events(bars, [anchor["price"]], i)
     return {"profile_id": PROFILE,
-            "anniversaries": anniversaries(date.fromisoformat(anchor["date"])),
+            "anniversaries": anniversaries(date.fromisoformat(anchor["date"])) if len(anchor["date"]) == 10 else [],
             "divisions": divisions, "anchor_events": events[-24:],
             "volume_observation": volume_observation(bars),
             "angle_observations": angle_observations(bars, index, i, anchor["price"], geometry["fan"]),

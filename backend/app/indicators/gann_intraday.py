@@ -3,19 +3,15 @@ from collections import defaultdict
 from math import isclose
 
 from app.services.minute_adjust import MinutePriceBasisError
+from app.services.theory_minute import local_stamp, session_minutes
 
 
 def extreme_order(day, minutes):
     result = {"date": day["date"], "status": "insufficient_data", "order": None}
     if not minutes:
         return result
-    minutes = sorted(minutes, key=lambda row: row["datetime"])
-    times = [row["datetime"] for row in minutes]
-    # Only same-coordinate complete sessions can witness both daily extremes.
-    # Full trading-day coverage is intentionally stricter than finding two prices.
-    if len(set(times)) != len(times) or len(times) < 240:
-        return result
-    if times[0].hour != 9 or times[0].minute not in (30,31) or (times[-1].hour,times[-1].minute) not in ((14,59),(15,0)):
+    minutes = session_minutes(minutes)
+    if minutes is None:
         return result
     equal = lambda a,b: isclose(a,b,rel_tol=1e-10,abs_tol=1e-8)
     if not equal(max(row["high"] for row in minutes),day["high"]) or not equal(min(row["low"] for row in minutes),day["low"]):
@@ -44,7 +40,7 @@ def intraday_evidence(repo, symbol, daily_rows, ambiguous_dates):
         return {"status":"unverified_minute_basis","reason":str(exc),"rows":[]}
     groups = defaultdict(list)
     for row in frame.to_dicts():
-        groups[row["datetime"].date()].append(row)
+        groups[local_stamp(row["datetime"]).date()].append(row)
     rows = [extreme_order({**r,"date":r["date"].isoformat()},groups[r["date"]]) for r in selected]
     return {"status":"observed","rows":rows,"ordered_count":sum(r["status"]=="ordered" for r in rows),
             "requested_count":len(selected),"basis":"raw_minute_vs_raw_daily"}
