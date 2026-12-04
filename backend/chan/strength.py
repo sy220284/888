@@ -29,6 +29,9 @@
 """
 
 import math
+from fractions import Fraction
+from functools import lru_cache
+from sys import float_info
 from typing import Any, Dict, List, Optional
 
 from chan._series import _decimal_prefix, _diff_series
@@ -41,6 +44,29 @@ __all__ = [
     "MaStrengthState",
     "avg_strength_state",
 ]
+
+
+@lru_cache(maxsize=64)
+def _finite_price_prefix(values):
+    """Exact common-denominator prefix; shared across periods on one axis."""
+    parts = [Fraction(str(value)) for value in values]
+    scale = 1
+    for part in parts:
+        scale = scale // math.gcd(scale, part.denominator) * part.denominator
+    total = 0
+    prefix = [0]
+    for part in parts:
+        total += part.numerator * (scale // part.denominator)
+        prefix.append(total)
+    return tuple(prefix), scale
+
+
+@lru_cache(maxsize=128)
+def _finite_price_sma(values, period):
+    prefix, scale = _finite_price_prefix(values)
+    return (None,) * min(period - 1, len(values)) + tuple(
+        float(Fraction(prefix[i] - prefix[i - period], scale * period))
+        for i in range(period, len(prefix)))
 
 
 def sma_series(values: Any, n: int) -> List[Optional[float]]:
@@ -63,6 +89,13 @@ def sma_series(values: Any, n: int) -> List[Optional[float]]:
         raise ValueError("n must be >= 1")
     out: List[Optional[float]] = []
     vals = list(values)
+    # Normal finite native-price inputs have no fsum overflow or missing-data
+    # branch. Keep exact decimal arithmetic, share the prefix across all
+    # moving-average periods, and return a fresh mutable list to callers.
+    if (type(n) is int and len(vals) <= 10000 and all(
+            type(value) in (int, float) and abs(value) <= float_info.max / max(1, len(vals))
+            for value in vals)):
+        return list(_finite_price_sma(tuple(vals), n))
     # 前缀只累计可解析的数值; 缺口计数保证其离开窗口后可恢复。
     # Fraction不受调用方Decimal上下文精度影响, 不推断标的或固定报价档位。
     totals, invalid = _decimal_prefix(vals)

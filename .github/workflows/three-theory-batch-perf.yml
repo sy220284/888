@@ -7,6 +7,9 @@ on:
       - backend/app/services/theory_label_review.py
       - backend/app/indicators/theory_compute.py
       - backend/app/indicators/elliott.py
+      - backend/chan/**
+      - backend/app/indicators/elliott_grammar.py
+      - backend/app/services/three_theories.py
       - backend/app/indicators/elliott_grammar.py
       - .github/workflows/three-theory-batch-perf.yml
   workflow_dispatch:

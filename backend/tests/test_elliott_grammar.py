@@ -179,8 +179,10 @@ def test_interrupted_grammar_cell_never_joins_structural_candidate_list(monkeypa
     from datetime import date, timedelta
     from app.indicators import elliott_grammar
 
-    # Stub only the geometry oracle to force many feasible partitions; drive
-    # the actual pivot, recurrence, budget, and output paths.
+    # Stub both stages of the geometry oracle to force feasible partitions;
+    # drive the actual pivot, recurrence, budget and output paths. Endpoint
+    # rejection equivalence is covered independently below.
+    monkeypatch.setattr(elliott_grammar, "_partition_endpoint_possible", lambda *args: True)
     monkeypatch.setattr(elliott_grammar, "_geometry_cached", lambda *args: {
         "status": "geometry_pass", "subtype": "regular", "direction": "up",
     })
