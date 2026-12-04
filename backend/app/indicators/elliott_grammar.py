@@ -5,6 +5,7 @@ memoizes interval/family states (NexusHero WaveGrammarParser approach).
 The root is conditional until its parent position is supplied.
 """
 from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
 from itertools import pairwise, product
@@ -405,9 +406,47 @@ def validate_pattern(kind, prices, children, parent_role=None, times=None, extre
             "reason":None if parent_role is not None else "parent_role_unknown"}
 
 
+@dataclass(frozen=True)
+class _CellProof:
+    nodes: tuple
+    dependencies: tuple
+    partitions: int
+    combinations: int
+    beam_pruned: bool
+    depth_limited: bool
+
+
+class WaveProofGraph:
+    """Observation-local DAG of fully evaluated recursive grammar cells.
+
+    A cell's dependencies and its own logical search cost are retained
+    separately. Replaying a proof walks dependencies in their original order
+    and charges only cells not yet present in the current logical search.
+    This preserves finite budgets, candidate ordering and coverage reports.
+    The graph owns one immutable chart, not a moving or revised chart.
+    """
+    def __init__(self, bars, max_cells=4096, max_weight=8*1024**2):
+        self.bars = bars
+        self.cells = {}
+        self.max_cells = max_cells
+        self.max_weight = max_weight
+        self.weight = 0
+        self.replayed = 0
+
+    def put(self, key, proof):
+        if key in self.cells:
+            return
+        # Nodes reference child proofs; charge their direct endpoint/metadata
+        # containers and the dependency keys, not repeated recursive copies.
+        weight = 256 + 64*len(key[-1]) + 128*len(proof.dependencies) + 2048*len(proof.nodes)
+        if len(self.cells) < self.max_cells and self.weight + weight <= self.max_weight:
+            self.cells[key] = proof
+            self.weight += weight
+
+
 def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True, beam_width=4,
                        confirmed_lattice=None, confirmed_events=None, event_coordinates=None, event_indices=None,
-                       interior_events=None, lattice_radius=1, max_depth=None):
+                       interior_events=None, lattice_radius=1, max_depth=None, proof_graph=None):
     """Search coherent trees on a shared fine-pivot lattice, not independent labels.
 
     ``budget`` may be an int or a shared ``SearchBudget``; a shared budget is
@@ -489,6 +528,11 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     prices = tuple(units(p) for p in exact_prices)
     bar_indices = tuple(p.index for p in pivots)
     exhausted=False
+    graph = proof_graph if proof_graph is not None and proof_graph.bars is bars else None
+    frames = []
+    # A graph is local to a declared immutable observation. Include exact
+    # pivot metadata and parser options in every interval identity.
+    lattice = tuple((p.index, p.price, p.high, p.confirmed_at) for p in pivots) if graph is not None else ()
     @lru_cache(maxsize=8192)
     def own_score(kind, indices, subtype, child_families):
         points=[pivots[i] for i in indices]
@@ -593,6 +637,8 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         order=beam_rank(identity,result["status"],score)
         if len(best)>=beam_width:
             beam_pruned=True
+            if frames:
+                frames[-1]["beam"] = True
             last_key,last=best[-1]
             if order>=beam_rank(last_key,last["status"],last["score"]):
                 return
@@ -604,18 +650,89 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     complete_cells = {}
     depth_limited = False
 
+    def local_key(kind,a,b,final,depth):
+        return (kind,a,b,final) if max_depth is None else (kind,a,b,final,depth)
+
+    def graph_key(kind,a,b,final,depth):
+        return (kind, final, None if max_depth is None else max_depth-depth,
+                beam_width, scale, lattice[a:b+1])
+
+    def replay(kind,a,b,final,depth):
+        # First construct a bounded transaction against the local memo.
+        # No global flags, counters or cells change until the cost fits.
+        pending = {}
+        p_cost = c_cost = 0
+        pruned = limited = False
+        remaining = budget - examined - combinations
+
+        def visit(kind,x,y,final,depth):
+            nonlocal p_cost,c_cost,pruned,limited
+            key = local_key(kind,x,y,final,depth)
+            if key in complete_cells or key in pending:
+                return True
+            proof = graph.cells.get(graph_key(kind,x,y,final,depth))
+            if proof is None:
+                return False
+            p_cost += proof.partitions
+            c_cost += proof.combinations
+            if p_cost+c_cost > remaining:
+                return False
+            for family,left,right,child_final,delta in proof.dependencies:
+                if not visit(family,x+left,x+right,child_final,depth+delta):
+                    return False
+            pending[key] = proof.nodes
+            pruned |= proof.beam_pruned
+            limited |= proof.depth_limited
+            return True
+
+        if visit(kind,a,b,final,depth):
+            return pending,p_cost,c_cost,pruned,limited
+        return None
+
     def parse(kind,a,b,final=True,depth=0):
-        # Depth changes a cell's result only when a depth limit is declared;
-        # keep the historical cross-depth sharing when it is not.
-        key = (kind,a,b,final) if max_depth is None else (kind,a,b,final,depth)
-        if key not in complete_cells:
+        nonlocal examined,combinations,beam_pruned,depth_limited
+        key = local_key(kind,a,b,final,depth)
+        # Record the dependency even if this invocation already has the
+        # child in its local memo. A later invocation may not have it.
+        parent = frames[-1] if frames else None
+        if parent is not None:
+            parent["deps"].setdefault((kind,a-parent["a"],b-parent["a"],final,depth-parent["depth"]), None)
+        if key in complete_cells:
+            return complete_cells[key]
+        if graph is None:
             cell = search_cell(kind,a,b,final,depth)
-            # A partially explored cell is diagnostic evidence only and must
-            # never be available as a memoized structural subproof.
             if not exhausted:
                 complete_cells[key] = cell
             return cell
-        return complete_cells[key]
+        before_p,before_c = examined,combinations
+        gkey = graph_key(kind,a,b,final,depth)
+        reused = replay(kind,a,b,final,depth) if gkey in graph.cells and not exhausted else None
+        if reused is not None:
+            pending,p_cost,c_cost,pruned,limited = reused
+            complete_cells.update(pending)
+            examined += p_cost
+            combinations += c_cost
+            beam_pruned |= pruned
+            depth_limited |= limited
+            graph.replayed += len(pending)
+            cell = complete_cells[key]
+        else:
+            frame = {"a":a,"depth":depth,"deps":{},"child_p":0,"child_c":0,"beam":False,"limited":False}
+            frames.append(frame)
+            try:
+                cell = search_cell(kind,a,b,final,depth)
+            finally:
+                frames.pop()
+            if not exhausted:
+                complete_cells[key] = cell
+                graph.put(gkey, _CellProof(cell,tuple(frame["deps"]),
+                          examined-before_p-frame["child_p"],
+                          combinations-before_c-frame["child_c"],
+                          frame["beam"],frame["limited"]))
+        if parent is not None:
+            parent["child_p"] += examined-before_p
+            parent["child_c"] += combinations-before_c
+        return cell
 
     def search_cell(kind,a,b,final,depth=0):
         nonlocal examined,combinations,exhausted,depth_limited
@@ -653,6 +770,8 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                     continue
                 if max_depth is not None and depth>=max_depth:
                     depth_limited=True
+                    if frames:
+                        frames[-1]["limited"] = True
                     continue
                 for template in templates:
                     choices=[]

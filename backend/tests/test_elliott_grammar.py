@@ -360,3 +360,29 @@ def test_incremental_partition_gate_matches_full_prefix_oracle():
             assert _partition_extension_possible(kind, prefix, prices[-1]) == expected
             if not expected:
                 break
+
+
+def test_shared_proof_dag_preserves_exact_budget_and_depth_across_overlapping_queries():
+    from datetime import date, timedelta
+    from random import Random
+    from app.indicators.elliott import endpoint_pivot_query, pivot_events
+    from app.indicators.elliott_grammar import parse_wave_grammar, FAMILIES
+
+    rng = Random(88)
+    bars = [{"date": (date(2025,1,1)+timedelta(days=i)).isoformat(),
+             "high": p+.1, "low": p-.1, "close":p}
+            for i in range(72) for p in [100+(-1)**i*rng.randrange(2,38)]]
+    events = list(pivot_events(bars,1))
+    query = endpoint_pivot_query(bars,events)
+    graph = query["proof_graph"]
+    independent = {k:v for k,v in query.items() if k!="proof_graph"}
+    def point(p):
+        return {"date":bars[p.index]["date"],"price":p.price}
+    for depth in (None,0,1):
+        for left,right in ((3,18),(3,18),(5,20),(3,18),(7,28),(3,18)):
+            for budget in (18000,1,47,700,18000):
+                kwargs = {"endpoint_query":(point(events[left]),point(events[right])),
+                          "families":FAMILIES,"budget":budget,"max_depth":depth}
+                assert parse_wave_grammar(bars,**kwargs,**query) == parse_wave_grammar(bars,**kwargs,**independent)
+    assert graph.replayed > 0
+    assert graph.weight <= graph.max_weight

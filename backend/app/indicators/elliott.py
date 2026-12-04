@@ -9,7 +9,7 @@ from datetime import datetime
 
 from app.indicators.theory_search_budget import SearchBudget
 from app.indicators.elliott_paths import reachable_paths
-from app.indicators.elliott_grammar import allowed_parent, axis_geometry_inputs, flat_b_deep_enough, geometry, geometry_inputs, geometry_prepared, parse_wave_grammar, projected_wave5_respects_wave3, swing_price_pair
+from app.indicators.elliott_grammar import WaveProofGraph, allowed_parent, axis_geometry_inputs, flat_b_deep_enough, geometry, geometry_inputs, geometry_prepared, parse_wave_grammar, projected_wave5_respects_wave3, swing_price_pair
 from app.indicators.elliott_active import active_projection, fibonacci_time_windows, projection_axis
 from app.indicators.elliott_degree import describe_degree
 from app.indicators.elliott_governance import govern_scenarios, projection_coverage
@@ -43,6 +43,7 @@ def endpoint_pivot_query(bars, events):
         return value.isoformat() if hasattr(value, "isoformat") else value
 
     return {"confirmed_lattice": (), "confirmed_events": events,
+            "proof_graph": WaveProofGraph(bars),
             "event_coordinates": {(date_label(bars[p.index]["date"]), p.price): p for p in events},
             "event_indices": [p.index for p in events]}
 
