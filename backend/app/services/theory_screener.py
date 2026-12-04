@@ -104,9 +104,18 @@ def submit(repo,request,on_submit):
                 handle.fail("扫描已取消",status_code=409)
                 return
             errors={}
-            rows=[screen_row(payload,cutoff) for _,_,payload in analyze_market(
+            rows=[]
+            for symbol,_,payload in analyze_market(
                 repo,symbols,(request.period,),now,cutoff,price_basis=request.price_basis,
-                bi_standard=request.bi_standard,on_error=lambda s,e:errors.__setitem__(s,e),screen_only=True,cancelled=handle.cancel_requested)]
+                bi_standard=request.bi_standard,on_error=lambda s,e:errors.__setitem__(s,e),screen_only=True,cancelled=handle.cancel_requested):
+                # Rows are kept incrementally: one bad payload must not
+                # discard the symbols already screened in this chunk.
+                try:
+                    rows.append(screen_row(payload,cutoff))
+                except MemoryError:
+                    raise
+                except Exception as exc:
+                    errors[symbol]=str(exc)
             if handle.cancel_requested():
                 handle.fail("扫描已取消",status_code=409)
                 return

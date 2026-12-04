@@ -71,6 +71,35 @@ def test_batch_isolates_an_invalid_security_in_the_analysis_phase(monkeypatch):
         list(analyze_market(repo, symbols, ("day",), now))
 
 
+def test_batch_isolates_non_input_engine_errors_with_typed_records(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services import three_theories as svc
+    from app.services.theory_batch import TheoryBatchError
+
+    symbols = ("600000.SH", "000001.SZ")
+    now = datetime(2025, 1, 24, 16, tzinfo=ZoneInfo("Asia/Shanghai"))
+    repo = SimpleNamespace(resolve_asset_type=lambda symbol: "stock",
+                           get_backtest_raw_daily=lambda *a, **k: pl.DataFrame())
+    monkeypatch.setattr(svc, "_prepare_history", lambda *args: None)
+
+    def calculate(repo, symbol, *args, **kwargs):
+        if symbol == symbols[0]:
+            raise RuntimeError("引擎内部故障")
+        return {"symbol": symbol}
+
+    monkeypatch.setattr(svc, "_analyze_three_theories", calculate)
+    records = []
+    actual = list(analyze_market(repo, symbols, ("day",), now,
+                                 on_error_record=records.append))
+    assert actual == [(symbols[1], "day", {"symbol": symbols[1]})]
+    assert len(records) == 1 and isinstance(records[0], TheoryBatchError)
+    assert records[0].as_dict() == {"symbol": symbols[0], "kind": "RuntimeError",
+                                    "error": "引擎内部故障"}
+    with pytest.raises(RuntimeError, match="引擎内部故障"):
+        list(analyze_market(repo, symbols, ("day",), now))
+
+
 def test_repository_reuses_unchanged_theory_partitions_and_replaces_revisions(tmp_path, monkeypatch):
     from app.repository import DataStore, KlineRepository
 

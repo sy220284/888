@@ -158,6 +158,7 @@ def execute_theory_scan(store,locked,directory,observer):
     count=0
     rows=[]
     index_rows=[]
+    scan_errors=[]
     eligible=[]
     total=len(spec.instruments)*len(spec.cutoffs)*len(spec.periods)
     with PortableSnapshotReader(store.path("inputs/"+locked.request.snapshot),snapshot_id=locked.snapshot_id) as reader:
@@ -177,7 +178,9 @@ def execute_theory_scan(store,locked,directory,observer):
             mapping={instrument.symbol:instrument for instrument in spec.instruments}
             for symbol,period,payload in analyze_market(repo,tuple(mapping),spec.periods,
                     datetime.combine(cutoff,CLOSE_READY,CN_TZ),cutoff,
-                    bi_standard=spec.bi_standard,price_basis=spec.price_basis,cancelled=observer.cancelled):
+                    bi_standard=spec.bi_standard,price_basis=spec.price_basis,cancelled=observer.cancelled,
+                    on_error_record=lambda record,cutoff=cutoff: scan_errors.append(
+                        {**record.as_dict(),"cutoff":cutoff.isoformat()})):
                 instrument=mapping[symbol]
                 if observer.cancelled(): raise JobError("CANCELLED","三理论研究已取消")
                 observer.progress(count,total,"theory_scan")
@@ -211,7 +214,7 @@ def execute_theory_scan(store,locked,directory,observer):
         raise JobError("RESOURCE_LIMIT","三理论结构索引超过大小限制")
     files.append(ArchiveFile(path=INDEX_PATH,sha256=sha256(index_raw).hexdigest(),size_bytes=len(index_raw),row_count=count))
     write("summary.json",{"kind":"theory_scan","index_version":INDEX_VERSION,"knowledge":spec.knowledge,"known_at":spec.known_at.isoformat() if spec.known_at else None,
-                          "snapshot_id":locked.snapshot_id,"observations":count,"rows":rows,
+                          "snapshot_id":locked.snapshot_id,"observations":count,"rows":rows,"errors":scan_errors,
                           "strategy_evidence_version":STRATEGY_EVIDENCE_VERSION})
     contents=TheoryScanContents(snapshot_id=locked.snapshot_id,bundle_id=locked.bundle_id,algorithm_sha256=locked.theory_code_sha256,
                                  request=spec,files=tuple(sorted(files,key=lambda f:f.path)),observations=count,index_version=INDEX_VERSION,

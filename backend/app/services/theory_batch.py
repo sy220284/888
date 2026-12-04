@@ -80,13 +80,39 @@ def _axes(prepared, end, periods):
             yield serialize(svc._aggregate(complete,"week",end,sessions))
 
 
+class TheoryBatchError(Exception):
+    """Typed per-symbol batch failure record (kind is the exception class name)."""
+
+    def __init__(self, symbol, kind, message):
+        super().__init__(message)
+        self.symbol = symbol
+        self.kind = kind
+        self.message = message
+
+    def as_dict(self):
+        return {"symbol": self.symbol, "kind": self.kind, "error": self.message}
+
+
 def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw", bi_standard="81",
-                   chunk_size=CHUNK_SIZE, cancelled=None, on_error=None, screen_only=False):
+                   chunk_size=CHUNK_SIZE, cancelled=None, on_error=None, on_error_record=None,
+                   screen_only=False):
+    def report(symbol, exc):
+        if on_error is None and on_error_record is None:
+            raise exc
+        if on_error is not None:
+            on_error(symbol, str(exc))
+        if on_error_record is not None:
+            on_error_record(TheoryBatchError(symbol, type(exc).__name__, str(exc)))
     """Bounded matrix batches; deterministic symbol/period order; no future data.
 
     Structural state machines remain independent per security. Missing data
     remains missing. The packed feature matrix does not interpolate calendar
-    gaps. Caller may explicitly collect data errors; engine failures propagate.
+    gaps. When the caller supplies ``on_error``, every per-symbol failure
+    (input errors and analysis exceptions alike) is reported and the batch
+    continues with the remaining symbols; ``on_error`` keeps its legacy
+    ``(symbol, message)`` string contract, while ``on_error_record``
+    additionally receives a typed :class:`TheoryBatchError`. Process-level
+    failures (MemoryError and other BaseExceptions) always propagate.
     """
     symbols=tuple(symbols)
     periods=tuple(periods)
@@ -113,10 +139,10 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
             try:
                 prepared=svc._prepare_history(chunk,symbol,start,end,calendar_now,price_basis)
                 histories[symbol]=prepared
-            except TheoryInputError as exc:
-                if on_error is None:
-                    raise
-                on_error(symbol,str(exc))
+            except MemoryError:
+                raise
+            except Exception as exc:
+                report(symbol, exc)
         # The matrix consumes the iterator only if a cold structure needs a
         # price feature. A wholly cached scan never builds chart axes.
         charts=(chart for prepared in histories.values() for chart in _axes(prepared,end,periods))
@@ -133,9 +159,9 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
                                 chunk, symbol, period, now, as_of, bi_standard=bi_standard,
                                 price_basis=price_basis, prepared=histories[symbol], screen_only=screen_only,
                             )
-                        except TheoryInputError as exc:
-                            if on_error is None:
-                                raise
-                            on_error(symbol, str(exc))
+                        except MemoryError:
+                            raise
+                        except Exception as exc:
+                            report(symbol, exc)
                             break
                         yield symbol, period, payload
