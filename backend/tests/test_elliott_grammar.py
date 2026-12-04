@@ -183,7 +183,7 @@ def test_interrupted_grammar_cell_never_joins_structural_candidate_list(monkeypa
     # drive the actual pivot, recurrence, budget and output paths. Endpoint
     # rejection equivalence is covered independently below.
     monkeypatch.setattr(elliott_grammar, "_partition_endpoint_possible", lambda *args: True)
-    monkeypatch.setattr(elliott_grammar, "_partition_prefix_possible", lambda *args: True)
+    monkeypatch.setattr(elliott_grammar, "_partition_extension_possible", lambda *args: True)
     monkeypatch.setattr(elliott_grammar, "_geometry_cached", lambda *args: {
         "status": "geometry_pass", "subtype": "regular", "direction": "up",
     })
@@ -264,7 +264,7 @@ def test_prefix_branch_pruning_never_rejects_geometry_survivors():
                 if grammar.geometry(family, prices)["status"] == "invalid":
                     continue
                 for size in range(2, count+1):
-                    assert grammar._partition_prefix_possible(family, prices[:size], prices[-1])
+                    assert grammar._partition_extension_possible(family, prices[:size], prices[-1])
 
 
 def test_branch_and_bound_retains_exact_finite_budget_outputs(monkeypatch):
@@ -283,7 +283,7 @@ def test_branch_and_bound_retains_exact_finite_budget_outputs(monkeypatch):
         ])
     budgets = (1, 47, 700, 18000)
     optimized = [[grammar.parse_wave_grammar(bars,budget=n) for n in budgets] for bars in fixtures]
-    monkeypatch.setattr(grammar, "_partition_prefix_possible", lambda *args: True)
+    monkeypatch.setattr(grammar, "_partition_extension_possible", lambda *args: True)
     reference = [[grammar.parse_wave_grammar(bars,budget=n) for n in budgets] for bars in fixtures]
     assert optimized == reference
 
@@ -309,6 +309,8 @@ def _prefix_oracle(kind, prefix, terminal):
     every completion below it; it never certifies a shape. The complete
     endpoint and OHLC oracles still check every surviving partition.
     """
+    from itertools import pairwise
+
     if len(prefix) < 2:
         return True
     sign = 1 if prefix[1] > prefix[0] else -1
