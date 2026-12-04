@@ -205,3 +205,40 @@ def test_displayed_developing_wave5_targets_obey_completed_geometry():
     assert [row["ratio"] for row in targets] == [0.618, 1.]
     assert all(geometry("I", [*prices, row["price"]])["status"] == "geometry_pass"
                for row in targets)
+
+
+def test_endpoint_gate_never_discards_exact_geometry():
+    from random import Random
+    from itertools import pairwise
+    from app.indicators.elliott_grammar import _partition_endpoint_possible, FAMILIES, child_templates
+    rng = Random(23107)
+    for kind in FAMILIES:
+        for count in (3, 5):
+            if not child_templates(kind, count):
+                continue
+            for _ in range(350):
+                prices = [rng.randrange(100, 200)]
+                direction = rng.choice((-1, 1))
+                for i in range(count):
+                    prices.append(prices[-1] + direction * (-1)**i * rng.randrange(1, 30))
+                times = [0]
+                for _ in range(count):
+                    times.append(times[-1] + rng.randrange(1, 8))
+                extrema = [(min(a,b) - rng.randrange(0,4), max(a,b) + rng.randrange(0,4))
+                           for a,b in pairwise(prices)]
+                if not _partition_endpoint_possible(kind, prices):
+                    assert geometry(kind, prices, times, extrema)["status"] == "invalid"
+
+
+def test_endpoint_gate_preserves_recursive_tree_and_budget(monkeypatch):
+    from datetime import date, timedelta
+    from random import Random
+    from app.indicators import elliott_grammar as grammar
+    rng = Random(516)
+    prices = [100 + (1 if i % 2 else -1) * rng.randrange(5, 35) for i in range(80)]
+    bars = [{"date": (date(2025, 1, 1) + timedelta(days=i)).isoformat(),
+             "high": p + .1, "low": p - .1, "close": p} for i,p in enumerate(prices)]
+    optimized = [grammar.parse_wave_grammar(bars, budget=n) for n in (700, 18000)]
+    monkeypatch.setattr(grammar, "_partition_endpoint_possible", lambda kind, points: True)
+    reference = [grammar.parse_wave_grammar(bars, budget=n) for n in (700, 18000)]
+    assert optimized == reference

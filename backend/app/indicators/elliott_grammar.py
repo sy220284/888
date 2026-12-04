@@ -291,6 +291,38 @@ def _geometry_cached(kind, prices, times=None, extrema=None):
             "running_triangle":kind=="T" and q[2]<q[0]}
 
 
+def _partition_endpoint_possible(kind, p):
+    """Necessary endpoint inequalities, before expensive full-OHLC validation.
+
+    This is only a rejection gate for parser partitions of supported lengths.
+    Every retained partition still passes exact geometry including intervening
+    extremes; a rejected partition consumes the same search budget as before.
+    """
+    direction = 1 if p[1] > p[0] else -1
+    if kind in ("I", "L", "E"):
+        # Each interval includes both endpoints, hence these failures can
+        # never be repaired by any intervening high or low.
+        if (direction * (p[2] - p[0]) <= 0 or direction * (p[4] - p[2]) <= 0
+                or direction * (p[3] - p[1]) <= 0):
+            return False
+        if kind == "I" and direction * (p[4] - p[1]) <= 0:
+            return False
+        return _wave3_exceeds_peer(p)
+    if kind == "Z":
+        return direction * (p[2] - p[0]) > 0
+    if kind == "F":
+        return _flat_b_depth_ok(abs(p[1] - p[0]), abs(p[2] - p[1]))
+    if kind == "T":
+        if direction * (p[5] - p[0]) <= 0:
+            return False
+        q1, q2, q3, q4, q5 = (direction * value for value in p[1:])
+        return ((q3 < q1 and q2 <= q4 < q5 < q3)
+                or (q3 > q1 and q4 < q2 and q5 > q3))
+    if kind in ("MZ", "CMB"):
+        return direction * (p[-1] - p[0]) > 0
+    raise ValueError("未知浪型分区")
+
+
 def validate_pattern(kind, prices, children, parent_role=None, times=None, extrema=None, final=True):
     result=geometry(kind,prices,times,extrema)
     if result["status"]=="invalid":
@@ -428,16 +460,22 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                 max(prices[a], prices[b], units(_exact_price(hi))))
 
     @lru_cache(maxsize=8192)
+    def partition_prices(indices):
+        return tuple(prices[i] for i in indices)
+
+    @lru_cache(maxsize=8192)
     def partition_coordinates(indices):
-        # Families sharing a partition must use precisely the same immutable
-        # price/interval coordinates. No search step or budget charge is skipped.
+        # Construct full interval coordinates only for endpoint-feasible
+        # partitions. Families share identical immutable price evidence.
         start = bar_indices[indices[0]]
-        return (tuple(prices[i] for i in indices),
-                tuple(bar_indices[i] - start for i in indices),
+        return (tuple(bar_indices[i] - start for i in indices),
                 tuple(interval(a, b) for a, b in pairwise(indices)))
 
     def check_geometry(kind, indices):
-        points, times, extrema = partition_coordinates(indices)
+        points = partition_prices(indices)
+        if not _partition_endpoint_possible(kind, points):
+            return None
+        times, extrema = partition_coordinates(indices)
         return _geometry_cached(kind, points, times if kind in ("T", "L", "E") else None, extrema)
 
     @lru_cache(maxsize=4096)
@@ -514,7 +552,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                     return kept()
                 examined+=1
                 result=check_geometry(kind, indices)
-                if result["status"] not in ("geometry_pass","review_only"):
+                if result is None or result["status"] not in ("geometry_pass","review_only"):
                     continue
                 if b-a==count:
                     if kind not in ("MZ","CMB"):
