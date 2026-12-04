@@ -3,10 +3,12 @@ from datetime import date
 from itertools import pairwise
 
 from app.indicators.elliott import pivot_events
-from app.indicators.elliott_degree import combination_degree_accounting
+from app.indicators.elliott_degree import (
+    combination_degree_accounting,
+    degree_index_for,
+    wave_label,
+)
 from app.indicators.elliott_grammar import child_templates, compound_identity, parse_wave_grammar
-
-
 from app.indicators.theory_search_budget import SearchBudget
 
 
@@ -99,6 +101,29 @@ def _best_children(parent, templates, choices, proofs, limit):
     return (best[2] if best else None), examined, False
 
 
+_MOTIVE_FAMILIES = ("I", "L", "E")
+_CORRECTIVE_FAMILIES = ("Z", "F", "T")
+
+
+def _leg_segment(family, leg_index, degree_index, roles):
+    """Path segment naming one leg of a parent structure at its degree.
+
+    Combination components are named by role (W/X/Y...), motive legs by
+    the degree's motive notation and corrective legs by its letters, all
+    via elliott_degree.wave_label.  None when the leg cannot be named, so
+    callers leave the path absent instead of inventing one.
+    """
+    if family in ("MZ", "CMB"):
+        return roles[leg_index] if roles and leg_index < len(roles) else None
+    if degree_index is None:
+        return None
+    if family in _MOTIVE_FAMILIES:
+        return wave_label(degree_index, leg_index + 1)
+    if family in _CORRECTIVE_FAMILIES:
+        return wave_label(degree_index, leg_index + 1, corrective=True)
+    return None
+
+
 def reconcile_period(parent, period, daily_bars, searcher=None, *, mapped=None, finer_proof=None, final=True,
                      combination_budget=512, shared_budget=None):
     """Attempt exact direct-child coverage of one declared coarse candidate."""
@@ -160,8 +185,21 @@ def reconcile_period(parent, period, daily_bars, searcher=None, *, mapped=None, 
             result.update(status="budget_exhausted", reason="child_combination_budget_exhausted", bounded=True)
             return result
         if children is not None:
-            for leg, child in zip(result["legs"],children,strict=True):
+            # The parent's own degree anchors its leg labels; a parent that
+            # itself carries a proven path contributes it as the prefix, so
+            # paths compose down the month -> week -> day chain.  A parent
+            # with no known ancestors starts the path at its own legs.
+            parent_degree = (parent.get("wave_degree") or {}).get("index")
+            if parent_degree is None:
+                parent_degree = degree_index_for(period)
+            prefix = parent.get("wave_path") if isinstance(parent.get("wave_path"), str) else None
+            roles = result.get("child_roles")
+            for index, (leg, child) in enumerate(zip(result["legs"], children, strict=True)):
                 leg["chosen"] = child
+                segment = _leg_segment(parent["family"], index, parent_degree, roles)
+                if segment is not None:
+                    leg["wave_path"] = f"{prefix}-{segment}" if prefix else segment
+                    leg["wave_path_basis"] = "reconciled"
                 if finer_proof is not None:
                     leg["finer_proof"] = proofs[id(child)]
             result["confirmed_at"] = max([result["confirmed_at"], *[c["confirmed_at"] for c in children]])
@@ -303,7 +341,12 @@ def reconcile_month_through_weeks(candidates, daily_bars, weekly_bars, budget=24
     def finer_proof(candidate, final):
         proof = reconcile_period(candidate, "week", daily_bars, searcher=day_search, final=final, shared_budget=day_budget,
                                  mapped=source_endpoints(candidate,"week",daily_bars,groups=daily_by_week))
-        return {key: proof[key] for key in ("status", "reason", "confirmed_at", "bounded", "endpoints")}
+        kept = {key: proof[key] for key in ("status", "reason", "confirmed_at", "bounded", "endpoints")}
+        # Day-leg paths are relative to this weekly child here; the caller
+        # prefixes them with the weekly leg's own month-level path once the
+        # winning weekly child is known.
+        kept["leg_wave_paths"] = [leg.get("wave_path") for leg in proof.get("legs", [])]
+        return kept
 
     evaluated = []
     for index, parent in enumerate(candidates):
@@ -326,6 +369,11 @@ def reconcile_month_through_weeks(candidates, daily_bars, weekly_bars, budget=24
                 point["date"] = group["date"]
         evidence = reconcile_period(parent, "month", weekly_bars, searcher=week_search,
                                     mapped=mapped, finer_proof=finer_proof, shared_budget=week_budget)
+        for leg in evidence["legs"]:
+            proof = leg.get("finer_proof")
+            if proof and leg.get("wave_path") and proof.get("leg_wave_paths"):
+                proof["leg_wave_paths"] = [
+                    f"{leg['wave_path']}-{sub}" if sub else None for sub in proof["leg_wave_paths"]]
         proofs = [leg["finer_proof"] for leg in evidence["legs"] if leg.get("finer_proof")]
         verified = sum(proof["status"] == "exact_direct_children" for proof in proofs)
         complete = bool(proofs) and verified == len(evidence["legs"])

@@ -4,9 +4,27 @@ Adapted to 888's developing-wave targets; no inferred exact cross-period endpoin
 """
 from datetime import date, timedelta
 
-from app.indicators.elliott_degree import describe_degree
+from app.indicators.elliott_degree import degree_index_for, describe_degree, wave_label
 
 MOTIVE = {"五浪推动", "失败五浪", "失败五浪候选", "倾斜三角", "推动浪进行中"}
+
+
+def _context_segment(context: dict, period: str) -> str | None:
+    """Path segment for the parent leg a context places children inside.
+
+    The leg is named at the parent period's degree: numeric legs keep the
+    degree's motive notation (waves 2 and 4 included), leg C is the third
+    corrective position.  None when the leg cannot be named.
+    """
+    index = degree_index_for(period)
+    leg = context.get("parent_leg")
+    if index is None or leg is None:
+        return None
+    if leg == "C":
+        return wave_label(index, 3, corrective=True)
+    if leg.isdigit():
+        return wave_label(index, int(leg))
+    return None
 
 
 def derive_context(candidate: dict, period: str) -> dict | None:
@@ -88,9 +106,11 @@ def top_down_analysis(period_counts: dict[str, list[dict]]) -> dict:
     """Coarse-to-fine hypothesis chain; contradictions start a local context."""
     parent = None
     parent_period = None
+    path_prefix = None
     counts, links = [], []
     for period in ("month", "week", "day"):
         candidates = period_counts[period]
+        ranked = []
         if parent is not None:
             ranked, verdict, reason = constrain_candidates(parent, candidates)
             links.append({"parent": parent_period, "child": period, "verdict": verdict, "reason": reason,
@@ -103,12 +123,28 @@ def top_down_analysis(period_counts: dict[str, list[dict]]) -> dict:
                          0 if candidates else None)
         candidate = candidates[index] if index is not None else None
         imposed = derive_context(candidate, period) if candidate is not None else None
-        counts.append({"period": period, "candidate_index": index,
-                       "wave_degree": describe_degree(period),
-                       "pattern": candidate["pattern"] if candidate else None,
-                       "direction": candidate.get("forecast_direction",candidate["direction"]) if candidate else None,
-                       "status": candidate["status"] if candidate else "证据不足",
-                       "points": candidate["points"] if candidate else [],
-                       "imposed_context": imposed})
+        count = {"period": period, "candidate_index": index,
+                 "wave_degree": describe_degree(period),
+                 "pattern": candidate["pattern"] if candidate else None,
+                 "direction": candidate.get("forecast_direction",candidate["direction"]) if candidate else None,
+                 "status": candidate["status"] if candidate else "证据不足",
+                 "points": candidate["points"] if candidate else [],
+                 "imposed_context": imposed}
+        # A count placed inside a parent leg by the constraint pass carries
+        # the chain of legs containing it (basis "parent_context": the
+        # parent leg is confirmed context, not proven child coverage).
+        # A root count, or one a contradiction restarted as a local
+        # context, has no known parent and gets no path; it also resets
+        # the prefix so its own children start a fresh chain.
+        wave_path = None
+        if parent is not None and ranked:
+            segment = _context_segment(parent, parent_period)
+            if segment is not None:
+                wave_path = f"{path_prefix}-{segment}" if path_prefix else segment
+        if wave_path is not None:
+            count["wave_path"] = wave_path
+            count["wave_path_basis"] = "parent_context"
+        counts.append(count)
+        path_prefix = wave_path
         parent, parent_period = imposed, period
     return {"counts": counts, "links": links, "scope": "coarse_to_fine_hypothesis_consistency"}
