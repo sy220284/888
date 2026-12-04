@@ -345,45 +345,45 @@ def _partition_endpoint_possible(kind, p):
     raise ValueError("未知浪型分区")
 
 
-def _partition_prefix_possible(kind, prefix, terminal):
-    """Necessary hard-rule constraints on a partial endpoint assignment.
+def _partition_extension_possible(kind, prefix, terminal):
+    """Check only the new endpoint of a previously admitted prefix.
 
-    The terminal is fixed before partitioning. A rejected prefix eliminates
-    every completion below it; it never certifies a shape. The complete
-    endpoint and OHLC oracles still check every surviving partition.
+    The caller descends only after this gate succeeds, and a terminal is
+    fixed throughout one partition search. Earlier inequalities therefore
+    remain true. All surviving complete partitions still undergo the same
+    exact endpoint and full-OHLC checks and logical budget accounting.
     """
-    if len(prefix) < 2:
+    size = len(prefix)
+    if size < 2:
         return True
     sign = 1 if prefix[1] > prefix[0] else -1
-    q = tuple(sign*p for p in prefix)
-    end = sign*terminal
-    if any((b-a)*(-1 if i%2 else 1) <= 0 for i,(a,b) in enumerate(pairwise(q))):
+    if (prefix[-1] - prefix[-2]) * sign * (1 if size % 2 == 0 else -1) <= 0:
         return False
-    size = len(q)
+    if size == 2:
+        return kind not in ("T", "MZ", "CMB") or (terminal - prefix[0]) * sign > 0
     if kind in ("I", "L", "E"):
-        if size >= 3 and q[2] <= q[0]:
-            return False
-        if size >= 4 and q[3] <= q[1]:
-            return False
-        if size >= 5 and (q[4] <= q[2] or kind == "I" and q[4] <= q[1]):
-            return False
-    elif kind == "Z" and size >= 3:
-        return q[2] > q[0]
-    elif kind == "F" and size >= 3:
-        return _flat_b_depth_ok(q[1]-q[0], q[1]-q[2])
+        if size == 3:
+            return (prefix[2] - prefix[0]) * sign > 0
+        if size == 4:
+            return (prefix[3] - prefix[1]) * sign > 0
+        if size == 5:
+            return ((prefix[4] - prefix[2]) * sign > 0
+                    and (kind != "I" or (prefix[4] - prefix[1]) * sign > 0))
+    elif kind == "Z" and size == 3:
+        return (prefix[2] - prefix[0]) * sign > 0
+    elif kind == "F" and size == 3:
+        return _flat_b_depth_ok((prefix[1] - prefix[0]) * sign,
+                               (prefix[1] - prefix[2]) * sign)
     elif kind == "T":
-        if end <= q[0]:
-            return False
-        if size >= 4:
-            if q[3] == q[1]:
-                return False
-            contracting = q[3] < q[1]
-            if not (end < q[3] if contracting else end > q[3]):
-                return False
-            if size >= 5 and not (q[2] <= q[4] < end if contracting else q[4] < q[2]):
-                return False
-    elif kind in ("MZ", "CMB"):
-        return end > q[0]
+        if size == 4:
+            direction = (prefix[3] - prefix[1]) * sign
+            end_gap = (terminal - prefix[3]) * sign
+            return end_gap < 0 if direction < 0 else direction > 0 and end_gap > 0
+        if size == 5:
+            change = (prefix[4] - prefix[2]) * sign
+            if (prefix[3] - prefix[1]) * sign < 0:
+                return change >= 0 and (terminal - prefix[4]) * sign > 0
+            return change < 0
     return True
 
 
@@ -567,7 +567,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             if not count:
                 continue
             partial=(*prefix,mid)
-            if not _partition_prefix_possible(kind, partition_prices(partial), prices[b]):
+            if not _partition_extension_possible(kind, partition_prices(partial), prices[b]):
                 yield None,count
                 continue
             yield from partitions(kind,mid,b,n-1,min_leg,prefix)

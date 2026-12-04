@@ -300,3 +300,61 @@ def test_short_decimal_pivot_lattice_preserves_insufficient_evidence():
         assert result["pivot_count"] == n
         assert not result["candidates"]
         assert result["partitions_examined"] == 0
+
+
+def _prefix_oracle(kind, prefix, terminal):
+    """Necessary hard-rule constraints on a partial endpoint assignment.
+
+    The terminal is fixed before partitioning. A rejected prefix eliminates
+    every completion below it; it never certifies a shape. The complete
+    endpoint and OHLC oracles still check every surviving partition.
+    """
+    if len(prefix) < 2:
+        return True
+    sign = 1 if prefix[1] > prefix[0] else -1
+    q = tuple(sign*p for p in prefix)
+    end = sign*terminal
+    if any((b-a)*(-1 if i%2 else 1) <= 0 for i,(a,b) in enumerate(pairwise(q))):
+        return False
+    size = len(q)
+    if kind in ("I", "L", "E"):
+        if size >= 3 and q[2] <= q[0]:
+            return False
+        if size >= 4 and q[3] <= q[1]:
+            return False
+        if size >= 5 and (q[4] <= q[2] or kind == "I" and q[4] <= q[1]):
+            return False
+    elif kind == "Z" and size >= 3:
+        return q[2] > q[0]
+    elif kind == "F" and size >= 3:
+        return (q[1]-q[0] > 0 and 10*(q[1]-q[2]) >= 9*(q[1]-q[0]))
+    elif kind == "T":
+        if end <= q[0]:
+            return False
+        if size >= 4:
+            if q[3] == q[1]:
+                return False
+            contracting = q[3] < q[1]
+            if not (end < q[3] if contracting else end > q[3]):
+                return False
+            if size >= 5 and not (q[2] <= q[4] < end if contracting else q[4] < q[2]):
+                return False
+    elif kind in ("MZ", "CMB"):
+        return end > q[0]
+    return True
+
+
+def test_incremental_partition_gate_matches_full_prefix_oracle():
+    from random import Random
+    from app.indicators.elliott_grammar import _partition_extension_possible
+
+    rng = Random(9)
+    for _ in range(50000):
+        prices = [rng.randrange(1, 100)*10**12+rng.randrange(5) for i in range(6)]
+        kind = rng.choice(("I", "L", "E", "Z", "F", "T", "MZ", "CMB"))
+        for size in range(2, 6):
+            prefix = tuple(prices[:size])
+            expected = _prefix_oracle(kind, prefix, prices[-1])
+            assert _partition_extension_possible(kind, prefix, prices[-1]) == expected
+            if not expected:
+                break
