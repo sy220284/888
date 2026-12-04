@@ -48,12 +48,15 @@ def _cache_unavailable(exc):
     _CACHE_RETRY_AT = now + 30.0
 
 
-def daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard):
+def daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard, *, period="day", final_segments=None):
     root = getattr(getattr(repo, "store", None), "data_dir", None)
     if root is None or monotonic() < _CACHE_RETRY_AT:
-        return chan_f1.analyze_f1(inputs, standard)
+        return chan_f1.analyze_f1(inputs, standard, final_segments)
     try:
-        key = json.dumps([_version(), symbol, price_basis, standard], separators=(",", ":"))
+        identity = [_version(), symbol, price_basis, standard]
+        if period != "day":
+            identity.append(period)
+        key = json.dumps(identity, separators=(",", ":"))
         with closing(_open(root)) as connection:
             row = connection.execute("SELECT data,digest FROM checkpoints WHERE key=?", (key,)).fetchone()
         checkpoint = {}
@@ -67,7 +70,7 @@ def daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard):
                 logger.warning("F1 checkpoint checksum mismatch; rebuilding %s", symbol)
     except (OSError, sqlite3.Error, ValueError) as exc:
         _cache_unavailable(exc)
-        return chan_f1.analyze_f1(inputs, standard)
+        return chan_f1.analyze_f1(inputs, standard, final_segments)
 
     # Keep analysis outside the cache exception handler and SQLite transaction.
     result = chan_f1.analyze_f1(inputs, standard, checkpoint=checkpoint)
@@ -87,4 +90,28 @@ def daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard):
                             connection.execute("DELETE FROM checkpoints WHERE key=?", (old_key,))
         except (OSError, sqlite3.Error, ValueError) as exc:
             _cache_unavailable(exc)
+    return result
+
+
+
+# Small, process-wide Gann states. The swing routine verifies the actual
+# prefix (including outside-bar order) before reusing its state.
+from collections import OrderedDict
+from threading import Lock
+from copy import deepcopy
+_SWINGS = OrderedDict()
+_SWING_LOCK = Lock()
+
+
+def cached_gann_swing(bars, reversal, identity, orders=None):
+    from app.indicators.gann import gann_swing_indicator
+    key = (*identity, reversal)
+    with _SWING_LOCK:
+        checkpoint = deepcopy(_SWINGS.get(key, {}))
+    result = gann_swing_indicator(bars, reversal, orders, checkpoint=checkpoint)
+    with _SWING_LOCK:
+        _SWINGS[key] = checkpoint
+        _SWINGS.move_to_end(key)
+        while len(_SWINGS) > 512:
+            _SWINGS.popitem(last=False)
     return result

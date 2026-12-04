@@ -1,0 +1,126 @@
+"""Closed-session market screening using the same production theory service."""
+from datetime import date,timedelta
+from pathlib import Path
+from typing import Literal
+
+import polars as pl
+from pydantic import BaseModel,Field,model_validator
+from app.market_time import cn_now
+from app.repository import daily_dirname
+from app.services import daily_health, strategy_run_queue
+from app.services.daily_trade_status import _path as status_path
+from app.services.engine_jobs.theory_index import direction_value
+from app.services.shared_work import WorkBusyError
+from app.services.theory_batch import analyze_market,CHUNK_SIZE
+from app.services.theory_structure_store import code_version
+from app.services.today_research import closed_through
+from app.services.three_theories import theory_response_section
+from tivelo_data.legacy.repository_files import date_partition_files
+
+
+class TheoryScreenRequest(BaseModel):
+    asset_type:Literal["stock","etf"]="stock"
+    as_of:date|None=None
+    period:Literal["day","week","month"]="day"
+    price_basis:Literal["raw","qfq","hfq"]="qfq"
+    bi_standard:Literal["81","106","2007-09-18"]="81"
+    symbols:list[str]|None=Field(default=None,max_length=10000)
+
+    @model_validator(mode="after")
+    def valid(self):
+        import re
+        if self.symbols is not None and (not self.symbols or len(set(self.symbols))!=len(self.symbols) or
+            any(not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)",s) for s in self.symbols)):
+            raise ValueError("证券列表须为唯一、带交易所的六位代码")
+        return self
+
+
+def source_identity(repo,asset,cutoff,basis):
+    root=Path(repo.store.data_dir)
+    daily_health.assert_usable(root,asset,end=cutoff)
+    files=date_partition_files(root/daily_dirname(asset),(cutoff-timedelta(days=9000)).replace(day=1),cutoff)
+    other=[status_path(root)]
+    if basis!="raw":
+        other.append(root/("adj_factor_etf" if asset=="etf" else "adj_factor")/"all.parquet")
+    def identity(path):
+        path=Path(path)
+        try:
+            st=path.stat()
+        except FileNotFoundError:
+            return str(path),None
+        return str(path),st.st_size,st.st_mtime_ns,st.st_ino
+    return (code_version(),daily_health.revision(root,asset),tuple(identity(p) for p in [*sorted(files),*other]))
+
+
+def screen_row(payload,cutoff):
+    summary=theory_response_section(payload,"summary")
+    row={"symbol":payload["symbol"],"period":payload["period"],
+         "latest_bar":payload["latest_bar"],"coverage":payload["daily_coverage"]["status"],
+         "calendar_prefix_unverified":payload["daily_coverage"]["calendar_prefix_unverified"],
+         "f1_count":summary["overview"]["f1_count"],"elliott_count":summary["overview"]["elliott_count"],
+         "cross_status":summary["overview"]["cross_status"]}
+    for theory in ("chan","elliott","gann"):
+        row[theory]=direction_value(payload,theory,cutoff)
+    return row
+
+
+def submit(repo,request,on_submit):
+    now=cn_now()
+    cutoff=request.as_of
+    if cutoff is None:
+        from app.services.today_research import expected_day
+        cutoff=expected_day(now)
+    if cutoff is None or cutoff>closed_through(now):
+        raise ValueError("缺少可确认的已收盘交易日期")
+    root=str(Path(repo.store.data_dir).resolve())
+    asset=request.asset_type
+    version=source_identity(repo,asset,cutoff,request.price_basis)
+    # Historical universe is taken from the actual cutoff partition, never
+    # the current listing list. No-data and suspended symbols are disclosed.
+    frame=repo.get_backtest_raw_daily([],cutoff,cutoff,asset_type=asset,include_volume=True)
+    observed=sorted(set(frame["symbol"].to_list()))
+    if request.symbols is not None:
+        allowed=set(observed)
+        observed=[symbol for symbol in request.symbols if symbol in allowed]
+        absent=sorted(set(request.symbols)-allowed)
+    else:
+        absent=[]
+    if not observed:
+        raise ValueError("所选收盘日没有可分析证券")
+    # Separate family key avoids accidentally exposing a regular strategy task.
+    key=("theory-screen",root,asset,cutoff.isoformat(),request.period,request.price_basis,
+         request.bi_standard,tuple(observed),tuple(absent),version)
+    chunks=[observed[i:i+CHUNK_SIZE] for i in range(0,len(observed),CHUNK_SIZE)]
+    ids=[str(i) for i in range(len(chunks))]
+    def job(handle):
+        def check():
+            if source_identity(repo,asset,cutoff,request.price_basis)!=version:
+                raise WorkBusyError("扫描期间行情、复权或停牌凭证发生更新，请重新扫描")
+        check()
+        for sid,symbols in zip(ids,chunks,strict=True):
+            errors={}
+            rows=[screen_row(payload,cutoff) for _,_,payload in analyze_market(
+                repo,symbols,(request.period,),now,cutoff,price_basis=request.price_basis,
+                bi_standard=request.bi_standard,on_error=lambda s,e:errors.__setitem__(s,e))]
+            # Publish only after verifying the captured input version.
+            check()
+            handle.complete(sid,{"as_of":cutoff.isoformat(),"total":len(observed)+len(absent),
+                                 "rows":rows,"errors":errors,"absent":absent if sid=="0" else []})
+    handle=strategy_run_queue.MANAGER.get_or_submit(key,ids,job,reuse_completed_ms=300000,
+        source_version=version,on_submit=on_submit)
+    return {"task_id":handle.id,"as_of":cutoff.isoformat(),"total":len(observed)+len(absent)}
+
+
+def result(repo,task_id):
+    root=str(Path(repo.store.data_dir).resolve())
+    snapshot=strategy_run_queue.MANAGER.scoped_snapshot(task_id,("theory-screen",root))
+    if snapshot is None:
+        return None
+    chunks=list(snapshot["results"].values())
+    return {"task_id":task_id,"as_of":chunks[0]["as_of"] if chunks else None,
+            "total":chunks[0]["total"] if chunks else None,
+            "rows":[row for chunk in chunks for row in chunk["rows"]],
+            "errors":{symbol:error for chunk in chunks for symbol,error in chunk["errors"].items()},
+            "absent":[symbol for chunk in chunks for symbol in chunk["absent"]],
+            "complete":snapshot["done"] and not snapshot["error"],
+            "done":snapshot["done"],"error":snapshot["error"]}

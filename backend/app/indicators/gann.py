@@ -282,6 +282,7 @@ def price_time_squares(
 
 def gann_swing_indicator(
     bars: Sequence[dict], reversal_days: int, outside_orders: dict[str, str] | None = None,
+    *, checkpoint: dict | None = None,
 ) -> dict:
     """Gann high/low swing-line core, with separate swing and structural break states.
 
@@ -303,7 +304,23 @@ def gann_swing_indicator(
     run_direction = None
     run_length = 0
     last_top = last_bottom = None
-    for i in range(1, len(bars)):
+    begin = 1
+    signature = None
+    if checkpoint is not None:
+        from copy import deepcopy
+        signature = [(row["date"], row["high"], row["low"], (outside_orders or {}).get(row["date"])) for row in bars]
+        prior = checkpoint.get("signature", [])
+        old = checkpoint.get("result")
+        if old and old["reversal_days"] == reversal_days and prior and signature[:len(prior)] == prior:
+            state = deepcopy(old)
+            begin = len(prior)
+            direction, extreme = state["direction"], state["active_extreme"]
+            turns, breaks = state["turns"], state["breaks"]
+            ambiguous, ambiguity_evidence = state["ambiguous_dates"], state["ambiguity_evidence"]
+            ordered_dates = state["ordered_outside_dates"]
+            structural, last_top, last_bottom = state["structural_break_direction"], state["last_top"], state["last_bottom"]
+            run_direction, run_length = state["reversal_run"]["direction"], state["reversal_run"]["days"]
+    for i in range(begin, len(bars)):
         prev, row = bars[i - 1], bars[i]
         higher = row["high"] > prev["high"]
         lower = row["low"] < prev["low"]
@@ -363,7 +380,7 @@ def gann_swing_indicator(
                     last_bottom = extreme["price"]
             direction = move
             extreme = {"date": row["date"], "price": price}
-    return {
+    result = {
         "reversal_days": reversal_days, "direction": direction, "structural_break_direction": structural,
         "active_extreme": extreme, "last_top": last_top, "last_bottom": last_bottom,
         "turns": turns, "breaks": breaks, "ambiguous_dates": ambiguous,
@@ -371,3 +388,6 @@ def gann_swing_indicator(
         "reversal_run": {"direction": run_direction, "days": run_length},
         "scope": "daily_high_low_core",
     }
+    if checkpoint is not None:
+        checkpoint.update(signature=signature, result=deepcopy(result))
+    return result

@@ -249,6 +249,13 @@ class StrategyRunManager:
             raise WorkBusyError("无法启动策略计算，请稍后重试") from exc
         return handle
 
+    def scoped_snapshot(self, task_id: str, prefix: tuple) -> dict | None:
+        """Return the full result only to the corresponding task family/data root."""
+        with self._lock:
+            handle = next((h for h in (*self._handles.values(), *self._done_recent.values())
+                           if h.id == task_id and h.key[:len(prefix)] == prefix), None)
+        return handle.snapshot() if handle else None
+
     def task_status(self, task_id: str) -> dict | None:
         with self._lock:
             handle = next((h for h in (*self._handles.values(), *self._done_recent.values()) if h.id == task_id), None)

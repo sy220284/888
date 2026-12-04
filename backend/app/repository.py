@@ -1747,8 +1747,15 @@ class KlineRepository:
 
         return read_daily_status(self.store.data_dir, self.resolve_asset_type(symbol), symbol, start, end)
 
+    def get_daily_nontrading_evidence_batch(self, symbols, start, end, asset_type):
+        from app.services.daily_trade_status import read_daily_status_many
+        return read_daily_status_many(self.store.data_dir, asset_type, symbols, start, end)
+
     def get_theory_factor_events(self, symbol: str, end: date, asset_type: str) -> pl.DataFrame:
-        """Read the archive prefix without fail-open or future effective dates."""
+        return self.get_theory_factor_events_batch([symbol], end, asset_type)
+
+    def get_theory_factor_events_batch(self, symbols, end: date, asset_type: str) -> pl.DataFrame:
+        """One read of the verified factor archive per batch, not per symbol."""
         if asset_type not in ("stock", "etf"):
             raise ValueError("该资产没有复权因子")
         path = self.store.data_dir / ("adj_factor_etf" if asset_type == "etf" else "adj_factor") / "all.parquet"
@@ -1756,7 +1763,7 @@ class KlineRepository:
             raise ValueError("本地复权因子档案缺失，请先同步")
         before = path.stat()
         rows = guarded_collect(pl.scan_parquet(path, glob=False)
-                               .filter(pl.col("symbol") == symbol)
+                               .filter(pl.col("symbol").is_in(symbols))
                                .select("symbol", "trade_date", "ex_factor")
                                .filter(pl.col("trade_date").is_null() | (pl.col("trade_date") <= end)))
         after = path.stat()

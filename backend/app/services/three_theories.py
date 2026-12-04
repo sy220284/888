@@ -54,7 +54,7 @@ from app.indicators.gann_intraday import intraday_evidence
 from app.indicators.gann_original import original_analysis, reverse_swing_observation
 from app.services.theory_minute import read_minutes
 from app.services.shared_work import SharedWork
-from app.services.theory_checkpoints import daily_f1_checkpoint
+from app.services.theory_checkpoints import daily_f1_checkpoint, cached_gann_swing
 from app.services.theory_structure_store import cached_structure
 from app.services.theory_price_basis import project_prices
 from app.services.today_research import CLOSE_READY, VENUES, calendar_days, closed_through
@@ -514,6 +514,8 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
     f1_rows, f1_coverage = _complete_input(history, "day", end, sessions, nontrading) if period == "day" else (rows, daily_coverage)
     f1_inputs = _chan_inputs(f1_rows[-MAX_DAILY_F1_BARS:]) if period == "day" else inputs
     f1 = (_cached_daily_f1(f1_inputs, bi_standard, repo, symbol, price_basis) if period == "day"
+          else daily_f1_checkpoint(repo, symbol, price_basis, f1_inputs, bi_standard,
+                                   period=period, final_segments=confirmed_segments) if period != "minute"
           else analyze_f1(f1_inputs, bi_standard, confirmed_segments))
     if len(f1_rows) > len(f1_inputs) or (period != "day" and len(rows) == 420):
         origin_limit = "lookback_limit"
@@ -609,12 +611,13 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
             # Within a session, a positive adjustment factor preserves the order.
             orders = {row["date"]: row["order"] for row in evidence["rows"] if row["status"] == "ordered"}
         payload["gann_trend_indicators"] = {
-            name: gann_swing_indicator(bars, days, orders) for name, days in (("minor", 1), ("main", 3))
+            name: cached_gann_swing(bars, days, (symbol, "day", price_basis, verify_intraday), orders)
+            for name, days in (("minor", 1), ("main", 3))
         }
         for indicator in payload["gann_trend_indicators"].values():
             indicator["reverse_comparison"] = reverse_swing_observation(bars, indicator)
         # GN-T03: closed weekly chart retains an independent primary trend.
-        payload["gann_weekly_trend"] = gann_swing_indicator(period_bars["week"], 1)
+        payload["gann_weekly_trend"] = cached_gann_swing(period_bars["week"], 1, (symbol, "week", price_basis, False))
         payload["gann_calendar_replay"] = gann_calendar_replay(
             bars,
             lambda anchor, confirmed: visible_sessions(

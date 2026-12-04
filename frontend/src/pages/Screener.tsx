@@ -22,6 +22,7 @@ import { WatchlistAddMenu } from '@/components/WatchlistAddMenu'
 import { useStrategyPool } from '@/lib/useStrategyPool'
 import { StrategyCard, CardSize, loadCardSize, cardWrapCls } from '@/components/screener/StrategyCard'
 import { ScreenerTable } from '@/components/screener/ScreenerTable'
+import { TheoryScreenDialog } from '@/components/screener/TheoryScreenDialog'
 import type { MiniIntradayYMode } from '@/components/stock-table/MiniIntraday'
 import { ScreenerFilter as ScreenerFilterType, defaultFilter, filterActive, countActiveFilters, applyFilter, FilterPanel } from '@/components/screener/ScreenerFilter'
 import { StrategySettingsDialog } from '@/components/screener/StrategySettingsDialog'
@@ -51,6 +52,7 @@ const SHOW_STRATEGY_STORE = false
 
 export function Screener() {
   const [assetType, setAssetType] = useState<'stock' | 'etf'>('stock')
+  const [showTheoryScreen,setShowTheoryScreen] = useState(false)
   // 周期显示筛选: 全部 / 日线 / 分钟 — 只过滤卡片显示, 不影响池和执行;
   // 执行按每个策略自己声明的 timeframes 路由 (日线走盘后缓存, 分钟走本地分钟K分区)
   const [tfFilter, setTfFilter] = useState<'all' | '1d' | '1m'>('all')
@@ -951,6 +953,7 @@ export function Screener() {
 
   return (
     <>
+      {showTheoryScreen && <TheoryScreenDialog asset={assetType} asOf={asOf} onClose={()=>setShowTheoryScreen(false)} onOpen={symbol=>{setShowTheoryScreen(false);setPreviewSymbol(symbol);setPreviewName(symbol)}}/>}
       <PageHeader
         title="策略"
         subtitle="基于本地 enriched 表 · 毫秒级 SQL"
@@ -998,6 +1001,9 @@ export function Screener() {
                 </button>
               ))}
             </div>
+            <button type="button" onClick={()=>setShowTheoryScreen(true)} className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-btn border border-border text-xs text-muted hover:text-accent">
+              <ScanSearch className="h-3.5 w-3.5"/> 三理论选股
+            </button>
             {/* 重新运行策略：重载策略文件并重跑全部策略，更新命中个股 */}
             <button
               onClick={() => reloadStrategies.mutate()}

@@ -4170,6 +4170,13 @@ export const api = {
     )
     return { presets: data.strategies, load_errors: data.load_errors, legacy_migration: data.legacy_migration }
   },
+  startTheoryScreen: (body: { asset_type: 'stock' | 'etf'; as_of?: string; period: 'day' | 'week' | 'month'; price_basis: 'raw' | 'qfq' | 'hfq'; bi_standard: '81' | '106' | '2007-09-18'; symbols?: string[] }) =>
+    request<{task_id:string; as_of:string; total:number}>('/api/screener/theory-screen',{method:'POST',body:JSON.stringify(body)}),
+  theoryScreenResult: (taskId:string) => request<{
+    task_id:string; as_of:string|null; total:number|null; done:boolean; complete:boolean; error:string|null;
+    rows:{symbol:string;period:string;latest_bar:string|null;coverage:string;calendar_prefix_unverified:boolean;f1_count:number;elliott_count:number;cross_status:string|null;chan:number|null;elliott:number|null;gann:number|null}[];
+    errors:Record<string,string>;absent:string[]
+  }>(`/api/screener/theory-screen/${encodeURIComponent(taskId)}`),
   screenerRunPreset: (strategy_id: string, pool?: string[], asOf?: string, extColumns?: string, assetType: 'stock' | 'etf' = 'stock', timeframe: '1d' | '1m' = '1d', ensure = false) =>
     request<ScreenerResult>('/api/screener/run_preset', {
       method: 'POST',

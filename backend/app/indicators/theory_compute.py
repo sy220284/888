@@ -15,6 +15,72 @@ from tivelo_backtest.research.matrix import build_market_data_matrix
 from tivelo_backtest.research.matrix_features import MatrixComputeCache, njit
 
 _ACTIVE = ContextVar("theory_compute_scope", default=None)
+_BATCH = ContextVar("theory_matrix_batch", default=None)
+
+
+def _axis_key(bars):
+    return tuple((b["high"], b["low"]) for b in bars)
+
+
+class PackedPriceMatrix:
+    """Ragged, positional float64 axes packed into one matrix.
+
+    Each column is its own already verified closed chart. Padding is NaN;
+    comparisons never bridge a security's missing sessions or use a different
+    security's calendar. Shared features are evaluated across all columns.
+    """
+    def __init__(self, charts):
+        keys = list(dict.fromkeys(_axis_key(bars) for bars in charts if bars))
+        self.columns = {key: i for i, key in enumerate(keys)}
+        self.high = np.full((max(map(len, keys), default=0), len(keys)), np.nan)
+        self.low = np.full_like(self.high, np.nan)
+        self.axes = {}
+        self.features = {}
+        for key, i in self.columns.items():
+            pair = np.asarray(key, dtype=np.float64)
+            self.high[:len(key), i], self.low[:len(key), i] = pair.T
+
+    def axis(self, bars):
+        key = _axis_key(bars)
+        i = self.columns.get(key)
+        if i is None:
+            return None
+        if i not in self.axes:
+            axis = PriceAxis(bars)
+            axis.high, axis.low = self.high[:len(key), i], self.low[:len(key), i]
+            axis.batch, axis.column = self, i
+            self.axes[i] = axis
+        return self.axes[i]
+
+    def pivots(self, radius, column):
+        if radius not in self.features:
+            n = len(self.high)
+            out = []
+            if n > 2*radius:
+                center_hi, center_lo = self.high[radius:n-radius], self.low[radius:n-radius]
+                top = np.ones(center_hi.shape, dtype=bool)
+                bottom = top.copy()
+                for offset in range(1, radius+1):
+                    top &= (center_hi > self.high[radius-offset:n-radius-offset]) & (center_hi > self.high[radius+offset:n-radius+offset])
+                    bottom &= (center_lo < self.low[radius-offset:n-radius-offset]) & (center_lo < self.low[radius+offset:n-radius+offset])
+                mask = top ^ bottom
+                for j in range(self.high.shape[1]):
+                    indices = np.flatnonzero(mask[:, j])
+                    out.append(np.column_stack((indices+radius, top[indices,j].astype(np.int64))))
+            else:
+                out = [np.empty((0,2), dtype=np.int64) for _ in range(self.high.shape[1])]
+            self.features[radius] = out
+        return self.features[radius][column]
+
+
+@contextmanager
+def packed_theory_axes(charts):
+    batch = PackedPriceMatrix(charts)
+    token = _BATCH.set(batch)
+    try:
+        yield batch
+    finally:
+        _BATCH.reset(token)
 
 
 class PriceAxis:
@@ -25,6 +91,8 @@ class PriceAxis:
         self.high = market.high[:, 0] if market is not None else np.asarray([b["high"] for b in bars], dtype=np.float64)
         self.low = market.low[:, 0] if market is not None else np.asarray([b["low"] for b in bars], dtype=np.float64)
         self._extrema = None
+        self.batch = None
+        self.column = None
 
     def _compute(self, name, params, fn):
         if self.cache is None:
@@ -35,6 +103,8 @@ class PriceAxis:
     def pivots(self, radius):
         if radius < 1:
             raise ValueError("pivot radius must be positive")
+        if self.batch is not None:
+            return self.batch.pivots(radius, self.column)
         def calculate():
             n = len(self.high)
             if n <= radius * 2:
@@ -78,9 +148,17 @@ class TheoryScope:
     def __init__(self):
         self.cache = MatrixComputeCache(max_bytes=32 * 1024**2, max_item_bytes=16 * 1024**2)
         self.axes = {}
+        self.bound_bars = []
 
     def bind(self, bars, symbol):
         if not bars or id(bars) in self.axes:
+            return
+        batch = _BATCH.get()
+        axis = batch.axis(bars) if batch is not None else None
+        if axis is not None:
+            self.axes[id(bars)] = axis
+            # Retain the concrete list: otherwise CPython may reuse its id.
+            self.bound_bars.append(bars)
             return
         panel = pl.DataFrame([{"symbol": symbol, "datetime": datetime.fromisoformat(str(b["date"])),
                                **{k: b[k] for k in ("open", "high", "low", "close", "volume")},
@@ -93,7 +171,10 @@ class TheoryScope:
         axis = self.axes.get(id(bars))
         if axis is None:
             # Sliced axes can be queried without rebuilding a complete panel.
-            axis = self.axes[id(bars)] = PriceAxis(bars, self.cache)
+            batch = _BATCH.get()
+            axis = batch.axis(bars) if batch is not None else None
+            axis = self.axes[id(bars)] = axis if axis is not None else PriceAxis(bars, self.cache)
+            self.bound_bars.append(bars)
         return axis
 
 

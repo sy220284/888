@@ -85,6 +85,23 @@ def allowed_parent(kind, role):
 
 
 def geometry(kind, prices, times=None, extrema=None):
+    """Reuse immutable geometry subproblems across overlapping wave searches.
+
+    Absolute time coordinates are translation invariant; the bounded parser
+    still enumerates candidates in exactly the same order and charges every
+    candidate against its own search budget.
+    """
+    points = tuple(prices)
+    axis = tuple(times) if times is not None else None
+    if axis:
+        axis = tuple(t-axis[0] for t in axis)
+    ranges = tuple(tuple(pair) for pair in extrema) if extrema is not None else None
+    # Exact values, no rounded float key or mutable result shared with callers.
+    return dict(_geometry_cached(kind, points, axis, ranges))
+
+
+@lru_cache(maxsize=8192)
+def _geometry_cached(kind, prices, times=None, extrema=None):
     """Exact price ratios and line intersections, with explicit interval extrema."""
     def exact(value):
         return value if isinstance(value, Fraction) else Fraction(str(value))

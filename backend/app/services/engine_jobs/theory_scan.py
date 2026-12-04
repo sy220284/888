@@ -150,19 +150,21 @@ class SnapshotTheoryRepo:
         return self.mapping[symbol].asset
 
     def get_backtest_raw_daily(self,symbols,start,end,**kwargs):
-        if len(symbols)!=1:
-            raise ValueError("三理论适配器只接受单标的计算")
-        return pl.DataFrame([b for b in self.rows[symbols[0]] if start<=b["date"]<=end],
-                            schema={"date":pl.Date,**{f"raw_{k}":pl.Float64 for k in ("open","high","low","close","volume")}})
+        return pl.DataFrame([{"symbol":symbol,**b} for symbol in symbols for b in self.rows[symbol] if start<=b["date"]<=end],
+                            schema={"symbol":pl.String,"date":pl.Date,**{f"raw_{k}":pl.Float64 for k in ("open","high","low","close","volume")}})
 
     def get_theory_factor_events(self,symbol,end,asset):
-        return pl.DataFrame([f for f in self.events[symbol] if f["trade_date"]<=end],
-                            schema={"trade_date":pl.Date,"ex_factor":pl.Float64})
+        return self.get_theory_factor_events_batch([symbol],end,asset).drop("symbol")
+
+    def get_theory_factor_events_batch(self,symbols,end,asset):
+        return pl.DataFrame([{"symbol":symbol,**f} for symbol in symbols for f in self.events[symbol] if f["trade_date"]<=end],
+                            schema={"symbol":pl.String,"trade_date":pl.Date,"ex_factor":pl.Float64})
 
 
 def execute_theory_scan(store,locked,directory,observer):
     import json
-    from app.services.three_theories import analyze_theory_periods,theory_response_section
+    from app.services.three_theories import theory_response_section
+    from app.services.theory_batch import analyze_market
     from .artifacts import publish_document
     from .theory_index import INDEX_PATH, INDEX_VERSION, index_frame, structure_row
     from app.services.fs_utils import atomic_write_parquet
@@ -199,33 +201,33 @@ def execute_theory_scan(store,locked,directory,observer):
             if observer.cancelled(): raise JobError("CANCELLED","三理论研究已取消")
             repo=SnapshotTheoryRepo(reader,spec,cutoff)
             repo.store=SimpleNamespace(data_dir=store.data_dir)
-            for instrument in spec.instruments:
+            mapping={instrument.symbol:instrument for instrument in spec.instruments}
+            for symbol,period,payload in analyze_market(repo,tuple(mapping),spec.periods,
+                    datetime.combine(cutoff,CLOSE_READY,CN_TZ),cutoff,
+                    bi_standard=spec.bi_standard,price_basis=spec.price_basis,cancelled=observer.cancelled):
+                instrument=mapping[symbol]
                 if observer.cancelled(): raise JobError("CANCELLED","三理论研究已取消")
-                for period,payload in analyze_theory_periods(repo,instrument.symbol,spec.periods,
-                        datetime.combine(cutoff,CLOSE_READY,CN_TZ),cutoff,
-                        bi_standard=spec.bi_standard,price_basis=spec.price_basis):
-                    if observer.cancelled(): raise JobError("CANCELLED","三理论研究已取消")
-                    observer.progress(count,total,"theory_scan")
-                    reasons=set(repo.proof[instrument.symbol])
-                    coverage=payload["daily_coverage"]
-                    if coverage["calendar_prefix_unverified"] or coverage["calendar_tail_unverified"] or coverage["status"]=="unverified":
-                        reasons.add("calendar_coverage_unverified")
-                    if spec.knowledge!="historical_versions":
-                        reasons.add("latest_reconstruction")
-                    if not reasons:
-                        eligible.append(count)
-                    payload["strategy_input_evidence"]={"eligible":not reasons,"reasons":sorted(reasons)}
-                    path=f"evidence/{count:06d}.json"
-                    write(path,payload)
-                    summary=theory_response_section(payload,"summary")
-                    indexed=structure_row(payload,instrument,cutoff,period,summary["overview"],path,files[-1].sha256)
-                    index_rows.append(indexed)
-                    rows.append({"symbol":instrument.symbol,"instrument_id":instrument.instrument_id,"asset":instrument.asset,
-                                 "cutoff":cutoff.isoformat(),
-                                 "period":period,"latest_bar":payload["latest_bar"],"coverage":payload["daily_coverage"]["status"],
-                                 "overview":summary["overview"],"directions":{name:indexed[name+"_direction"] for name in ("chan","elliott","gann")},
-                                 "evidence":path,"sha256":files[-1].sha256,"strategy_evidence_eligible":not reasons})
-                    count+=1
+                observer.progress(count,total,"theory_scan")
+                reasons=set(repo.proof[instrument.symbol])
+                coverage=payload["daily_coverage"]
+                if coverage["calendar_prefix_unverified"] or coverage["calendar_tail_unverified"] or coverage["status"]=="unverified":
+                    reasons.add("calendar_coverage_unverified")
+                if spec.knowledge!="historical_versions":
+                    reasons.add("latest_reconstruction")
+                if not reasons:
+                    eligible.append(count)
+                payload["strategy_input_evidence"]={"eligible":not reasons,"reasons":sorted(reasons)}
+                path=f"evidence/{count:06d}.json"
+                write(path,payload)
+                summary=theory_response_section(payload,"summary")
+                indexed=structure_row(payload,instrument,cutoff,period,summary["overview"],path,files[-1].sha256)
+                index_rows.append(indexed)
+                rows.append({"symbol":instrument.symbol,"instrument_id":instrument.instrument_id,"asset":instrument.asset,
+                             "cutoff":cutoff.isoformat(),
+                             "period":period,"latest_bar":payload["latest_bar"],"coverage":payload["daily_coverage"]["status"],
+                             "overview":summary["overview"],"directions":{name:indexed[name+"_direction"] for name in ("chan","elliott","gann")},
+                             "evidence":path,"sha256":files[-1].sha256,"strategy_evidence_eligible":not reasons})
+                count+=1
         reader.verify()
     if observer.cancelled(): raise JobError("CANCELLED","三理论研究已取消")
     atomic_write_parquet(index_frame(index_rows),directory/INDEX_PATH)

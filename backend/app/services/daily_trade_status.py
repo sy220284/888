@@ -80,3 +80,25 @@ def read_daily_status(root, asset_type, symbol, start, end):
             (asset_type, symbol, start.isoformat(), end.isoformat())).fetchall()
     return {date.fromisoformat(day): {"source": source, "reason": reason}
             for day, source, reason in rows}
+
+
+
+def read_daily_status_many(root, asset_type, symbols, start, end):
+    """Bulk positive nontrading evidence; absent evidence remains unknown."""
+    result = {symbol: {} for symbol in symbols}
+    path = _path(root)
+    if not result or asset_type not in ("stock", "etf") or not path.exists():
+        return result
+    with closing(sqlite3.connect(path, timeout=30)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evidence'").fetchone():
+            return result
+        keys = list(result)
+        for i in range(0, len(keys), 400):
+            chunk = keys[i:i+400]
+            slots = ",".join("?" for _ in chunk)
+            for symbol, day, source, reason in db.execute(
+                f"SELECT symbol,day,source,reason FROM evidence WHERE asset=? AND symbol IN ({slots}) AND day BETWEEN ? AND ?",
+                (asset_type, *chunk, start.isoformat(), end.isoformat()),
+            ):
+                result[symbol][date.fromisoformat(day)] = {"source": source, "reason": reason}
+    return result

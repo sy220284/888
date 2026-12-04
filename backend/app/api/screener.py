@@ -20,6 +20,8 @@ from app.config import settings
 from app.db_safe import quote_ident
 from app.services import screener_work, strategy_cache, strategy_pool, strategy_run_queue
 from app.services.screener import ScreenerService
+from app.services import theory_screener
+from app.services.theory_screener import TheoryScreenRequest
 from app.services.shared_work import WorkBusyError
 from app.strategy import config as strategy_config
 
@@ -478,6 +480,22 @@ def strategies(
         })
 
     return {"presets": presets, "load_errors": engine.load_errors()}
+
+
+@router.post("/theory-screen")
+def run_theory_screen(req: TheoryScreenRequest, request: Request):
+    try:
+        return theory_screener.submit(request.app.state.repo,req,lambda:_admit_submission(request))
+    except ValueError as exc:
+        raise HTTPException(status_code=400,detail=str(exc)) from exc
+
+
+@router.get("/theory-screen/{task_id}")
+def theory_screen_result(task_id: str, request: Request):
+    result=theory_screener.result(request.app.state.repo,task_id)
+    if result is None:
+        raise HTTPException(status_code=404,detail="筛选任务不存在或已过期，请重新扫描")
+    return result
 
 
 @router.post("/run")
