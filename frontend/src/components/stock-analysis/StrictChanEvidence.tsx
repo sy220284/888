@@ -58,6 +58,11 @@ export function StrictChanEvidence({ symbol }: { symbol: string }) {
         {row.reason && ` · ${outcomes[row.reason] ?? row.reason}`}
         {row.macd_evidence && ` · ${row.macd_evidence.status === 'measured' ? '柱面积已量化' : outcomes[row.macd_evidence.status] ?? '力度待证'}`}
         {row.macd_evidence?.reference_area != null && ` · A ${row.macd_evidence.reference_area.toPrecision(4)} / C ${row.macd_evidence.leave_area?.toPrecision(4) ?? '—'}`}
+        {row.macd_evidence?.axis_scope === 'declared_input_chart' && ' · 共用行情轴（条件证据）'}
+        {row.macd_evidence?.line_comparison && (['dif', 'dea'] as const).map(line => {
+          const { reference, leave } = row.macd_evidence!.line_comparison![line]
+          return ` · ${line.toUpperCase()} 同向峰值 A ${reference.directional_peak.toPrecision(4)} / C ${leave.directional_peak.toPrecision(4)}；每根变化 ${reference.directional_change_per_bar.toPrecision(4)} / ${leave.directional_change_per_bar.toPrecision(4)}`
+        })}
         {row.dt && ` · ${row.dt}`}{row.price != null && ` / ${row.price}`}
       </p>)}
       {result.chains.map((chain, index) => <p key={index}>

@@ -484,6 +484,11 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                   <summary>上一级 MACD 证据</summary>
                   {level.next_level_scan.results.flatMap((row, i) => row.macd_evidence ? [<p key={i}>
                     {row.macd_evidence.unit_level} · {row.macd_evidence.status === 'measured' ? '已量化' : '力度待证'} · A {formatPrice(row.macd_evidence.reference_area ?? null)} / C {formatPrice(row.macd_evidence.leave_area ?? null)}
+                    {row.macd_evidence?.axis_scope === 'declared_input_chart' && ' · 共用行情轴（条件证据）'}
+        {row.macd_evidence?.line_comparison && (['dif', 'dea'] as const).map(line => {
+          const { reference, leave } = row.macd_evidence!.line_comparison![line]
+          return ` · ${line.toUpperCase()} 同向峰值 A ${reference.directional_peak.toPrecision(4)} / C ${leave.directional_peak.toPrecision(4)}；每根变化 ${reference.directional_change_per_bar.toPrecision(4)} / ${leave.directional_change_per_bar.toPrecision(4)}`
+        })}
                     {row.macd_evidence.known_at && ` · ${row.macd_evidence.known_at}`}
                   </p>] : [])}
                 </details>}

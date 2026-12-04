@@ -291,6 +291,11 @@ export interface ChanMacdEvidence {
   unit_level: string
   reference_area?: number
   leave_area?: number
+  axis_scope?: 'level_specific' | 'declared_input_chart' | 'missing_level_axis'
+  line_comparison?: Record<'dif' | 'dea', Record<'reference' | 'leave', {
+    directional_peak: number
+    directional_change_per_bar: number
+  }>>
   zero_axis_ratio?: number
   zero_axis_at?: string
   known_at?: string

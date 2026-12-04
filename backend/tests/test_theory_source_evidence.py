@@ -34,6 +34,17 @@ def test_macd_windows_live_and_never_use_travel_proxy(monkeypatch):
     detail, known = book.records[book._key(a,c)]
     assert known == dates[7] and detail["zero_axis_at"] == str(dates[3])
     assert detail["windows"]["b"] == [str(dates[2]),str(dates[4])]
+    assert detail["axis_scope"] == "level_specific"
+    assert detail["line_comparison"]["dif"] == {
+        "reference": {"directional_peak": .2, "directional_change_per_bar": .1},
+        "leave": {"directional_peak": .2, "directional_change_per_bar": -.1}}
+    assert detail["line_comparison"]["dea"] == detail["line_comparison"]["dif"]
+    mixed = MacdEvidence({None: [], "parent": rows}, dates[-1])
+    assert mixed.compare(a,c) == (2,4)
+    assert mixed.records[mixed._key(a,c)][0]["axis_scope"] == "level_specific"
+    shared = MacdEvidence({None: rows}, dates[-1])
+    assert shared.compare(a,c) == (2,4)
+    assert shared.records[shared._key(a,c)][0]["axis_scope"] == "declared_input_chart"
 
 
 def test_elliott_channel_is_frozen_before_wave4_and_revises_at_wave4():

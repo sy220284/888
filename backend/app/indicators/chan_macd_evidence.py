@@ -44,7 +44,8 @@ class MacdEvidence:
         level = a.level
         coords = (a.start_dt, a_end.end_dt, c.start_dt, c_end.end_dt)
         base = {"method": METHOD, "scope": SCOPE, "unit_level": level,
-                "axis_scope": "declared_input_chart" if None in self.axes else "level_specific",
+                "axis_scope": "level_specific" if level in self.axes else
+                              "declared_input_chart" if None in self.axes else "missing_level_axis",
                 "windows": {"a": [str(coords[0]), str(coords[1])], "b": [str(coords[1]), str(coords[2])],
                             "c": [str(coords[2]), str(coords[3])]},
                 "zero_axis_threshold": self.threshold}
@@ -69,9 +70,19 @@ class MacdEvidence:
         nearest = min(range(j, k+1), key=lambda x: max(abs(float(dif[x])), abs(float(dea[x]))) / rows[x]["close"])
         ratio = max(abs(float(dif[nearest])), abs(float(dea[nearest]))) / rows[nearest]["close"]
         known = rows[n]["available_dt"]
+        # Directional DIF/DEA heights and changes per bar are descriptive
+        # evidence, separate from the area comparison used by the scan.
+        def line_evidence(line, left, right):
+            oriented = [sign * float(value) for value in line[left:right+1]]
+            return {"directional_peak": max(oriented),
+                    "directional_change_per_bar": (oriented[-1] - oriented[0]) / (right-left)}
+        line_comparison = {name: {"reference": line_evidence(line, i, j),
+                                  "leave": line_evidence(line, k, n)}
+                           for name, line in (("dif", dif), ("dea", dea))}
         return {**base, "status": ("zero_axis_not_near" if ratio > self.threshold else
                                    "missing_same_direction_area" if min(area_a, area_c) <= 0 else "measured"),
                 "reference_area": area_a, "leave_area": area_c, "zero_axis_ratio": ratio,
+                "line_comparison": line_comparison,
                 "zero_axis_at": str(rows[nearest]["dt"]), "known_at": str(known)}, known
 
     def evidence(self, units, result):
