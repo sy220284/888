@@ -85,10 +85,12 @@ jobs:
     timeout-minutes: 350
     # GitHub draft release assets require push access. This job runs only for
     # trusted repository pushes and explicit manual dispatch, never forks/PRs.
+    # The token value is exposed only to the download step's environment
+    # (see below); every other step — including the paired baseline tree —
+    # runs without GH_TOKEN in its environment.
     permissions:
       contents: write
     env:
-      GH_TOKEN: ${{ github.token }}
       PROFILE: ${{ needs.plan.outputs.profile }}
       SHARDS: ${{ needs.plan.outputs.shards }}
       SHARD: ${{ matrix.shard }}
@@ -111,6 +113,8 @@ jobs:
             uv run --frozen pytest --noconftest tests/test_theory_market_benchmark.py -q
           fi
       - name: 下载888已归档的固定版本数据
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/market-input"
