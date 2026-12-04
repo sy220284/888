@@ -106,18 +106,19 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
         members=symbols[offset:offset+chunk_size]
         chunk=MarketChunk(repo,members,start,end,price_basis)
         histories={}
-        charts=[]
         for symbol in members:
             if cancelled and cancelled():
                 return
             try:
                 prepared=svc._prepare_history(chunk,symbol,start,end,calendar_now,price_basis)
                 histories[symbol]=prepared
-                charts.extend(_axes(prepared,end,periods))
             except ValueError as exc:
                 if on_error is None:
                     raise
                 on_error(symbol,str(exc))
+        # The matrix consumes the iterator only if a cold structure needs a
+        # price feature. A wholly cached scan never builds chart axes.
+        charts=(chart for prepared in histories.values() for chart in _axes(prepared,end,periods))
         with packed_theory_axes(charts):
             for symbol in members:
                 if symbol not in histories:
