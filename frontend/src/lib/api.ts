@@ -405,7 +405,7 @@ export interface TheoryResult {
   section?: TheoryRequest['section']
   overview?: { f1_count: number; elliott_count: number; cross_status: string | null; adjacent_status: string | null; gann_anchor: { date: string; price: number } | null; gann_session: { samples?: number; hits?: number; baseline_hits?: number } }
   forecast?: TheoryForecast
-  provenance?: { algorithm_sha256?: string; input_bars_sha256: string; raw_daily_sha256: string; visible_sessions_sha256: string
+  provenance?: { algorithm_sha256?: string; rulebook?: { version: string; chan_stroke_profile: string }; input_bars_sha256: string; raw_daily_sha256: string; visible_sessions_sha256: string
     observed_rows: number; source_daily_rows: number; first_bar: string | null; last_bar: string | null }
   historical_preview?: { as_of: string; latest_bar: string; bars: TheoryResult['bars'] }
   daily_coverage?: { calendar_tail_unverified?: boolean; status: string; calendar_start: string | null; missing_count: number; missing_dates: string[]; nontrading_count?: number; nontrading_dates?: string[]; calendar_prefix_unverified?: boolean; quarantined_closed_day_count?: number; quarantined_closed_dates?: string[] }
@@ -465,14 +465,15 @@ export interface TheoryResult {
     fib_zones?: { low: number; high: number; score: number; kind: string; contributions: { label: string; ratio: number }[] }[]
     channels?: { kind: string; origin: string; slope: number; baseline: number; parallel: number; target_date: string | null; target_low: number | null; target_high: number | null }[]
   }[]
-  elliott_grammar?: { profile: string; search_bounded: boolean; partitions_examined: number; combinations_examined?: number; beam_width?: number; beam_pruned?: boolean; budget_exhausted?: boolean; distinct_intervals?: number; covered_ranges?: { end: string; completed_starts: string[]; partial_start: string | null }[]; primary: GrammarWave | null; root_role: string; candidates: GrammarWave[]; candidate_count: number; review_candidates?: GrammarWave[]; review_candidate_count?: number } | null
+  elliott_subdivision_search?: Partial<Record<TheoryPeriod, { budget: number; spent: number; exhausted: boolean }>> | null
+  elliott_grammar?: { profile: string; partial_candidate_count?: number; search_bounded: boolean; partitions_examined: number; combinations_examined?: number; beam_width?: number; beam_pruned?: boolean; budget_exhausted?: boolean; distinct_intervals?: number; covered_ranges?: { end: string; completed_starts: string[]; partial_start: string | null }[]; primary: GrammarWave | null; root_role: string; candidates: GrammarWave[]; candidate_count: number; review_candidates?: GrammarWave[]; review_candidate_count?: number } | null
   elliott_cross_period?: TheoryCrossPeriod | null
   elliott_top_down?: {
     counts: { period: TheoryPeriod; candidate_index: number | null; pattern: string | null; direction: string | null; status: string; points: TheoryPoint[] }[]
     links: { parent: TheoryPeriod; child: TheoryPeriod; verdict: string; reason: string; survivors: number; context: { parent_leg: string; direction: string; expected_class: string; window_low: number; window_high: number; earliest_start: string } }[]
     scope: string
   } | null
-  gann_hilo_holdout?: { scope: string; status: string; period: number; line?: number; direction?: string; horizons: { horizon: number; samples: number; mean_return: number | null; random_mean: number | null; p_value: number | null; win_rate: number | null }[] } | null
+  gann_hilo_holdout?: { scope: string; status: string; period: number; line?: number | null; direction?: string | null; horizons: { horizon: number; samples: number; mean_return: number | null; random_mean: number | null; p_value: number | null; win_rate: number | null }[] } | null
   gann_angle_holdout?: { next_open_replay?: { strategy_return: number; benchmark_return: number; turnover_events: number; one_price_assumed_fills: number } | null; samples: number; reason?: string; calibration_end?: string; holdout_start?: string; slope?: number; cost_bps?: number; strategy_return?: number | null; benchmark_return?: number | null; hac_t?: number | null; exposure?: number | null; placebo?: { status: string; p_value: number | null; draws?: number; placebo_mean_annual_spread?: number } } | null
   gann_intraday_evidence?: { status: string; ordered_count?: number; requested_count?: number; reason?: string; rows: { date: string; status: string; order: string | null }[] } | null
   gann_weekly_trend?: { direction: string | null; structural_break_direction: string | null } | null
@@ -522,11 +523,15 @@ export interface TheoryResult {
     range_divisions: { ratio: number; price: number }[]
     price_time_square: { price: number }
     scale_mode?: 'manual' | 'median_recent_swing'
-    original_tools?: { profile_id: string; anniversaries: { basis: string; count: number; date: string }[]; divisions: { midpoint: number; absolute_half_high: number; levels: { ratio: string; from_low: number; from_high: number; absolute_high: number }[] } | null; anchor_events: { date: string; level: number; kind: string }[]; chart_landmarks: { profile_id: string; value: number; x: number; y: number; source: string }[]; hex_ring_ends: number[]; source_unverified: string[]; point_swing: { direction: string | null; reversal_points?: number; turns: { date: string; price: number; kind: string; confirmed_at: string }[] }; point_swing_scope: string; volume_observation?: { status: string; ratio: number | null; lookback: number }; angle_observations?: { ratio: string; price: number; position: string; events: { date: string; kind: string; price: number }[] }[]; historical_angles?: { profile_id: string; status: string; price: number }[] }
+    fan_calibration?: { basis: string; scope: string; unit: string }
+    time_count_modes?: Record<string, string>
+    square_of_nine_profile?: string
+    original_tools?: { profile_id: string; anniversaries: { basis: string; count: number; date: string }[]; divisions: { midpoint: number; absolute_half_high: number; levels: { ratio: string; from_low: number; from_high: number; absolute_high: number }[] } | null; anchor_events: { date: string; level: number; kind: string }[]; chart_landmarks: { profile_id: string; value: number; x: number; y: number; source: string }[]; hex_ring_ends: number[]; source_unverified: string[]; point_swing: { direction: string | null; reversal_points?: number; initial_turn?: { date: string; price: number; kind: string; confirmed_at: string } | null; turns: { date: string; price: number; kind: string; confirmed_at: string }[] }; point_swing_scope: string; volume_observation?: { status: string; ratio: number | null; lookback: number }; angle_observations?: { ratio: string; price: number; position: string; events: { date: string; kind: string; price: number }[] }[]; historical_angles?: { profile_id: string; status: string; price: number }[] }
     confluence: { active: boolean }
     original_squares?: {
       kind: 'high' | 'low' | 'range'; anchor_date: string; known_at?: string; price_points: number; period: TheoryPeriod
       breached_at: string | null
+      time_count_modes?: Record<string,string>
       windows: { multiple: number; exact_periods: number; whole_periods: number
         date: string | null; calendar_date: string | null; session_date: string | null; axis_status?: Record<string, string> }[]
     }[]

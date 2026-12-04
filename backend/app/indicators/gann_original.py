@@ -158,11 +158,12 @@ def point_swing(prices: list[dict], points: float) -> dict:
     if points <= 0 or not isfinite(points):
         raise ValueError("反转点数须为有限正数")
     if not prices:
-        return {"direction": None, "active": None, "turns": []}
+        return {"direction": None, "active": None, "initial_turn": None, "turns": []}
     step = Decimal(str(points))
     direction = None
     high = low = prices[0]
-    active = prices[0]
+    active = None
+    initial_turn = None
     turns = []
     for row in prices[1:]:
         price = Decimal(str(row["price"]))
@@ -173,8 +174,10 @@ def point_swing(prices: list[dict], points: float) -> dict:
                 low = row
             if price - Decimal(str(low["price"])) >= step:
                 direction, active = "up", row
+                initial_turn = {**low, "kind":"bottom", "confirmed_at":row["date"]}
             elif Decimal(str(high["price"])) - price >= step:
                 direction, active = "down", row
+                initial_turn = {**high, "kind":"top", "confirmed_at":row["date"]}
             continue
         extreme = Decimal(str(active["price"]))
         if direction == "up" and price >= extreme or direction == "down" and price <= extreme:
@@ -184,7 +187,8 @@ def point_swing(prices: list[dict], points: float) -> dict:
                           "confirmed_at": row["date"]})
             direction = "down" if direction == "up" else "up"
             active = row
-    return {"direction": direction, "active": active, "turns": turns, "reversal_points": points}
+    return {"direction": direction, "active": active, "initial_turn": initial_turn,
+            "turns": turns, "reversal_points": points}
 
 
 def reverse_comparison(price_distance: float, elapsed: int, prior_distance: float | None,
@@ -283,13 +287,27 @@ def original_analysis(bars: list[dict], geometry: dict) -> dict:
     divisions = price_divisions(box["low"], box["high"]) if box["high"] > box["low"] else None
     # Fixed old anchor levels only. A current box has not existed historically.
     events = level_events(bars, [anchor["price"]], i)
+    # This adapted chart's price unit is chosen/frozen after the chart starts.
+    # Arithmetic replays of earlier legs cannot claim earlier availability.
+    step_known_at = bars[-1]["date"] if anchor.get("mode") == "manual" else known
+    point_chart = point_swing([{"date": b["date"], "price": b["close"]} for b in bars],
+                              geometry["scale"] * 9)
+    for turn in [point_chart["initial_turn"], *point_chart["turns"]]:
+        if turn and turn["confirmed_at"] < step_known_at:
+            turn["threshold_reached_at"] = turn["confirmed_at"]
+            turn["confirmed_at"] = step_known_at
+    point_chart["threshold_known_at"] = step_known_at
     return {"profile_id": PROFILE,
             "anniversaries": anniversaries(date.fromisoformat(anchor["date"])) if len(anchor["date"]) == 10 else [],
             "divisions": divisions, "anchor_events": events[-24:],
             "volume_observation": volume_observation(bars),
             "angle_observations": angle_observations(bars, index, i, anchor["price"], geometry["fan"]),
-            "historical_angles": [historical_angle(profile, anchor["price"], geometry["scale"],
-                                  geometry["elapsed_bars"], anchor["direction"])
+            # The cited chart ratios are source-backed; their transposition to
+            # this instrument is a display comparison on a declared calibration.
+            "historical_angles": [{**historical_angle(profile, anchor["price"], geometry["scale"],
+                                  geometry["elapsed_bars"], anchor["direction"]),
+                                  "scope":"historical_ratio_comparison",
+                                  "calibration":geometry.get("scale_mode","unspecified")}
                                   for profile in ("m123:price_per_time=2/1", "m125:price_per_time=1/2")],
             "chart_landmarks": [chart_cell(p, v) for p, v in (
                 ("m402-spiral-v1", 73), ("m402-spiral-v1", 352), ("m403-column9-v1", 41),
@@ -297,6 +315,5 @@ def original_analysis(bars: list[dict], geometry: dict) -> dict:
             "hex_ring_ends": [hex_ring_end(r) for r in range(12)],
             "source_unverified": ["commodities-1941-first-edition", "outer-calendar-ring", "hexagon-orientation"],
             "continuous_square_of_nine_profile": "modern-root-projection",
-            "point_swing": point_swing([{"date": b["date"], "price": b["close"]} for b in bars],
-                                      geometry["scale"] * 9),
+            "point_swing": point_chart,
             "point_swing_scope": "adapted_close_sequence_not_intraday_9_point_chart"}

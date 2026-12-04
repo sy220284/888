@@ -412,8 +412,20 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             best.pop()
             beam_pruned=True
 
-    @lru_cache(None)
+    complete_cells = {}
+
     def parse(kind,a,b,final=True):
+        key = (kind,a,b,final)
+        if key not in complete_cells:
+            cell = search_cell(kind,a,b,final)
+            # A partially explored cell is diagnostic evidence only and must
+            # never be available as a memoized structural subproof.
+            if not exhausted:
+                complete_cells[key] = cell
+            return cell
+        return complete_cells[key]
+
+    def search_cell(kind,a,b,final):
         nonlocal examined,combinations,exhausted
         if exhausted or b-a<3 or (b-a)%2==0:
             return ()
@@ -478,15 +490,17 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         return kept()
 
     candidates = []
+    partial = []
     coverage = {}
     if endpoint_query is not None and len(pivots) >= 4:
         end = len(pivots) - 1
         for kind in families:
             cell = parse(kind, 0, end, final)
+            if exhausted:
+                partial.extend(cell)
+                break
             if cell:
                 candidates.append(cell[0])
-            if exhausted:
-                break
         coverage[end] = {"completed_starts": [] if exhausted else [0], "partial_start": 0 if exhausted else None}
     elif endpoint_query is None:
         ends = list(range(len(pivots) - 1, max(-1, len(pivots) - 4), -1))
@@ -499,9 +513,11 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                 if start < 0:
                     continue
                 for kind in families:
-                    candidates.extend(parse(kind, start, end, final))
+                    cell = parse(kind, start, end, final)
                     if exhausted:
+                        partial.extend(cell)
                         break
+                    candidates.extend(cell)
                 if exhausted:
                     visited["partial_start"] = start
                     break
@@ -550,4 +566,5 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             "primary":None,"root_role":"unknown","leaf_policy":"geometry_only_at_finest_pivot_grain",
             "candidates": displayed, "review_candidates": review[:12], "review_candidate_count": len(review), "covered_ranges": covered_ranges, "distinct_intervals": len(groups),
             "candidate_count":len(candidates),
+            "partial_candidate_count":len(partial),
             "selection":"ranked_conditional_candidates_at_declared_leaf_grain"}

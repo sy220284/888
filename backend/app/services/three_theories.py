@@ -55,6 +55,7 @@ from app.indicators.gann_hilo_study import hilo_holdout
 from app.indicators.gann_intraday import intraday_evidence
 from app.indicators.gann_original import original_analysis, reverse_swing_observation
 from app.services.theory_minute import read_minutes
+from app.services.theory_rulebook import rulebook_provenance
 from app.services.shared_work import SharedWork
 from app.services.theory_checkpoints import daily_f1_checkpoint, cached_gann_swing
 from app.services.theory_structure_store import cached_structure, code_version
@@ -271,7 +272,9 @@ def _gann(
     ]
     if unit is None and not slopes:
         return None
-    result = gann_geometry(bars, index, price, -1 if high else 1, unit or median(slopes), sessions, bar_only=period == "minute")
+    result = gann_geometry(bars, index, price, -1 if high else 1,
+                           unit if unit is not None else median(slopes), sessions, bar_only=period == "minute",
+                           scale_basis="manual_price_per_bar" if unit is not None else "median_recent_swing_speed")
     result["anchor"].update({"confirmed_at": confirmed_at, "mode": "manual" if anchor else "confirmed_pivot"})
     result["scale_mode"] = "manual" if unit is not None else "median_recent_swing"
     # Fix the pair at the selected anchor's confirmation rather than taking
@@ -439,6 +442,7 @@ def _analyze_three_theories(
     bars = [{**row, "date": row["date"].isoformat()} for row in rows]
     provenance = {
         "algorithm_sha256": code_version(),
+        "rulebook": rulebook_provenance(bi_standard),
         "input_bars_sha256": sha256(json.dumps(bars, sort_keys=True, allow_nan=False).encode()).hexdigest(),
         "observed_rows": len(bars),
         "source_daily_rows": len(raw_history),
@@ -677,6 +681,7 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
     forecast_context = None
     if want_elliott:
         period_counts = {}
+        subdivision_search = {}
         for target in (period, *other_periods):
             _, chart = get_chart(target)
             suffix = closed_suffix(chart)
@@ -684,6 +689,9 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
             scenarios = _cached_chart(chart, "wave_scenarios",
                 lambda: wave_scenarios(chart, intraday=intraday, post_bars=suffix), intraday, _content_digest(suffix))
             period_counts[target], active_counts[target] = scenarios["recognition"], scenarios["active"]
+            if "subdivision_search" in scenarios:
+                subdivision_search[target] = scenarios["subdivision_search"]
+        payload["elliott_subdivision_search"] = subdivision_search
         payload["elliott"] = period_counts[period]
         payload["elliott_grammar"] = _cached_chart(bars, "grammar", lambda: parse_wave_grammar(bars))
         if other_periods:

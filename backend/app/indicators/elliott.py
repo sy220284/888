@@ -6,7 +6,7 @@ from itertools import pairwise, product
 from math import log
 from datetime import datetime
 
-from app.indicators.elliott_grammar import flat_b_deep_enough, geometry, swing_price_pair
+from app.indicators.elliott_grammar import flat_b_deep_enough, geometry, projected_wave5_respects_wave3, swing_price_pair
 from app.indicators.elliott_active import active_projection
 from app.indicators.elliott_guidelines import guideline_score, project_channels
 from app.indicators.wavecycle_targets import calculate
@@ -144,7 +144,11 @@ def _targets(points: Sequence[Pivot], shape: Shape) -> list[dict]:
         direction = "down" if direction == "up" else "up"
     result = calculate(points[0].price, points[1].price, "projection", ratios,
                        points[-1].price, direction)
-    return [row for row in result["values"] if row["price"] > 0]
+    targets = [row for row in result["values"] if row["price"] > 0]
+    if len(points) == 5:
+        prices = [p.price for p in points]
+        targets = [row for row in targets if projected_wave5_respects_wave3([*prices, row["price"]])]
+    return targets
 
 
 def _extension(points: Sequence[Pivot]) -> int | None:
@@ -210,7 +214,24 @@ def _child_pattern(path: Sequence[Pivot], count: int, diagonal: str | None = Non
     return None
 
 
-def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, diagonal: str | None = None, bars: Sequence[dict] | None = None):
+@dataclass
+class _SubdivisionBudget:
+    limit: int = 60_000
+    spent: int = 0
+    exhausted: bool = False
+
+    def consume(self) -> bool:
+        if self.spent >= self.limit:
+            self.exhausted = True
+            return False
+        self.spent += 1
+        return True
+
+
+def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, diagonal: str | None = None, bars: Sequence[dict] | None = None, *,
+                budget: _SubdivisionBudget | None = None):
+    if budget is None:
+        budget = _SubdivisionBudget()
     interval = [pivot for pivot in fine if start.index < pivot.index < end.index]
     # Search the full set of extrema. Build edges only when the skipped
     # extrema lie inside the leg's price range; impossible paths are pruned
@@ -221,6 +242,8 @@ def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, dia
     for i, left in enumerate(nodes[:-1]):
         low = high = left.price
         for j in range(i + 1, len(nodes)):
+            if not budget.consume():
+                return None, None, len(interval) + 1, True
             right = nodes[j]
             if (left.high != right.high and
                 min(left.price, right.price) <= low <= high <= max(left.price, right.price)):
@@ -240,8 +263,8 @@ def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, dia
             if j in reachable[remaining - 1]:
                 yield from paths(j, remaining - 1, (*path, j))
 
-    for attempt, path in enumerate(paths(0, count, (0,))):
-        if attempt == 2048:
+    for path in paths(0, count, (0,)):
+        if not budget.consume():
             return None, None, len(interval) + 1, True
         shape = _child_pattern(path, count, diagonal, bars)
         if shape is not None:
@@ -250,7 +273,8 @@ def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, dia
 
 
 def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], bars: Sequence[dict],
-                 radius: int, fine_by_radius: dict[int, list[Pivot]]) -> list[dict]:
+                 radius: int, fine_by_radius: dict[int, list[Pivot]], *,
+                 budget: _SubdivisionBudget | None = None) -> list[dict]:
     expected = _SUBDIVISIONS.get(pattern)
     if pattern == "终结倾斜三角":
         expected = (3, 3, 3, 3, 3)
@@ -258,19 +282,21 @@ def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], b
         expected = (5, 3, 5, 3, 5)
     if expected is None or radius not in fine_by_radius:
         return []
+    if budget is None:
+        budget = _SubdivisionBudget()
     evidence = []
     for (left, right), label, count in zip(pairwise(points), labels[1:], expected, strict=True):
         # Port the contextual positions from SmarterSystems TryBuildDiagonal.
         diagonal = {"1": "领先倾斜三角", "A": "领先倾斜三角",
                     "5": "终结倾斜三角", "C": "终结倾斜三角"}.get(label)
-        child, shape, visible, bounded = _child_path(left, right, fine_by_radius[radius], count, diagonal, bars)
+        child, shape, visible, bounded = _child_path(left, right, fine_by_radius[radius], count, diagonal, bars, budget=budget)
         status = "细分符合" if shape else "细分搜索预算耗尽" if bounded else "细分待确认"
         row = {"leg": label, "expected": count, "visible": visible, "search_bounded": bounded,
                "status": status, "points": [], "children": []}
         if shape:
-            children = _subdivision(shape.name, child, shape.labels, bars, radius // 2, fine_by_radius)
+            children = _subdivision(shape.name, child, shape.labels, bars, radius // 2, fine_by_radius, budget=budget)
             if shape.name == "领先倾斜三角" and not all(item["status"] == "细分符合" for item in children):
-                alternative = _subdivision("终结倾斜三角", child, shape.labels, bars, radius // 2, fine_by_radius)
+                alternative = _subdivision("终结倾斜三角", child, shape.labels, bars, radius // 2, fine_by_radius, budget=budget)
                 if alternative and all(item["status"] == "细分符合" for item in alternative):
                     children = alternative
             if shape.name in ("领先倾斜三角", "终结倾斜三角") and (
@@ -300,8 +326,13 @@ def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], b
     return evidence
 
 
-def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: Sequence[dict] = ()) -> dict:
+def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: Sequence[dict] = (),
+                   subdivision_budget: int = 60_000) -> dict:
     from app.indicators.elliott_market_guidelines import market_guidelines, momentum_series, scenario_zones
+
+    if subdivision_budget < 0:
+        raise ValueError("波浪细分预算不得为负")
+    budget = _SubdivisionBudget(subdivision_budget)
 
     rsi = momentum_series([bar['close'] for bar in bars])
     scenarios = []
@@ -372,7 +403,7 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
                   for i, p in enumerate(record["points"])]
         record["subdivision"] = _subdivision(
             record["pattern"], points, [p["label"] for p in record["points"]], bars,
-            record["radius"] // 2, fine_by_radius,
+            record["radius"] // 2, fine_by_radius, budget=budget,
         )
         # An unverified detailed subdivision remains a price-shape candidate.
         if record["pattern"] == "倾斜三角":
@@ -418,7 +449,8 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
             "duration_reference","forecast_status","forecast_scope")}})
     active.sort(key=lambda r:(-(r["score"]+r["guidelines"].get("score",0)*.5),r["radius"],r["points"][-1]["date"]))
     return {"recognition":historical,"active":active[:24],"active_eligible":len(active),
-            "active_search_quota":3}
+            "active_search_quota":3,
+            "subdivision_search":{"budget":budget.limit,"spent":budget.spent,"exhausted":budget.exhausted}}
 
 
 def wave_analysis(bars: Sequence[dict], *, intraday: bool = False) -> list[dict]:

@@ -61,7 +61,7 @@ def _defer_writes(root):
 
 @lru_cache(maxsize=1)
 def code_version():
-    from app.services.engine_jobs.theory_scan import algorithm_digest
+    from app.services.theory_fingerprint import algorithm_digest
     return algorithm_digest()
 
 

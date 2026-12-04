@@ -67,12 +67,15 @@ def advance_stroke(raw, standard, groups, ma5, strokes, last, current):
         if start < 1 or end + 1 >= len(groups) or not _touch_ma5(groups, ma5, start, end, direction):
             return last
     elif standard == "2007-09-18":
-        # Equal extrema use the earliest raw source, exactly as the full profile.
-        def source_index(fractal):
+        # Several raw candles may own the same merged extreme. A strict
+        # stroke is valid only if every possible pair leaves three raw bars
+        # between the endpoints. A single earliest→earliest choice can admit
+        # a stroke whose actual source interval is too short.
+        def matching_sources(fractal):
             column = "high" if fractal.kind == "top" else "low"
-            return next(i for i in groups[fractal.bar_index].elements if raw[i][column] == fractal.value)
+            return (i for i in groups[fractal.bar_index].elements if raw[i][column] == fractal.value)
 
-        if source_index(current) - source_index(last) < 4:
+        if min(matching_sources(current)) - max(matching_sources(last)) < 4:
             return last
     strokes.append(BI(direction, last, current, start, end))
     return current

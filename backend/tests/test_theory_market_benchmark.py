@@ -170,3 +170,16 @@ def test_forecast_missing_cutoff_does_not_vote():
     p={"period":"day","cutoff":"2024-01-02","bars":[{"date":"2024-01-01","close":10}]}
     assert build_forecast(p,{},None,[])["status"]=="unavailable"
     assert all(v is None for v in build_forecast(p,{},None,[])["selected"].values())
+
+
+def test_manual_label_gate_uses_evaluated_holdout_by_theory_not_file_rows():
+    from app.services.theory_market_benchmark import manual_label_coverage
+
+    counts={"labeled_qfq_holdout_chan":2,"labeled_qfq_holdout_elliott":3,"labeled_qfq_holdout_gann":1}
+    assert manual_label_coverage(counts,2)=={
+        "status":"insufficient_independent_labels","minimum_per_theory":2,
+        "observations":{"chan":2,"elliott":3,"gann":1},
+    }
+    counts["labeled_qfq_holdout_gann"]+=1
+    assert manual_label_coverage(counts,2)["status"]=="minimum_met"
+    assert manual_label_coverage({})["status"]=="insufficient_independent_labels"

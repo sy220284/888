@@ -515,6 +515,9 @@ def _summarize_theories(result: dict[str, Any]) -> dict[str, Any]:
     trend = result.get("gann_trend_indicators")
     cross = result.get("elliott_cross_period") or {}
     extras = {
+        "rulebook_version": (result.get("provenance",{}).get("rulebook") or {}).get("version"),
+        "elliott_subdivision_search": (result.get("elliott_subdivision_search") or {}).get(result["period"]),
+        "gann_fan_calibration": (result.get("gann") or {}).get("fan_calibration"),
         "gann_trend_indicators": {
             key: {**fields(row, "direction", "structural_break_direction", "active_extreme"),
                   "ambiguous_count": len(row["ambiguous_dates"])}

@@ -3,9 +3,7 @@ from datetime import datetime, time, timedelta
 from decimal import Context, localcontext
 from hashlib import sha256
 from pathlib import Path
-from importlib.metadata import PackageNotFoundError, version
 from types import SimpleNamespace
-from inspect import getfile
 
 import polars as pl
 from tivelo_backtest.snapshot import PortableSnapshotReader
@@ -15,37 +13,10 @@ from tivelo_contracts.data import BarQuery, HistoryQuery
 
 from app.market_time import CN_TZ
 from app.services.fs_utils import atomic_write_text
+from app.services.theory_fingerprint import algorithm_digest
 from app.services.today_research import CLOSE_READY, calendar_days
 from .storage import JobError
 from .theory_scan_models import STRATEGY_EVIDENCE_VERSION, TheoryScanArchive, TheoryScanContents
-
-
-def algorithm_digest():
-    app = Path(__file__).resolve().parents[2]
-    paths = sorted((app/"indicators").glob("*.py")) + sorted((app/"services").glob("theory*.py"))
-    paths += [app/"services"/"three_theories.py", app/"services"/"today_research.py", Path(__file__), Path(__file__).with_name("theory_scan_models.py"), Path(__file__).with_name("theory_index.py")]
-    paths += [app / "repository.py", app / "services" / "daily_trade_status.py"]
-    from tivelo_backtest.research import matrix, matrix_features
-    from chan.xd import XD
-    from tivelo_market_cn.presets import installed_calendar_presets
-    from tivelo_data.legacy import repository_files
-    h = sha256()
-    for preset in installed_calendar_presets():
-        h.update(preset.version_id.encode()+b"\0")
-    for package in ("chan-lun-core", "numpy", "numba", "tivelo-backtest", "tivelo-contracts", "polars"):
-        try:
-            installed = version(package)
-        except PackageNotFoundError:
-            if package != "numba":
-                raise
-            installed = "unavailable"
-        h.update(package.encode()+b"\0"+installed.encode()+b"\0")
-    for module in (matrix, matrix_features, XD, PortableSnapshotReader, repository_files):
-        path=Path(getfile(module))
-        h.update(path.name.encode()+b"\0"+path.read_bytes()+b"\0")
-    for p in paths:
-        h.update(str(p.relative_to(app)).encode()+b"\0"+p.read_bytes()+b"\0")
-    return h.hexdigest()
 
 
 def validate_theory_identity(reader, spec, cutoff):

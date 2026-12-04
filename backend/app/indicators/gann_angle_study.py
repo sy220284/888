@@ -225,9 +225,17 @@ def next_open_replay(frame: pd.DataFrame, desired: pd.Series, start: int, cost_b
         raise ValueError("次日开盘回放须有对应的前收盘信号和留后行情")
     if not 0 <= cost_bps < 10_000:
         raise ValueError("单边交易成本须小于全部成交额")
+    if not desired.index.equals(frame.index):
+        raise ValueError("前收盘信号必须与行情索引对齐")
+    signals = desired.iloc[start-1:-1]
+    if not signals.dropna().isin((0, 1)).all():
+        raise ValueError("开盘回放信号须为 0、1 或未知")
+    required = frame.loc[:, ["open","high","low","close"]].iloc[start-1:].to_numpy(dtype=float)
+    if not np.isfinite(required).all() or (required <= 0).any():
+        raise ValueError("开盘回放价格须为有限正数")
     position = False
     portfolio = benchmark = 1.0
-    trades = one_price_trades = 0
+    trades = one_price_trades = unknown_signal_sessions = 0
     open_count = len(frame) - start
     for i in range(start, len(frame)):
         row, prior = frame.iloc[i], frame.iloc[i - 1]
@@ -235,7 +243,13 @@ def next_open_replay(frame: pd.DataFrame, desired: pd.Series, start: int, cost_b
         intraday = float(row["close"] / row["open"])
         portfolio *= overnight if position else 1.0
         benchmark *= intraday * (overnight if i > start else 1.0)
-        target = bool(desired.iloc[i - 1])
+        signal = desired.iloc[i - 1]
+        if pd.isna(signal):
+            # No new instruction: retain the position already held through the open.
+            unknown_signal_sessions += 1
+            target = position
+        else:
+            target = bool(signal)
         if target != position:
             trades += 1
             one_price_trades += int(row["high"] == row["low"])
@@ -245,6 +259,7 @@ def next_open_replay(frame: pd.DataFrame, desired: pd.Series, start: int, cost_b
     return {
         "execution_model": "prior_close_next_open_ohlc_simulation",
         "sessions": open_count, "turnover_events": trades, "one_price_assumed_fills": one_price_trades,
+        "unknown_signal_sessions": unknown_signal_sessions,
         "strategy_return": portfolio - 1.0, "benchmark_return": benchmark - 1.0,
         "cost_bps": cost_bps, "fill_assumption": "observed_open_ignores_order_availability",
         "end_position_open": position,

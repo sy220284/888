@@ -158,3 +158,35 @@ def test_developing_flat_uses_same_exact_decimal_b_boundary():
         assert flat_b_deep_enough(*prices[:3])
         assert geometry("F",prices)["status"]=="geometry_pass"
     assert not flat_b_deep_enough(100.01,100,100.00899)
+
+
+def test_interrupted_grammar_cell_never_joins_structural_candidate_list(monkeypatch):
+    from datetime import date, timedelta
+    from app.indicators import elliott_grammar
+
+    # Stub only the geometry oracle to force many feasible partitions; drive
+    # the actual pivot, recurrence, budget, and output paths.
+    monkeypatch.setattr(elliott_grammar, "_geometry_cached", lambda *args: {
+        "status": "geometry_pass", "subtype": "regular", "direction": "up",
+    })
+    bars = [{"date": (date(2025,1,1)+timedelta(days=i)).isoformat(),
+             "high": p+.1, "low": p-.1, "close": p}
+            for i in range(24) for p in [100+20*(i%2)]]
+    result = elliott_grammar.parse_wave_grammar(bars, budget=47)
+    assert result["budget_exhausted"] and result["partial_candidate_count"] == 1
+    exhausted = next(row for row in result["covered_ranges"] if row["partial_start"])
+    assert ("2025-01-14", "2025-01-23") == (exhausted["partial_start"], exhausted["end"])
+    assert all((node["endpoints"][0]["date"], node["endpoints"][-1]["date"])
+               != (exhausted["partial_start"], exhausted["end"]) for node in result["candidates"])
+
+
+def test_displayed_developing_wave5_targets_obey_completed_geometry():
+    from app.indicators.elliott import Pivot, _shape, _targets
+
+    prices = [100, 120, 105, 126, 121]
+    points = [Pivot(i, p, bool(i % 2), i) for i, p in enumerate(prices)]
+    shape, = _shape(points)
+    targets = _targets(points, shape)
+    assert [row["ratio"] for row in targets] == [0.618, 1.]
+    assert all(geometry("I", [*prices, row["price"]])["status"] == "geometry_pass"
+               for row in targets)

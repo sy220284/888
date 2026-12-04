@@ -8,6 +8,7 @@ from itertools import groupby
 import json
 from pathlib import Path
 from random import Random
+import re
 from zoneinfo import ZoneInfo
 
 from app.services.theory_archive import Archive, ReplayRepo, archive_symbol
@@ -137,6 +138,8 @@ def load_labels(path):
             if not line.strip():
                 continue
             r=json.loads(line)
+            if not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)", r.get("symbol", "")) or r.get("period") not in PERIODS:
+                raise ValueError("invalid independent manual label coordinate")
             key=(r["symbol"],r["period"],date.fromisoformat(r["cutoff"]))
             categories={}
             for name,field in (("chan","acceptable_chan_movements"),("elliott","acceptable_elliott_patterns"),("gann","acceptable_gann_trends")):
@@ -145,7 +148,9 @@ def load_labels(path):
                     if not isinstance(values,list) or not values or any(not isinstance(v,str) or not v for v in values):
                         raise ValueError("invalid shape label list")
                     categories[name]=set(values)
-            if key in labels or not categories or not r.get("reviewer") or not r.get("evidence"):
+            if key in labels or not categories or any(
+                not isinstance(r.get(field),str) or not r[field].strip() for field in ("reviewer","evidence")
+            ):
                 raise ValueError("invalid independent manual label")
             labels[key]=categories
     return labels
@@ -241,13 +246,17 @@ def run(args):
                                     state="first_observed" if previous is None else "withdrawn" if identity is None else "unchanged" if identity==previous else "replaced"
                                     coverage["lifecycle_"+theory+"_"+state]+=1
                                 last_forecasts[life_key]=identity
+                        case_labels=labels.get((symbol,period,cutoff))
+                        if case_labels and basis=="qfq" and split(cutoff)=="retrospective_holdout":
+                            for name in case_labels:
+                                coverage["labeled_qfq_holdout_"+name]+=1
                         for horizon in HORIZONS:
                             key=f"{split(cutoff)}|{period}|{basis}|{horizon}|{source[:2]}|{regime}"
                             metrics=counters()
                             outcome=future[:horizon] if len(future)>=horizon else []
                             target_path=[r for r in path if r["date"]<=outcome[-1]["date"]] if outcome else []
                             evaluate(payload,outcome,timing_daily,metrics,
-                                     labels.get((symbol,period,cutoff)),origin_close=origin_close,target_path=target_path)
+                                     case_labels,origin_close=origin_close,target_path=target_path)
                             evaluate_forward(payload,outcome,target_path,timing_daily,metrics,origin_close,seen_windows[(basis,horizon)])
                             for name,m in metrics.items():
                                 groups[key][name].update(m)
@@ -276,6 +285,13 @@ def run(args):
     print(json.dumps({"shard":args.shard,"coverage":dict(coverage),"assigned_symbols":len(assigned),"errors":errors[:10]},ensure_ascii=False))
     if coverage["load_error"] or coverage["analysis_error"] or not coverage["successful"]:
         raise SystemExit("replay execution errors or no successful observations; inspect report")
+
+
+def manual_label_coverage(coverage, minimum=1):
+    """Count usable, once-per-observation holdout labels, not file rows or horizons."""
+    counts={name:coverage.get("labeled_qfq_holdout_"+name,0) for name in ("chan","elliott","gann")}
+    return {"status":"minimum_met" if all(n>=minimum for n in counts.values()) else "insufficient_independent_labels",
+            "minimum_per_theory":minimum,"observations":counts}
 
 
 def merge(args):
@@ -344,9 +360,12 @@ def merge(args):
          "holdout_qfq_by_regime_day_h5":{k:{name:rates(v) for name,v in g.items()} for k,g in sorted(by_regime.items())},
          "holdout_qfq_by_horizon":{k:{name:rates(v) for name,v in g.items()} for k,g in sorted(by_horizon.items())},
          "sample_symbols":sorted(s for r in reports for s in r.get("sample_symbols",[])),
-         "manual_shape_labels":first["label_records"],"errors":[e for r in reports for e in r["errors"]][:100]}
+         "manual_shape_labels":first["label_records"],
+         "manual_shape_label_coverage":manual_label_coverage(coverage,getattr(args,"min_manual_labels",None) or 1),"errors":[e for r in reports for e in r["errors"]][:100]}
     Path(args.output).write_text(json.dumps(out,ensure_ascii=False,allow_nan=False,indent=2)+"\n")
     print(json.dumps({"coverage":out["coverage"],"assigned_symbols":out["assigned_symbols"],"market_regime_reference":out["market_regime_reference"],"symbol_cluster_diagnostics":intervals,"primary_holdout_daily_qfq_h5":{k:v for k,v in out["primary_holdout_daily_qfq_h5"].items() if k in ("chan","elliott","gann","consensus","forecast_chan","forecast_elliott","forecast_gann","forecast_joint","joint_price_time")}},ensure_ascii=False))
+    if getattr(args,"min_manual_labels",None) and out["manual_shape_label_coverage"]["status"]!="minimum_met":
+        raise ValueError("usable independent qfq holdout labels below the per-theory minimum")
     # Compact diagnostics in logs allow inspection even without downloading ZIP.
     keys=("observations","point_predicted","point_reference","point_matched","point_precision","point_recall",
           "mean_point_time_error_bars","mean_confirm_delay_bars","mean_cycle_interval_error_bars",
@@ -420,6 +439,7 @@ def main():
     m=sub.add_parser("merge")
     m.add_argument("--reports",required=True)
     m.add_argument("--output",required=True)
+    m.add_argument("--min-manual-labels",type=int,help="Fail unless each theory has this many usable labeled qfq holdout observations")
     c=sub.add_parser("compare")
     c.add_argument("--baseline",required=True)
     c.add_argument("--current",required=True)
@@ -433,6 +453,8 @@ def main():
             parser.error("invalid observation years")
         run(args)
     elif args.command=="merge":
+        if args.min_manual_labels is not None and args.min_manual_labels<1:
+            parser.error("minimum manual labels must be positive")
         merge(args)
     else:
         compare(args)

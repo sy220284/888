@@ -3,17 +3,36 @@
 from bisect import bisect_left
 from collections.abc import Callable, Sequence
 from datetime import date, timedelta
-from math import sqrt
+from math import isfinite, sqrt
 
 RATIOS = ((1, 8), (1, 4), (1, 3), (1, 2), (1, 1), (2, 1), (3, 1), (4, 1), (8, 1))
 ANGLES = (45, 90, 135, 180, 225, 270, 315, 360)
 CYCLES = (7, 14, 21, 28, 30, 45, 60, 90, 120, 144, 180, 270, 360)
 
 
+ELAPSED_AXIS = "anchor_excluded"
+ORIGINAL_CALENDAR_AXIS = "anchor_included_ga29"
+TIME_COUNT_MODES = {"bar": ELAPSED_AXIS, "session": ELAPSED_AXIS, "calendar": ELAPSED_AXIS}
+
+
+def _axis_dates(bars, index, anchor, future_sessions, count, *, include_calendar_anchor=False):
+    """Calendar-day and observed/trading axes use separately declared origins."""
+    if count < 1:
+        raise ValueError("计时数量须为正数")
+    calendar_day = (anchor + timedelta(days=count - int(include_calendar_anchor))
+                    if anchor is not None and count <= 36525 else None)
+    return (bars[index + count]["date"] if index + count < len(bars) else None,
+            calendar_day.isoformat() if calendar_day is not None else None,
+            future_sessions[count - 1].isoformat() if count <= len(future_sessions) else None)
+
+
 def gann_geometry(
     bars: Sequence[dict], index: int, price: float, direction: int, scale: float,
     sessions: Sequence[date] = (), *, bar_only: bool = False,
+    scale_basis: str = "explicit_price_per_bar",
 ) -> dict:
+    if not isfinite(scale) or scale <= 0:
+        raise ValueError("角度线基准须为有限正数")
     anchor_label, latest_label = bars[index]["date"], bars[-1]["date"]
     anchor = None if bar_only else date.fromisoformat(anchor_label)
     latest = None if bar_only else date.fromisoformat(latest_label)
@@ -32,14 +51,13 @@ def gann_geometry(
         for p, t in RATIOS
     ]
     future_sessions = [session for session in sessions if session > anchor] if anchor in sessions else []
-    windows = [
-        {"count": count, "session_status": ("not_applicable" if bar_only else
-          "calendar_uncovered" if anchor not in sessions else "beyond_calendar" if len(future_sessions) < count else "available"),
-         "calendar_date": (anchor + timedelta(days=count)).isoformat() if anchor is not None else None,
-         "bar_date": bars[index + count]["date"] if index + count < len(bars) else None,
-         "session_date": future_sessions[count - 1].isoformat() if len(future_sessions) >= count else None}
-        for count in CYCLES
-    ]
+    windows = []
+    for count in CYCLES:
+        bar_date, calendar_date, session_date = _axis_dates(bars,index,anchor,future_sessions,count)
+        windows.append({"count":count,"bar_date":bar_date,"calendar_date":calendar_date,"session_date":session_date,
+                        "session_status":"not_applicable" if bar_only else
+                        "calendar_uncovered" if anchor not in sessions else
+                        "beyond_calendar" if session_date is None else "available"})
     swing = bars[index:]
     swing_low = min(bar["low"] for bar in swing)
     swing_high = max(bar["high"] for bar in swing)
@@ -67,6 +85,10 @@ def gann_geometry(
         "time_axis": "bar" if bar_only else "calendar_and_bar",
         "anchor": {"date": anchor_label, "price": price, "direction": direction},
         "scale": scale, "elapsed_bars": elapsed, "square_of_nine": wheel, "fan": line_values,
+        "fan_calibration": {"basis":scale_basis,"scope":
+            "engineering_speed_projection" if scale_basis=="median_recent_swing_speed" else "explicit_chart_scale",
+            "unit":"price_per_chart_bar"},
+        "time_count_modes":dict(TIME_COUNT_MODES),
         "square_of_nine_profile": "modern-root-projection",
         "time_windows": windows, "range_divisions": divisions,
         "box": {"start": anchor_label, "end": latest_label, "low": swing_low, "high": swing_high,
@@ -247,13 +269,11 @@ def price_time_squares(
             exact = points * multiple
             count = int(exact.to_integral_value(rounding=ROUND_CEILING))
             # GA-29's 386-day Dow example counts the extreme day as day one.
-            calendar_day = anchor + timedelta(days=count - 1) if period == "day" and count <= 36525 else None
-            windows.append({
-                "multiple": multiple, "exact_periods": float(exact), "whole_periods": count,
-                "date": bars[index + count]["date"] if index + count < len(bars) else None,
-                "calendar_date": calendar_day.isoformat() if calendar_day else None,
-                "session_date": future[count - 1].isoformat() if count <= len(future) else None,
-            })
+            bar_date, calendar_date, session_date = _axis_dates(
+                bars,index,anchor,future,count,include_calendar_anchor=True,
+            )
+            windows.append({"multiple":multiple,"exact_periods":float(exact),"whole_periods":count,
+                            "date":bar_date,"calendar_date":calendar_date,"session_date":session_date})
         subsequent = bars[index + 1:]
         if kind == "high":
             breached = next((bar["date"] for bar in subsequent if Decimal(str(bar["high"])) > points), None)
@@ -276,7 +296,8 @@ def price_time_squares(
             window["axis_status"] = {axis: window_status(window[axis], axis)
                                      for axis in ("date", "calendar_date", "session_date")}
         output.append({"kind": kind, "anchor_date": anchor_label, "known_at": known_at, "price_points": float(points),
-                       "period": period, "breached_at": breached, "windows": windows})
+                       "period": period, "breached_at": breached, "windows": windows,
+                       "time_count_modes":{**TIME_COUNT_MODES,"calendar":ORIGINAL_CALENDAR_AXIS}})
     return output
 
 

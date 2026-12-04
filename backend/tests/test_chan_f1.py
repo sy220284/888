@@ -224,3 +224,83 @@ def test_compiled_f1_resume_reproduces_visible_changes_at_checkpoint():
             assert [(i, [b.to_dict() for b in strokes]) for i, strokes in resumed] == [
                 (i, [b.to_dict() for b in strokes]) for i, strokes in full if i >= first
             ]
+
+
+def test_new_stroke_extreme_ties_never_certify_too_short_raw_interval():
+    from app.indicators.chan_compiled import compiled_prefixes
+    from app.indicators.chan_strokes import stroke_structure
+
+    # The downward inclusion merges these adjacent low-96 candles at
+    # source index 3 and 4. The next high is at index 7: 3→7 has
+    # three intervening rows, but 4→7 has two.
+    ranges = [(100,103),(97,103),(98,103),(96,100),(96,102),
+              (99,102),(100,103),(101,106),(100,104)]
+
+    def check(rows, expected):
+        bars = [{"dt": datetime(2025,1,1)+timedelta(days=i), "low":float(lo),
+                 "high":float(hi),"open":(hi+lo)/2,"close":(hi+lo)/2,"volume":1.}
+                for i,(lo,hi) in enumerate(rows)]
+        compiled = list(compiled_prefixes(bars,"2007-09-18"))
+        for j,prefix in enumerate(compiled,1):
+            _,_,full=stroke_structure(bars[:j],"2007-09-18")
+            assert [b.to_dict() for b in prefix]==[b.to_dict() for b in full]
+        assert [(b.start_value,b.end_value) for b in compiled[-1]]==expected
+
+    def mirror(rows):
+        return [(200-hi,200-lo) for lo,hi in rows]
+
+    unique = [*ranges[:4],(96.1,102),*ranges[5:]]
+    # If the high is a further bar away, the ambiguous low is legal
+    # under both candidate coordinates.
+    wider = [*ranges[:7],(100.5,104),*ranges[7:]]
+    for rows, expected in ((ranges,[]),(unique,[(96.,106.)]),(wider,[(96.,106.)])):
+        check(rows,expected)
+        check(mirror(rows),[(200-a,200-b) for a,b in expected])
+
+
+def test_frozen_real_etf_confirms_pens_and_first_center_events_at_annotated_times():
+    """Independent upstream manual 0.9.3 ETF fixture, at its native pen level."""
+    import json
+    from pathlib import Path
+
+    from chan import ConfirmedMove, track_center_lineage
+    from app.indicators.chan_compiled import compiled_prefixes
+
+    data=json.loads((Path(__file__).parent/"fixtures"/"chan_upstream_completed.json").read_text())
+    for case in data["cases"]:
+        bars=[dict(dt=datetime.fromisoformat(row["dt"]),open=row["open"],close=row["close"],
+                   high=row["high"],low=row["low"],volume=row["vol"]) for row in case["raw_rows"]]
+        fixed_expected=case["units"]
+        seen={}
+        formation=[]
+        snapshots=list(compiled_prefixes(bars,case["standard"]))
+        for count,strokes in enumerate(snapshots,1):
+            seen.update({i: min(count,seen.get(i,count)) for i in range(len(strokes[:-1]))})
+            records = [(b.direction,b.start_index,b.end_index,round(b.start_value*1000),round(b.end_value*1000))
+                       for b in strokes[:-1]]
+            assert records==[(b["direction"],b["start_index"],b["end_index"],b["start_ticks"],b["end_ticks"])
+                             for b in fixed_expected[:len(records)]]
+        assert list(seen.values())==case["foundation"]["bis_confirmed_raw_count"]
+        units=[]
+        for i,(unit,frozen) in enumerate(zip(snapshots[-1][:-1],fixed_expected,strict=True)):
+            first_visible=bars[seen[i]-1]["dt"]+timedelta(hours=15,minutes=5)
+            assert first_visible==datetime.fromisoformat(frozen["confirmed_dt"])
+            assert (unit.start_dt.date().isoformat(),unit.end_dt.date().isoformat())==(
+                frozen["start_dt"],frozen["end_dt"])
+            assert (round(unit.low*1000),round(unit.high*1000))==(frozen["low_ticks"],frozen["high_ticks"])
+            units.append(ConfirmedMove(str(i),"bi",unit.direction,unit.start_dt,unit.end_dt,
+                                       unit.start_value,unit.end_value,unit.low,unit.high,first_visible))
+        for name in ("A","B"):
+            role=case["roles"][name]
+            event=next(row for row in case["ledger"] if row["event"]==name+"_open")
+            known=datetime.fromisoformat(event["first_dt"])
+            prior=track_center_lineage(units,known-timedelta(microseconds=1), "trend")
+            current=track_center_lineage(units,known,"trend")
+            assert all(snap.unit_ids[0]!=str(role["zn"][0]) for snap in prior.centers)
+            formed=next(snap for snap in current.centers if snap.unit_ids[0]==str(role["zn"][0]))
+            assert formed.confirmed_dt==known
+            assert tuple(round(getattr(formed,k)*1000) for k in ("zd","zg","dd","gg"))==tuple(
+                role[k] for k in ("zd","zg","dd","gg"))
+            formation.append(formed)
+        assert case["trend"]["direction"]=="up"
+        assert round((formation[1].dd-formation[0].gg)*1000)==case["roles"]["gap_ticks"]>0

@@ -103,3 +103,91 @@ def test_square_windows_do_not_survive_early_range_break():
     assert result["breached_at"]==bars[8]["date"]
     assert result["windows"][0]["axis_status"]["date"]=="cancelled"
     assert result["windows"][0]["axis_status"]["calendar_date"]=="cancelled"
+
+
+def test_point_chart_first_leg_has_its_own_confirmation_without_future_leak():
+    for prices, side, kind in (([100, 98, 106, 107], "up", "bottom"),
+                                ([100, 102, 94, 93], "down", "top")):
+        rows = [{"date": str(i), "price": price} for i, price in enumerate(prices)]
+        before = point_swing(rows[:3], 9)
+        assert before["direction"] is None and before["initial_turn"] is None and before["active"] is None
+        result = point_swing(rows, 9)
+        assert result["direction"] == side
+        assert result["initial_turn"] == {
+            "date": "1", "price": prices[1], "kind": kind, "confirmed_at": "3",
+        }
+        assert result["turns"] == []
+
+
+def test_hilo_missing_latest_shifted_average_is_unknown_and_json_safe():
+    import json
+
+    from app.indicators.gann_hilo_study import hilo_holdout
+
+    bars = [{"date": str(i), "high": 11, "low": 9, "close": 10} for i in range(30)]
+    warmup = hilo_holdout(bars[:10])
+    assert warmup["status"] == "insufficient_history" and warmup["direction"] is None
+    bars[-2]["high"] = float("nan")
+    result = hilo_holdout(bars)
+    assert result["status"] == "unknown_latest"
+    assert result["line"] is None and result["direction"] is None
+    json.dumps(result, allow_nan=False)
+    bars[-2]["high"] = 11
+    bars[-1]["close"] = float("inf")
+    assert hilo_holdout(bars)["direction"] is None
+    json.dumps(hilo_holdout(bars), allow_nan=False)
+
+
+def test_gann_angle_and_distinct_time_axis_conventions_have_provenance():
+    from datetime import timedelta
+
+    from app.indicators.gann import gann_geometry, price_time_squares
+
+    anchor = date(2025, 1, 3)  # Friday; natural days and trading days diverge.
+    sessions = [anchor + timedelta(days=offset) for offset in (0, 3, 4, 5, 6, 7, 10, 11)]
+    bars = [{"date": d.isoformat(), "open": 7, "high": 7, "low": 7, "close": 7} for d in sessions]
+    data = gann_geometry(bars, 0, 7, 1, 2, sessions, scale_basis="median_recent_swing_speed")
+    ray = next(r for r in data["fan"] if r["ratio"] == "1×1")
+    assert ray["price"] == 21
+    assert data["fan_calibration"] == dict(basis="median_recent_swing_speed",
+        scope="engineering_speed_projection", unit="price_per_chart_bar")
+    assert data["time_windows"][0]["calendar_date"] == "2025-01-10"
+    assert data["time_windows"][0]["session_date"] == "2025-01-14"
+    original = price_time_squares(bars, {"high":{"index":0,"price":7}}, sessions, "day")[0]
+    assert original["time_count_modes"]["calendar"] == "anchor_included_ga29"
+    assert data["time_count_modes"]["calendar"] == "anchor_excluded"
+    assert original["windows"][0]["calendar_date"] == "2025-01-09"
+    assert original["windows"][0]["session_date"] == "2025-01-14"
+    assert original["windows"][0]["date"] == "2025-01-14"
+
+
+def test_next_open_replay_unknown_never_opens_a_position_and_indices_are_checked():
+    import pandas as pd
+
+    from app.indicators.gann_angle_study import next_open_replay
+
+    frame = pd.DataFrame({"open":[100., 110., 130., 150.], "close":[101., 111., 131., 151.],
+                          "high":[102., 112., 132., 152.], "low":[99., 109., 129., 149.]})
+    signals = pd.Series([float("nan"), 1., float("nan"), 0.])
+    output = next_open_replay(frame,signals,1,0.)
+    assert output["unknown_signal_sessions"] == 2
+    assert output["turnover_events"] == 1
+    assert output["strategy_return"] == pytest.approx(151/130 - 1)
+    with pytest.raises(ValueError, match="索引对齐"):
+        next_open_replay(frame, signals.shift(1).set_axis(range(10,14)),1,0)
+    frame.loc[2,"open"] = 0
+    with pytest.raises(ValueError, match="有限正数"):
+        next_open_replay(frame,signals,1,0)
+
+
+def test_adapted_point_threshold_does_not_backdate_evidence_before_calibration():
+    from app.indicators.gann import gann_geometry
+    from app.indicators.gann_original import original_analysis
+
+    bars = [{"date":f"2025-01-0{i+1}","high":p,"low":p,"close":p,"volume":100.}
+            for i,p in enumerate((10.,20.,21.,22.))]
+    geometry = gann_geometry(bars,0,10,1,1)
+    geometry["anchor"]["confirmed_at"] = bars[-1]["date"]
+    chart = original_analysis(bars,geometry)["point_swing"]
+    assert chart["initial_turn"]["threshold_reached_at"] == "2025-01-02"
+    assert chart["initial_turn"]["confirmed_at"] == chart["threshold_known_at"] == "2025-01-04"

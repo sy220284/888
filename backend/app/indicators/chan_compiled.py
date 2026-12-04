@@ -20,8 +20,10 @@ def _stroke_events(high, low, ma, standard, first):
     ge = np.empty(n, np.int64)
     hs = np.empty(n, np.int64)
     ls = np.empty(n, np.int64)
+    h_last = np.empty(n, np.int64)
+    l_last = np.empty(n, np.int64)
     # At most two recalculated fractals per observation, each immutable.
-    meta = np.empty((2*n, 6), np.int64)
+    meta = np.empty((2*n, 7), np.int64)
     values = np.empty((2*n, 2))
     stack = np.empty(n, np.int64)
     # checkpoint after each stable fractal: last, count, last BI endpoints
@@ -45,12 +47,17 @@ def _stroke_events(high, low, ma, standard, first):
             ng += 1
             gh[j], gl[j] = h, l
             gs[j], ge[j], hs[j], ls[j] = i, i, i, i
+            h_last[j], l_last[j] = i, i
         else:
             up = gh[j] >= gh[j-1] if ng >= 2 else h >= gh[j]
             if (up and h > gh[j]) or (not up and h < gh[j]):
-                gh[j], hs[j] = h, i
+                gh[j], hs[j], h_last[j] = h, i, i
+            elif h == gh[j]:
+                h_last[j] = i
             if (up and l > gl[j]) or (not up and l < gl[j]):
-                gl[j], ls[j] = l, i
+                gl[j], ls[j], l_last[j] = l, i, i
+            elif l == gl[j]:
+                l_last[j] = i
             ge[j] = i
         unstable = max(1, ng-(3 if append else 2))
         while nf and meta[stack[nf-1], 1] >= unstable:
@@ -72,6 +79,7 @@ def _stroke_events(high, low, ma, standard, first):
             kind = 1 if top else -1
             meta[e,0], meta[e,1], meta[e,2] = kind, j, ge[j]
             meta[e,3], meta[e,4], meta[e,5] = gs[j-1], ge[j+1], hs[j] if top else ls[j]
+            meta[e,6] = h_last[j] if top else l_last[j]
             values[e,0] = gh[j] if top else max(gh[j-1],gh[j],gh[j+1])
             values[e,1] = min(gl[j-1],gl[j],gl[j+1]) if top else gl[j]
             if last < 0:
@@ -96,7 +104,7 @@ def _stroke_events(high, low, ma, standard, first):
                                 valid = True
                                 break
                     elif standard == 2007:
-                        valid = meta[e,5]-meta[last,5] >= 4
+                        valid = meta[e,5]-meta[last,6] >= 4
                     if valid:
                         starts[count], ends[count] = last, e
                         count += 1
@@ -133,7 +141,7 @@ def compiled_prefixes(raw, standard, *, changed_only=False, first=0):
     objects = {}
     def fractal(e):
         if e not in objects:
-            kind, j, dt, first, end, _ = meta[e]
+            kind, j, dt, first, end, _, _ = meta[e]
             objects[e] = FX("top" if kind == 1 else "bottom", raw[dt]["dt"],
                             float(values[e,0]), float(values[e,1]), int(j),
                             list(range(first,end+1)))

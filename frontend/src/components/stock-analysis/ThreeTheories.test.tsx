@@ -85,7 +85,9 @@ it('exposes the original-course decomposition, extension and square evidence', a
       },
     },
     elliott: [{ ...response.elliott[0], extension_leg: 3 }],
+    elliott_subdivision_search: {day:{budget:100,spent:100,exhausted:true}},
     elliott_grammar: {
+      partial_candidate_count: 2,
       profile: 'ew-888-cash-v2', search_bounded: false, partitions_examined: 1,
       primary: null, root_role: 'unknown', candidates: [], candidate_count: 0,
       review_candidate_count: 1,
@@ -116,7 +118,7 @@ it('exposes the original-course decomposition, extension and square evidence', a
       },
     },
     gann: {
-      anchor: { date, price: 12 }, scale: 0.7, elapsed_bars: 0, fan: [], square_of_nine: [],
+      anchor: { date, price: 12 }, time_count_modes: {bar:'anchor_excluded'}, scale: 0.7, elapsed_bars: 0, fan: [], square_of_nine: [],
       time_windows: [], range_divisions: [], price_time_square: { price: 12 }, confluence: { active: false },
       original_squares: [{
         kind: 'high', anchor_date: date, price_points: 12, period: 'day', breached_at: null,
@@ -149,11 +151,16 @@ it('exposes the original-course decomposition, extension and square evidence', a
     expect(host.textContent).toContain('月线端点与该周真实极值不一致')
     expect(host.textContent).toContain('第 3 浪符合延长幅度指引')
     expect(host.textContent).toContain('平台 · 子型待定 · 研究待核')
+    expect(host.textContent).toContain('部分细分搜索触及预算上限')
+    expect(host.textContent).toContain('2 个部分候选，不参与跨周期证明')
     expect(host.textContent).toContain('候选 0')
     expect(host.textContent).not.toContain('可用父位')
     await click('江恩理论')
     expect(host.textContent).toContain('次日开盘模拟 · 收益 1.00%')
     expect(host.textContent).toContain('原版三种时价方正')
+    expect(host.textContent).toContain('工程摆动速度投影')
+    expect(host.textContent).toContain('现代根式九方投影')
+    expect(host.textContent).toContain('普通时间窗口不计锚点当日')
     expect(host.textContent).toContain('2026-12-01')
   } finally {
     await act(async () => root.unmount())

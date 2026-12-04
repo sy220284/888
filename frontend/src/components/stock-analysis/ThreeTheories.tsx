@@ -501,10 +501,14 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
             <p className="text-xs text-muted">蓝线为笔，橙线为线段，橙色虚线为未完成线段，紫色上下沿为中枢。</p>
           </div>}
           {tab === 'elliott' && <div className="space-y-3 text-sm">
+            {data.elliott_subdivision_search?.[data.period]?.exhausted && <p role="status" className="text-xs text-warning">
+              部分细分搜索触及预算上限，未找到的细分不能视为不存在。
+            </p>}
             {data.elliott_cross_period && <CrossPeriodEvidence evidence={data.elliott_cross_period} />}
             {data.elliott_grammar && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
               <summary className="cursor-pointer font-medium">有界局部递归浪树</summary>
               <p className="text-muted">候选 {data.elliott_grammar.candidate_count} · 不同区间 {data.elliott_grammar.distinct_intervals ?? "—"} · 已检查分割 {data.elliott_grammar.partitions_examined} / 组合 {data.elliott_grammar.combinations_examined ?? 0} · {data.elliott_grammar.search_bounded ? '限定范围搜索' : '当前范围搜索'} · {data.elliott_grammar.primary ? '主数已确认' : '父位待证，保留备选'}</p>
+              {!!data.elliott_grammar.partial_candidate_count && <p className="text-muted">未完整搜索的区间还有 {data.elliott_grammar.partial_candidate_count} 个部分候选，不参与跨周期证明。</p>}
               {!!data.elliott_grammar.covered_ranges?.length && <details>
                 <summary>查看实际搜索范围</summary>
                 {data.elliott_grammar.covered_ranges.map(row => <p key={row.end}>
@@ -597,7 +601,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
             {data.gann_intraday_evidence && <details className="text-xs space-y-1" open><summary>参与摆动计算的日内顺序证据 · {data.gann_intraday_evidence.ordered_count ?? 0}/{data.gann_intraday_evidence.requested_count ?? 0}</summary><p>{data.gann_intraday_evidence.reason ?? data.gann_intraday_evidence.status}</p>{data.gann_intraday_evidence.rows.map(row => <p key={row.date}>{row.date} · {row.order === "high_then_low" ? "先高后低" : row.order === "low_then_high" ? "先低后高" : "顺序未能唯一确定"} · {row.status}</p>)}</details>}
             {data.gann_weekly_trend && <p className="text-xs">已收盘周线主趋势 · {data.gann_weekly_trend.direction ?? "待确认"} · 结构突破 {data.gann_weekly_trend.structural_break_direction ?? "未确认"}</p>}
             {data.gann?.original_tools?.volume_observation && <p className="text-xs">当前量 / 前 {data.gann.original_tools.volume_observation.lookback} 根均量 · {data.gann.original_tools.volume_observation.ratio?.toFixed(2) ?? "数据不足"} 倍</p>}
-            {data.gann?.original_tools?.angle_observations && <details className="space-y-1 text-xs"><summary>各角线独立触位与突破</summary>{data.gann.original_tools.angle_observations.map(ray => <p key={ray.ratio}>{ray.ratio} · {ray.position} · {ray.events.map(event => `${event.date} ${event.kind}`).join("；") || "暂无已观测事件"}</p>)}</details>}
+            {data.gann?.original_tools?.angle_observations && <details className="space-y-1 text-xs"><summary>投影线触位与突破</summary>{data.gann.original_tools.angle_observations.map(ray => <p key={ray.ratio}>{ray.ratio} · {ray.position} · {ray.events.map(event => `${event.date} ${event.kind}`).join("；") || "暂无已观测事件"}</p>)}</details>}
             {data.gann_trend_indicators && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
               <summary className="cursor-pointer font-medium">江恩趋势指示器（日线高低点核心规则）</summary>
               <p className="text-muted">摆动方向与突破已确认顶底的方向分别记录；日内高低顺序不明时标记待确认。快速反转例外尚未接入。</p>
@@ -628,11 +632,12 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               })}
             </details>}
             {gann ? <>
-              <p>锚点 {gann.anchor.date} / {formatPrice(gann.anchor.price)} · {gann.scale_mode === 'manual' ? '手动 1×1' : '速度扇基准'} {formatPrice(gann.scale)} / 根 · 时价共振 {gann.confluence.active ? '进入窗口' : '未重合'}</p>
+              <p>锚点 {gann.anchor.date} / {formatPrice(gann.anchor.price)} · {gann.scale_mode === 'manual' ? '手动图表单位' : '工程摆动速度投影'} {formatPrice(gann.scale)} / 根 · 时价共振 {gann.confluence.active ? '进入窗口' : '未重合'}</p>
+              {gann.time_count_modes && <p className="text-xs text-muted">普通时间窗口不计锚点当日；原版方正的自然日轴另有含首日口径。</p>}
               <p>时价方正参考价 {formatPrice(gann.price_time_square.price)} · 已走 {gann.elapsed_bars} 根</p>
               <div className="grid gap-4 xl:grid-cols-2">
                 <table className="w-full text-left text-xs">
-                  <caption className="mb-1 text-left text-sm font-medium">九方图</caption>
+                  <caption className="mb-1 text-left text-sm font-medium">现代根式九方投影</caption>
                   <thead><tr><th>角度</th><th>下方</th><th>上方</th></tr></thead>
                   <tbody>{gann.square_of_nine.map(row => <tr key={row.angle}><td>{row.angle}°</td><td>{formatPrice(row.lower)}</td><td>{formatPrice(row.upper)}</td></tr>)}</tbody>
                 </table>
@@ -667,6 +672,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                   {gann.original_tools.chart_landmarks.map(row => <p key={row.profile_id + row.value}>{row.source} · {row.value} → ({row.x}, {row.y})</p>)}
                 </details>
                 <p>六角环末 {gann.original_tools.hex_ring_ends.join(' · ')}</p>
+                {gann.original_tools.point_swing.initial_turn && <p>首个已确认摆动锚 · {gann.original_tools.point_swing.initial_turn.date} · {gann.original_tools.point_swing.initial_turn.confirmed_at} 确认</p>}
                 <p>适配版收盘价点数摆动 · {formatPrice(gann.original_tools.point_swing.reversal_points ?? null)} 点 · {moveNames[gann.original_tools.point_swing.direction ?? 'incomplete'] ?? '待确认'}</p>
                 {gann.original_tools.anchor_events.slice(-5).map((event, i) => <p key={i}>{event.date} · {event.level} · {({touch: '触价', gap_over: '跳空跨越', break_up: '收盘上破', break_down: '收盘下破', retest_held: '回试守位', retest_failed: '回试失效'} as Record<string, string>)[event.kind]}</p>)}
                 <div className="max-h-28 overflow-auto">{gann.original_tools.anniversaries.map(row => <p key={row.basis + row.count}>{row.count} {({calendar_years: '日历年', calendar_months: '日历月', calendar_days: '自然日'} as Record<string, string>)[row.basis]} · {row.date}</p>)}</div>

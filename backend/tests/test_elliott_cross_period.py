@@ -231,3 +231,21 @@ def test_empty_month_candidate_set():
     from app.indicators.elliott_cross_period import reconcile_month_through_weeks
 
     assert reconcile_month_through_weeks([], [], []) is None
+
+
+def test_legacy_subdivision_shares_hard_work_cap_across_display_candidates():
+    from datetime import date, timedelta
+    from math import sin
+    from app.indicators.elliott import wave_scenarios
+
+    bars = [{"date": (date(2025,1,1)+timedelta(days=i)).isoformat(),
+             "high": p+.1, "low": p-.1, "close": p, "volume": 100.}
+            for i in range(190) for p in [100+5*sin(i/3)+2*sin(i/15)+i/20]]
+    limited = wave_scenarios(bars, subdivision_budget=2)
+    complete = wave_scenarios(bars, subdivision_budget=400)
+    assert limited["subdivision_search"] == {"budget": 2, "spent": 2, "exhausted": True}
+    assert 2 < complete["subdivision_search"]["spent"] <= 400
+    assert not complete["subdivision_search"]["exhausted"]
+    legs = [leg for wave in limited["recognition"] for leg in wave["subdivision"]]
+    assert sum(leg["status"] == "细分搜索预算耗尽" for leg in legs) > 1
+    assert all(not leg["points"] for leg in legs if leg["search_bounded"])
