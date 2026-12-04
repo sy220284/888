@@ -2,6 +2,7 @@ import { ChanCenterTransitions } from './ChanCenterTransitions'
 import { useState } from 'react'
 import { ChanCenterExitEvidence } from './ChanCenterExitEvidence'
 import { api, type StrictChanResult } from '@/lib/api'
+import { chanLevelName, chanOscStrengthName, priceBasisName } from '@/lib/theoryLabels'
 
 const outcomes: Record<string, string> = {
   candidate: '趋势未闭合', confirmed: '结构与力度符合', rejected: '规则否决',
@@ -49,7 +50,7 @@ export function StrictChanEvidence({ symbol }: { symbol: string }) {
     {loading && <p role="status">正在校验证据…</p>}
     {error && <p role="alert" className="text-rose-400">{error}</p>}
     {result && <>
-      <p>{result.source_version} · 价格口径 {result.price_basis} · 已完成走势 {result.completed.length} 段</p>
+      <p>{result.source_version} · 价格口径 {priceBasisName(result.price_basis)} · 已完成走势 {result.completed.length} 段</p>
       {result.force_method === 'macd_area' && <p className="text-muted">MACD 证据使用各级精确 A/B/C 端点；任一级待证时停止下钻。</p>}
       {result.force_method === 'travel' && <p className="text-muted">价格行程只作力度研究，正式背驰另需对应级别和力度证据。</p>}
       {!result.scan.results.length && <p>当前证据没有形成待检验的严格趋势背驰。</p>}
@@ -81,11 +82,11 @@ export function StrictChanEvidence({ symbol }: { symbol: string }) {
       {result.center_lineage && <p>中枢谱系 · {result.center_lineage.centers.length} 个快照 · {result.center_lineage.events.length} 个演化事件（完整证据见下载）</p>}
       {result.zhongyin && <div>
         <p>最近完成走势后的中阴阶段 · {({ before: '中枢未成', center: '震荡中', ended: '阶段结束' } as Record<string, string>)[result.zhongyin.state.stage] ?? result.zhongyin.state.stage} · {result.zhongyin.state.center?.join('—') ?? '暂无中枢'}</p>
-        {result.zhongyin.oscillation && <p>震荡中轴 {result.zhongyin.oscillation.z} · {result.zhongyin.oscillation.strength} · 下一区间估计 {result.zhongyin.oscillation.next_range_estimate?.join('—') ?? '暂无'}</p>}
+        {result.zhongyin.oscillation && <p>震荡中轴 {result.zhongyin.oscillation.z} · {chanOscStrengthName(result.zhongyin.oscillation.strength)} · 下一区间估计 {result.zhongyin.oscillation.next_range_estimate?.join('—') ?? '暂无'}</p>}
       </div>}
       {result.completion_cascades?.map((cascade, index) => <div key={index} className="space-y-1 border-l border-border pl-2">
         <p>走势完成级联 · {cascade.complete ? '声明层全部确认' : '待复核'} · {cascade.confirmed_dt}</p>
-        {cascade.levels.map(level => <p key={level.level}>{level.level} · {level.status === 'confirmed' ? '完成证据吻合' : level.status === 'not_covered' ? '证据未覆盖' : '尚未复核'}{level.confirmed_dt && ` · ${level.confirmed_dt}`}</p>)}
+        {cascade.levels.map(level => <p key={level.level}>{chanLevelName(level.level)} · {level.status === 'confirmed' ? '完成证据吻合' : level.status === 'not_covered' ? '证据未覆盖' : '尚未复核'}{level.confirmed_dt && ` · ${level.confirmed_dt}`}</p>)}
       </div>)}
       <button className="rounded-md border border-border px-2 py-1" type="button" onClick={() => {
         const uri = URL.createObjectURL(new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' }))

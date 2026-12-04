@@ -6,10 +6,13 @@ import type { SeriesMarker, Time, UTCTimestamp } from 'lightweight-charts'
 import { FinancialPlot } from '@/components/charts/FinancialPlot'
 import { api, type TheoryPeriod, type TheoryResult, type TheoryRequest, type WaveSubdivision, type GrammarWave, type TheoryForecast, type TheoryForecastCandidate } from '@/lib/api'
 import {
-  adjacentStatusName, classicChannelKindName, classicChannelStatusName, connectorProofStatusName,
+  adjacentStatusName, chanBollStateName, chanDiseaseStageName, chanF1OriginLimitName, chanF1StatusName,
+  chanFractalPhaseName, chanFxPowerName, chanGapStatusName, chanLevelName, chanMaBreakName,
+  chanMaPointKindName, chanMaWarningStatusName, chanNestedStatusName, chanPointKindName, chanPointName,
+  classicChannelKindName, classicChannelStatusName, connectorProofStatusName,
   crossPeriodReasonName, crossPeriodStatusName, directionName, elliottCompoundName, elliottFamilyName,
   elliottGrammarStatusName, elliottSubtypeName, extensionRelationName, forecastMethodName,
-  guidelineComponentName, guidelineStatusName, throwOverStatusName, waveDegreeName,
+  guidelineComponentName, guidelineStatusName, moveKindName, periodName, throwOverStatusName, waveDegreeName,
 } from '@/lib/theoryLabels'
 import type { PlotSeries } from '@/lib/lightweight-model'
 import { QK } from '@/lib/queryKeys'
@@ -88,12 +91,6 @@ const windowStatuses: Record<string, string> = {
   cancelled: '已取消', pre_confirmation: '确认前', same_bar_order_unknown: '同根待证',
   elapsed: '已过', pending: '待到期', target_unavailable: '无日期', calendar_uncovered: '锚点日历缺失',
   beyond_calendar: '超出已公布日历',
-}
-const f1OriginLimits: Record<string, string> = {
-  lookback_limit: '触及历史回放上限',
-  missing_session: '从最近一次缺档之后回放',
-  archive_start: '从可用行情起点回放',
-  minute_session: '以经日线核验的完整分钟会话为起点',
 }
 function GrammarTree({ node }: { node: GrammarWave }) {
   const subtype = node.subtype ? elliottSubtypeName(node.family, node.subtype) : null
@@ -238,7 +235,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
       }
       for (const [signals, buy] of [[structures.buy_points, true], [structures.sell_points, false]] as const) {
         for (const signal of signals) markers.push({
-          time: chartTime(signal.dt, intraday), color: buy ? '#34d399' : '#fb7185', text: `${signal.type}${buy ? '买' : '卖'}候选`,
+          time: chartTime(signal.dt, intraday), color: buy ? '#34d399' : '#fb7185', text: `${chanPointName(signal.type, buy ? 'buy' : 'sell')}候选`,
           position: buy ? 'belowBar' : 'aboveBar', shape: buy ? 'arrowUp' : 'arrowDown',
         })
       }
@@ -406,9 +403,9 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
             <p>趋势背驰 {chan.trend_bc.length} · 盘整背驰 {chan.pan_bc.length} · 买卖点候选 {chan.buy_points.length + chan.sell_points.length}</p>
             {([...chan.buy_points, ...chan.sell_points]).length > 0 && <details className="text-xs text-muted">
               <summary>展开买卖点依据</summary>
-              {[...chan.buy_points.map(signal => ({ ...signal, side: '买' })), ...chan.sell_points.map(signal => ({ ...signal, side: '卖' }))]
+              {[...chan.buy_points.map(signal => ({ ...signal, side: 'buy' as const })), ...chan.sell_points.map(signal => ({ ...signal, side: 'sell' as const }))]
                 .sort((a, b) => b.dt.localeCompare(a.dt)).slice(0, 12).map((signal, index) => <p key={index}>
-                  {signal.dt.slice(0, 10)} · {signal.type}{signal.side}候选 · {formatPrice(signal.price)} · {signal.basis}
+                  {signal.dt.slice(0, 10)} · {chanPointName(signal.type, signal.side)}候选 · {formatPrice(signal.price)} · {signal.basis}
                 </p>)}
             </details>}
             {chan.auxiliary && <details className="space-y-2 text-xs text-muted">
@@ -417,24 +414,24 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               {chan.auxiliary.ma_strength && <p>即时平均力度 {formatPrice(chan.auxiliary.ma_strength.avg_cur)} · 前次 {formatPrice(chan.auxiliary.ma_strength.avg_prev)} · {chan.auxiliary.ma_strength.forming_weak == null ? '证据不足' : chan.auxiliary.ma_strength.forming_weak ? '力度减弱候选' : '未减弱'}</p>}
               <p>均线吻 {chan.auxiliary.kisses.length} · 面积背驰候选 {chan.auxiliary.ma_divergence_candidates.length} · 平均力度背驰候选 {chan.auxiliary.ma_average_divergence_candidates.length}</p>
               {chan.auxiliary.ma_divergence_candidates.slice(-4).map(row => <p key={row.idx}>{data.bars[row.idx]?.date} · {row.note}</p>)}
-              {chan.auxiliary.ma_warning && <p>均线当下预警 · {({warning: "满足预警条件", no_warning: "当前不满足", insufficient_evidence: "证据不足"} as Record<string, string>)[chan.auxiliary.ma_warning.status] ?? chan.auxiliary.ma_warning.status}</p>}
-              {chan.auxiliary.ma_points?.slice(-4).map((point, i) => <p key={i}>均线辅助候选 {point.kind} · {point.dt.slice(0,10)} · {formatPrice(point.price)} · {point.confirmed_dt.slice(0,10)} 确认</p>)}
-              {chan.auxiliary.fractal_power && <p>最近分型 {chan.auxiliary.fractal_power.kind === 'top' ? '顶' : '底'} · {chan.auxiliary.fractal_power.formed_on.slice(0, 10)} · 力度 {String(chan.auxiliary.fractal_power.power.power ?? chan.auxiliary.fractal_power.power.kind ?? '见计算证据')} · 均线突破 {String(chan.auxiliary.fractal_power.ma_break.state ?? '待确认')}</p>}
+              {chan.auxiliary.ma_warning && <p>均线当下预警 · {chanMaWarningStatusName(chan.auxiliary.ma_warning.status)}</p>}
+              {chan.auxiliary.ma_points?.slice(-4).map((point, i) => <p key={i}>{chanMaPointKindName(point.kind)} · {point.dt.slice(0,10)} · {formatPrice(point.price)} · {point.confirmed_dt.slice(0,10)} 确认</p>)}
+              {chan.auxiliary.fractal_power && <p>最近分型 {chan.auxiliary.fractal_power.kind === 'top' ? '顶' : '底'} · {chan.auxiliary.fractal_power.formed_on.slice(0, 10)} · 力度 {chanFxPowerName(String(chan.auxiliary.fractal_power.power.power ?? chan.auxiliary.fractal_power.power.kind ?? '见计算证据'))} · 均线突破 {chan.auxiliary.fractal_power.ma_break.state ? chanMaBreakName(chan.auxiliary.fractal_power.ma_break.state) : '待确认'}</p>}
               {chan.auxiliary.rebound_strength && <p>固定下跌笔后反弹 · 起点 {chan.auxiliary.rebound_strength.start_date.slice(0, 10)} · 类别 {chan.auxiliary.rebound_strength.class_no ?? '证据不足'} · 未攻克均线 {chan.auxiliary.rebound_strength.unconquered_period ?? '—'}</p>}
               {chan.auxiliary.bollinger && <div>
-                <p>布林通道 · {chan.auxiliary.bollinger.state ?? '样本不足'} · {chan.auxiliary.bollinger.band?.map(formatPrice).join(' / ')}</p>
+                <p>布林通道 · {chan.auxiliary.bollinger.state ? chanBollStateName(chan.auxiliary.bollinger.state) : '样本不足'} · {chan.auxiliary.bollinger.band?.map(formatPrice).join(' / ')}</p>
                 {chan.auxiliary.bollinger.first_point_hints.slice(-4).map(row => <p key={row.index}>{data.bars[row.index]?.date} · {row.kind === 'bs1_buy_hint' ? '一买辅助提示' : '一卖辅助提示'}</p>)}
               </div>}
               <p>缺口 {chan.auxiliary.gaps.length} 个（原始 K 线，含可能的除权跳变）</p>
-              {chan.auxiliary.gaps.slice(-6).map(row => <p key={row.dt_b}>{row.dt_b.slice(0, 10)} · {formatPrice(row.lower)}—{formatPrice(row.upper)} · {({ unfilled: '未回补', filled_new_extreme: '回补后创新极值', filled_no_new_extreme: '回补后暂未创新极值' } as Record<string, string>)[row.status] ?? row.status}</p>)}
+              {chan.auxiliary.gaps.slice(-6).map(row => <p key={row.dt_b}>{row.dt_b.slice(0, 10)} · {formatPrice(row.lower)}—{formatPrice(row.upper)} · {chanGapStatusName(row.status)}</p>)}
             </details>}
             {chan.f1 && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
               <summary className="cursor-pointer font-medium">自动完整走势与级别递归</summary>
-              <p className="text-muted">已完成线段 {chan.f1.segments.length}{chan.f1.observed_bars ? ` · 回放 ${chan.f1.observed_bars} 根` : ""} · {({conditional_on_window_origin: '按行情窗口起点条件确认', insufficient_complete_structure: '当前完整走势证据不足', confirmed_segment_revision: '线段证据修订待核', completed_movement_revision: '走势证据修订待核', segment_discontinuity: '走势连续性待核'} as Record<string, string>)[chan.f1.status] ?? chan.f1.status}</p>
-              {chan.f1.first_observed_at && <p>回放 {chan.f1.first_observed_at.slice(0, 10)}—{chan.f1.last_observed_at?.slice(0, 10) ?? data.latest_bar}{chan.f1.origin_limit && ` · ${f1OriginLimits[chan.f1.origin_limit] ?? '行情起点待核'}`}</p>}
+              <p className="text-muted">已完成线段 {chan.f1.segments.length}{chan.f1.observed_bars ? ` · 回放 ${chan.f1.observed_bars} 根` : ""} · {chanF1StatusName(chan.f1.status)}</p>
+              {chan.f1.first_observed_at && <p>回放 {chan.f1.first_observed_at.slice(0, 10)}—{chan.f1.last_observed_at?.slice(0, 10) ?? data.latest_bar}{chan.f1.origin_limit && ` · ${chanF1OriginLimitName(chan.f1.origin_limit)}`}</p>}
               {chan.f1.levels.map(level => <details key={level.level} open>
-                <summary>{level.level} · 完整走势 {level.movements.length}</summary>
-                {level.movements.map(move => <p key={move.move_id}>{moveNames[move.kind] ?? move.kind} · {move.start_dt.slice(0,10)}—{move.end_dt.slice(0,10)} · 确认 {move.confirmed_dt.slice(0,10)} · 中枢 {move.centers.map(c => c.map(formatPrice).join('—')).join(' / ')}</p>)}
+                <summary>{chanLevelName(level.level)} · 完整走势 {level.movements.length}</summary>
+                {level.movements.map(move => <p key={move.move_id}>{moveKindName(move.kind)} · {move.start_dt.slice(0,10)}—{move.end_dt.slice(0,10)} · 确认 {move.confirmed_dt.slice(0,10)} · 中枢 {move.centers.map(c => c.map(formatPrice).join('—')).join(' / ')}</p>)}
                 {level.next_level_scan && <p>上一级结构与 MACD 力度支持 {level.next_level_scan.results.filter(r => r.status === 'confirmed').length} 项</p>}
                 {level.next_level_scan?.results.some(row => row.macd_evidence) && <details>
                   <summary>上一级 MACD 证据</summary>
@@ -448,28 +445,28 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                     {row.macd_evidence.known_at && ` · ${row.macd_evidence.known_at}`}
                   </p>] : [])}
                 </details>}
-                {level.automatic_chains?.map(chain => <p key={chain.divergence_id}>自动区间套 · {chain.nested?.levels.map(item => `${item.level} ${item.status}`).join(" / ") || "证据不足"} · 完成级联 {chain.completion.complete ? "通过" : "待证"}（窗口起点条件，MACD 辅助）</p>)}
+                {level.automatic_chains?.map(chain => <p key={chain.divergence_id}>自动区间套 · {chain.nested?.levels.map(item => `${chanLevelName(item.level)} ${chanNestedStatusName(item.status)}`).join(" / ") || "证据不足"} · 完成级联 {chain.completion.complete ? "通过" : "待证"}（窗口起点条件，MACD 辅助）</p>)}
                 {!!level.consolidation_macd?.length && <p>单中枢盘整 MACD · {level.consolidation_macd.filter(row => row.status === 'area_weaker').length} 项面积减弱 / {level.consolidation_macd.length} 项独立观察</p>}
                 <ChanCenterTransitions rows={level.next_level_center_transitions} />
                 {level.next_level_lineage && <p>上级中枢谱系 · {level.next_level_lineage.centers.length} 个快照 · {level.next_level_lineage.events.length} 个演化事件</p>}
                 <ChanCenterExitEvidence evidence={level.next_level_exit_evidence} />
-                {level.next_level_points && <div><p>条件点位（MACD 辅助一类锚点）</p>{[...level.next_level_points.first_points, ...level.next_level_points.second_points, ...level.next_level_points.third_points].map((point, i) => <p key={i}>{point.kind} · {point.dt.slice(0, 10)} · {formatPrice(point.price)}</p>)}</div>}
+                {level.next_level_points && <div><p>条件点位（MACD 辅助一类锚点）</p>{[...level.next_level_points.first_points, ...level.next_level_points.second_points, ...level.next_level_points.third_points].map((point, i) => <p key={i}>{chanPointKindName(point.kind)} · {point.dt.slice(0, 10)} · {formatPrice(point.price)}</p>)}</div>}
               </details>)}
             </details>}
-            {chan.fractal_formation?.range && <p className="text-xs">分型区间构造 · {chan.fractal_formation.range.kind === "bottom" ? "底部" : "顶部"} {formatPrice(chan.fractal_formation.range.low)}—{formatPrice(chan.fractal_formation.range.high)} · {chan.fractal_formation.state?.phase} · 冻结 {chan.fractal_formation.range.confirmed_dt}</p>}
-            {chan.chart_context && <details className="space-y-1 text-xs"><summary>两重表里关系（按已收盘图表观察）</summary>{Object.entries(chan.chart_context.states).map(([period,item]) => <p key={period}>{period} · {item.latest_bar} · {item.state?.join(",") ?? "尾部待证"}</p>)}{chan.chart_context.comparisons.map(item => <p key={item.higher}>{item.higher}/{item.lower} · {item.stages ? Object.entries(item.stages).map(([direction,stage]) => `${direction === "up" ? "原上涨" : "原下跌"} ${stage.stage}`).join(" / ") : "证据不足"}</p>)}</details>}
+            {chan.fractal_formation?.range && <p className="text-xs">分型区间构造 · {chan.fractal_formation.range.kind === "bottom" ? "底部" : "顶部"} {formatPrice(chan.fractal_formation.range.low)}—{formatPrice(chan.fractal_formation.range.high)} · {chan.fractal_formation.state?.phase ? chanFractalPhaseName(chan.fractal_formation.state.phase) : '阶段待证'} · 冻结 {chan.fractal_formation.range.confirmed_dt}</p>}
+            {chan.chart_context && <details className="space-y-1 text-xs"><summary>两重表里关系（按已收盘图表观察）</summary>{Object.entries(chan.chart_context.states).map(([period,item]) => <p key={period}>{periodName(period)} · {item.latest_bar} · {item.state?.join(",") ?? "尾部待证"}</p>)}{chan.chart_context.comparisons.map(item => <p key={item.higher}>{periodName(item.higher)}/{periodName(item.lower)} · {item.stages ? Object.entries(item.stages).map(([direction,stage]) => `${direction === "up" ? "原上涨" : "原下跌"} ${chanDiseaseStageName(stage.stage)}`).join(" / ") : "证据不足"}</p>)}</details>}
             {chan.segment_decomposition && <details className="space-y-2 text-xs text-muted">
               <summary className="cursor-pointer font-medium">同级别分解与逐级上推</summary>
               <p>以已完成线段为输入。分解中的级别随走势结构递归，和日线、周线选项各自计算。</p>
               {chan.segment_decomposition.same_level.map((move, index) => <p key={index}>
-                {moveNames[move.kind] ?? move.kind} · {move.start_dt.slice(0, 10)} 至 {move.end_dt.slice(0, 10)}
+                {moveKindName(move.kind)} · {move.start_dt.slice(0, 10)} 至 {move.end_dt.slice(0, 10)}
                 {' · '}{move.complete ? '已闭合' : '未闭合'} · 中枢 {move.centers.length}
               </p>)}
               {chan.segment_decomposition.same_level.length === 0 && <p>已完成线段不足。</p>}
               {chan.segment_decomposition.recursive_levels.map(level => <details key={level.level}>
                 <summary>递归第 {level.level} 层 · {level.count} 段</summary>
                 {level.moves.map((move, index) => <p key={index}>
-                  {moveNames[move.kind] ?? move.kind} · {move.start_dt.slice(0, 10)} 至 {move.end_dt.slice(0, 10)}
+                  {moveKindName(move.kind)} · {move.start_dt.slice(0, 10)} 至 {move.end_dt.slice(0, 10)}
                   {' · '}{move.complete ? '已闭合' : '未闭合'}
                 </p>)}
               </details>)}

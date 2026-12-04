@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  coverageName, directionName, elliottDegreeName, elliottFamilyName, elliottGrammarStatusName,
+  chanBollStateName, chanDiseaseStageName, chanLevelName, chanMaPointKindName, chanPointKindName,
+  chanPointName, coverageName, directionName, elliottDegreeName, elliottFamilyName, elliottGrammarStatusName,
   elliottSubtypeName, extensionRelationName, forecastMethodName, periodName, priceBasisName,
   throwOverStatusName, waveDegreeName,
 } from './theoryLabels'
@@ -56,5 +57,30 @@ describe('theoryLabels 共享与波浪文案', () => {
     expect(throwOverStatusName('throw_over_open')).toContain('过冲')
     expect(extensionRelationName('wave5_equality_with_wave1')).toBe('第 5 浪与第 1 浪等长')
     expect(extensionRelationName('wave5_0.618_of_wave1')).toContain('0.618')
+  })
+})
+
+describe('theoryLabels 缠论文案', () => {
+  it('买卖点用一买/二买/三买与一卖/二卖/三卖展示', () => {
+    expect(chanPointName(1, 'buy')).toBe('一买')
+    expect(chanPointName(2, 'buy')).toBe('二买')
+    expect(chanPointName('3', 'sell')).toBe('三卖')
+    expect(chanPointKindName('buy3')).toBe('三买')
+    expect(chanPointKindName('quasi_buy3')).toBe('类三买')
+    expect(chanPointKindName('quasi_sell3')).toBe('类三卖')
+  })
+
+  it('级别代码 L1/L2 展示为第 N 级', () => {
+    expect(chanLevelName('L1')).toBe('第 1 级')
+    expect(chanLevelName('L3')).toBe('第 3 级')
+    expect(chanLevelName(2)).toBe('第 2 级')
+  })
+
+  it('表里病情阶段与辅助状态用中文展示', () => {
+    expect(chanDiseaseStageName('healthy')).toBe('未病')
+    expect(chanDiseaseStageName('prodromal')).toBe('欲病')
+    expect(chanDiseaseStageName('turn_window')).toBe('转机窗口')
+    expect(chanBollStateName('super_up')).toContain('超强')
+    expect(chanMaPointKindName('ma_buy1_candidate')).toBe('均线辅助一买候选')
   })
 })

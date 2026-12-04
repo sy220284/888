@@ -212,3 +212,129 @@ const adjacentStatusNames: Record<string, string> = {
 export function adjacentStatusName(status: string): string {
   return adjacentStatusNames[status] ?? status
 }
+
+// ---------- 缠论 ----------
+
+// 买卖点：后端 type 为 1/2/3，展示用一买/二买/三买（一卖/二卖/三卖）。
+const chanPointNumerals: Record<string, string> = { '1': '一', '2': '二', '3': '三' }
+export function chanPointName(type: string | number, side: 'buy' | 'sell'): string {
+  const numeral = chanPointNumerals[String(type)]
+  const label = side === 'buy' ? '买' : '卖'
+  return numeral ? `${numeral}${label}` : `${type}${label}`
+}
+
+// 点链 kind（buy1/sell3/quasi_buy3 等）与类买卖点。
+const chanPointKindNames: Record<string, string> = {
+  buy1: '一买', sell1: '一卖', buy2: '二买', sell2: '二卖', buy3: '三买', sell3: '三卖',
+  quasi_buy3: '类三买', quasi_sell3: '类三卖',
+}
+export function chanPointKindName(kind: string): string {
+  return chanPointKindNames[kind] ?? kind
+}
+
+// 级别代码 L1/L2… 展示为第 N 级。
+export function chanLevelName(level: string | number): string {
+  if (typeof level === 'number') return `第 ${level} 级`
+  const match = /^L(\d+)$/.exec(level)
+  return match ? `第 ${match[1]} 级` : level
+}
+
+// F1 完整走势状态与回放起点口径。
+const chanF1StatusNames: Record<string, string> = {
+  conditional_on_window_origin: '按行情窗口起点条件确认',
+  insufficient_complete_structure: '当前完整走势证据不足',
+  confirmed_segment_revision: '线段证据修订待核',
+  completed_movement_revision: '走势证据修订待核',
+  segment_discontinuity: '走势连续性待核',
+}
+export function chanF1StatusName(status: string): string {
+  return chanF1StatusNames[status] ?? status
+}
+const chanF1OriginLimitNames: Record<string, string> = {
+  lookback_limit: '触及历史回放上限',
+  missing_session: '从最近一次缺档之后回放',
+  archive_start: '从可用行情起点回放',
+  minute_session: '以经日线核验的完整分钟会话为起点',
+}
+export function chanF1OriginLimitName(limit: string): string {
+  return chanF1OriginLimitNames[limit] ?? '行情起点待核'
+}
+
+// 区间套嵌套级别状态。
+const chanNestedStatusNames: Record<string, string> = {
+  bc: '背驰', candidate: '候选', confirmed: '已确认', rejected: '规则否决',
+  insufficient_evidence: '证据不足', force_missing: '未比较力度',
+  force_unavailable: '力度数据不足', not_covered: '覆盖不足', no_new_extreme: '未创新极值',
+}
+export function chanNestedStatusName(status: string): string {
+  return chanNestedStatusNames[status] ?? status
+}
+
+// 两重表里关系的病情阶段（第 91 课口径）。
+const chanDiseaseStageNames: Record<string, string> = {
+  healthy: '未病', warning: '未病预警', prodromal: '欲病', critical: '关键位',
+  onset: '向已病发展', sick_worst: '已病（最重）', sick_second: '已病（第二档）',
+  sick_third: '已病（第三档）', turn_window: '转机窗口', recovering: '修复中',
+}
+export function chanDiseaseStageName(stage: string): string {
+  return chanDiseaseStageNames[stage] ?? stage
+}
+
+// 中枢演化类型。
+const chanCenterKindNames: Record<string, string> = {
+  extended: '中枢延伸', expanded_up: '波动重叠构造上级中枢', reorganized: '九段重组构造上级中枢',
+}
+export function chanCenterKindName(kind: string): string {
+  return chanCenterKindNames[kind] ?? kind
+}
+
+// 原著辅助规则：均线点、均线预警、缺口、分型力度、均线突破、布林状态、分型区间阶段、中枢震荡强弱。
+const chanMaPointKindNames: Record<string, string> = {
+  ma_buy1_candidate: '均线辅助一买候选', ma_sell1_candidate: '均线辅助一卖候选',
+  ma_buy2_candidate: '均线辅助二买候选', ma_sell2_candidate: '均线辅助二卖候选',
+}
+export function chanMaPointKindName(kind: string): string {
+  return chanMaPointKindNames[kind] ?? kind
+}
+const chanMaWarningStatusNames: Record<string, string> = {
+  warning: '满足预警条件', no_warning: '当前不满足', insufficient_evidence: '证据不足',
+}
+export function chanMaWarningStatusName(status: string): string {
+  return chanMaWarningStatusNames[status] ?? status
+}
+const chanGapStatusNames: Record<string, string> = {
+  unfilled: '未回补', filled_new_extreme: '回补后创新极值', filled_no_new_extreme: '回补后暂未创新极值',
+}
+export function chanGapStatusName(status: string): string {
+  return chanGapStatusNames[status] ?? status
+}
+const chanFxPowerNames: Record<string, string> = {
+  weak: '弱', neutral: '一般', strong: '强', severe: '极弱',
+}
+export function chanFxPowerName(power: string): string {
+  return chanFxPowerNames[power] ?? power
+}
+const chanMaBreakNames: Record<string, string> = {
+  effective: '已确认破位', testing: '越线未确认', none: '未越线',
+}
+export function chanMaBreakName(state: string): string {
+  return chanMaBreakNames[state] ?? state
+}
+const chanBollStateNames: Record<string, string> = {
+  super_up: '超强（上轨之上）', super_down: '超强（下轨之下）', normal: '常态',
+}
+export function chanBollStateName(state: string): string {
+  return chanBollStateNames[state] ?? state
+}
+const chanFractalPhaseNames: Record<string, string> = {
+  waiting: '等待', constructing: '构造中', testing: '测试中', completed: '已完成', failed: '已失败',
+}
+export function chanFractalPhaseName(phase: string): string {
+  return chanFractalPhaseNames[phase] ?? phase
+}
+const chanOscStrengthNames: Record<string, string> = {
+  strong: '偏强', weak: '偏弱', balanced: '均衡', empty: '无样本',
+}
+export function chanOscStrengthName(strength: string): string {
+  return chanOscStrengthNames[strength] ?? strength
+}
