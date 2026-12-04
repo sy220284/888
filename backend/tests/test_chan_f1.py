@@ -344,3 +344,41 @@ def test_segment_search_stops_after_earliest_proof_but_checks_competing_starts(m
     monkeypatch.setattr(xd, "_candidate_end", candidate_end)
     assert xd._segment_end(strokes, 0) == (5, 8, 1)
     assert {3, 5, 7} == set(visited)
+
+
+def test_persisted_compiled_state_resumes_without_old_bar_transitions(monkeypatch):
+    """A JSON round trip resumes the numerical kernel at the verified boundary."""
+    import json
+    from math import sin
+    from app.indicators import chan_compiled as module
+
+    rows = [{"dt": datetime(2020, 1, 1) + timedelta(days=i), "close": p,
+             "high": p + .4, "low": p - .2}
+            for i in range(251) for p in [20 + 5*sin(i/5) + sin(i/2) + i/20]]
+    original = module._stroke_events
+    starts = []
+
+    def checked(high, low, ma, standard, first, resume, save_at, initial):
+        starts.append((first, resume, save_at, len(initial[0])))
+        return original(high, low, ma, standard, first, resume, save_at, initial)
+
+    monkeypatch.setattr(module, "_stroke_events", checked)
+    def serialize(snapshots):
+        return [(i, [b.to_dict() for b in strokes]) for i, strokes in snapshots]
+
+    for standard in ("81", "106", "2007-09-18"):
+        full = serialize(module.compiled_prefixes(rows, standard, changed_only=True))
+        for first in (1, 16, 49, 80, 200, len(rows)-1):
+            state = {}
+            # Simulates a terminal override: the last observed bar is excluded
+            # from the reusable numerical checkpoint.
+            list(module.compiled_prefixes(rows[:first+1], standard, changed_only=True,
+                                          checkpoint=state, save_at=first))
+            state = json.loads(json.dumps(state))
+            assert state["count"] == first
+            resumed = serialize(module.compiled_prefixes(rows, standard, changed_only=True,
+                                                         first=first, checkpoint=state))
+            assert starts[-1][:3] == (first, first, len(rows))
+            assert starts[-1][3] > 0
+            assert resumed == [(i, strokes) for i, strokes in full if i >= first]
+            assert state["count"] == len(rows)

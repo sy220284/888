@@ -263,8 +263,9 @@ def _reference_structure_prefixes(raw, standard, *, changed_only=False):
             yield index, list(strokes)
 
 
-def _structure_prefixes(raw, standard, *, changed_only=False, first=0):
-    yield from compiled_prefixes(raw, standard, changed_only=changed_only, first=first)
+def _structure_prefixes(raw, standard, *, changed_only=False, first=0, checkpoint=None, save_at=None):
+    yield from compiled_prefixes(raw, standard, changed_only=changed_only, first=first,
+                                 checkpoint=checkpoint, save_at=save_at)
 
 
 def _prefix_digest(inputs):
@@ -316,6 +317,7 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
     saved = []
     state = {}
     resumed = False
+    stroke_state = {} if checkpoint is not None else None
     if checkpoint is not None:
         old = checkpoint.get("count", 0)
         # An externally supplied terminal result is valid only at its own
@@ -326,6 +328,7 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
                 and checkpoint.get("prefix") == _prefix_digest(inputs[:old])):
             count = old
             saved = list(checkpoint["batches"])
+            stroke_state = dict(checkpoint.get("stroke_state", {}))
             if final_segments is None and "frozen_state" in checkpoint:
                 state = _restore_frozen_state(checkpoint["frozen_state"], raw, saved)
                 resumed = True
@@ -348,7 +351,10 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
                 encoded = records
                 yield inputs[i]["dt"], segments
         if count < len(raw):
-            for i, strokes in _structure_prefixes(raw, bi_standard, changed_only=True, first=count):
+            for i, strokes in _structure_prefixes(
+                raw, bi_standard, changed_only=True, first=count, checkpoint=stroke_state,
+                save_at=len(raw)-int(final_segments is not None) if stroke_state is not None else None,
+            ):
                 visible = strokes[:-1]
                 signature = tuple((b.direction, b.start_index, b.end_index, b.start_dt, b.end_dt,
                                    b.start_value, b.end_value, b.low, b.high) for b in visible)
@@ -373,6 +379,8 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
         prefix = source_version if reusable == len(inputs) else _prefix_digest(inputs[:reusable])
         checkpoint.update(count=reusable, prefix=prefix,
                           standard=bi_standard, batches=saved)
+        if stroke_state:
+            checkpoint["stroke_state"] = stroke_state
         if final_segments is None and state:
             checkpoint["frozen_state"] = _encode_frozen_state(state)
     levels = analyze_movement_levels(base, inputs)

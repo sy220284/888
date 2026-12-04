@@ -5,14 +5,62 @@ extreme distance rule.  Only the unstable right edge is rolled back.
 Each observation emits a bounded tail delta, never a full prefix matrix.
 Segment/movement proof stays in the original upstream analyzers.
 """
+from base64 import b64decode, b64encode
+
 import numpy as np
 from chan import BI, sma_series
 from chan.fx import FX
 from tivelo_backtest.research.matrix_features import njit
 
 
+# Store only the populated prefixes. The packed binary representation is
+# substantially smaller than nested JSON numbers and preserves exact binary64.
+_STATE_LAYOUT = (("f8", ()), ("f8", ()), *(("i8", ()),)*6,
+                 ("i8", (7,)), ("f8", (2,)), ("i8", ()),
+                 ("i8", (4,)), ("i8", ()), ("i8", ()))
+
+
+def _empty_state():
+    arrays = tuple(np.empty((0, *shape), dtype=dtype) for dtype, shape in _STATE_LAYOUT)
+    cp = np.zeros((1, 4), np.int64)
+    cp[0, 0] = -1
+    return (*arrays[:11], cp, *arrays[12:])
+
+
+def _encode_state(state, count):
+    return {"count": count, "arrays": [
+        b64encode(a.astype("<" + dtype, copy=False).tobytes()).decode("ascii")
+        for a, (dtype, _) in zip(state, _STATE_LAYOUT, strict=True)
+    ]}
+
+
+def _decode_state(encoded, first):
+    if encoded["count"] != first:
+        raise ValueError("Chan stroke checkpoint boundary mismatch")
+    state = tuple(
+        np.frombuffer(b64decode(value, validate=True), dtype="<" + dtype)
+        .reshape((-1, *shape)).astype(dtype, copy=True)
+        for value, (dtype, shape) in zip(encoded["arrays"], _STATE_LAYOUT, strict=True)
+    )
+    ng, nf, ne, count = len(state[0]), len(state[10]), len(state[8]), len(state[12])
+    if (not 0 <= count <= nf <= ng <= first or not nf <= ne <= 2*first
+            or any(len(a) != ng for a in state[:8])
+            or len(state[9]) != ne or len(state[11]) != nf+1 or len(state[13]) != count):
+        raise ValueError("invalid Chan stroke checkpoint shape")
+    return state
+
+
 @njit(cache=True, nogil=True)
-def _stroke_events(high, low, ma, standard, first):
+def _snapshot(gh, gl, gs, ge, hs, ls, h_last, l_last, meta, values,
+              stack, cp, starts, ends, ng, ne, nf, count):
+    return (gh[:ng].copy(), gl[:ng].copy(), gs[:ng].copy(), ge[:ng].copy(),
+            hs[:ng].copy(), ls[:ng].copy(), h_last[:ng].copy(), l_last[:ng].copy(),
+            meta[:ne].copy(), values[:ne].copy(), stack[:nf].copy(), cp[:nf+1].copy(),
+            starts[:count].copy(), ends[:count].copy())
+
+
+@njit(cache=True, nogil=True)
+def _stroke_events(high, low, ma, standard, first, resume, save_at, initial):
     n = len(high)
     gh = np.empty(n)
     gl = np.empty(n)
@@ -32,10 +80,20 @@ def _stroke_events(high, low, ma, standard, first):
     starts = np.empty(n, np.int64)
     ends = np.empty(n, np.int64)
     # Delta: retained prefix, resulting length, up to 3 changed strokes.
-    delta = np.full((n, 8), -1, np.int64)
+    delta = np.full((n-first, 8), -1, np.int64)
     seed = np.empty((0, 2), np.int64)
-    ng = nf = ne = count = 0
-    for i in range(n):
+    ng, nf, ne, count = len(initial[0]), len(initial[10]), len(initial[8]), len(initial[12])
+    gh[:ng], gl[:ng] = initial[0], initial[1]
+    gs[:ng], ge[:ng], hs[:ng], ls[:ng] = initial[2], initial[3], initial[4], initial[5]
+    h_last[:ng], l_last[:ng] = initial[6], initial[7]
+    meta[:ne], values[:ne] = initial[8], initial[9]
+    stack[:nf], cp[:nf+1] = initial[10], initial[11]
+    starts[:count], ends[:count] = initial[12], initial[13]
+    if resume == first:
+        seed = np.empty((count, 2), np.int64)
+        seed[:, 0], seed[:, 1] = starts[:count], ends[:count]
+    saved = initial
+    for i in range(resume, n):
         h, l = high[i], low[i]
         append = ng == 0
         if ng:
@@ -122,14 +180,17 @@ def _stroke_events(high, low, ma, standard, first):
         if i >= first and (count != old_count or offset < count):
             if count-offset > 3:
                 raise ValueError("unexpected Chan tail width")
-            delta[i,0], delta[i,1] = offset, count
+            delta[i-first,0], delta[i-first,1] = offset, count
             for k in range(offset,count):
-                delta[i,2+2*(k-offset)] = starts[k]
-                delta[i,3+2*(k-offset)] = ends[k]
-    return meta[:ne], values[:ne], delta[first:], seed
+                delta[i-first,2+2*(k-offset)] = starts[k]
+                delta[i-first,3+2*(k-offset)] = ends[k]
+        if i+1 == save_at:
+            saved = _snapshot(gh, gl, gs, ge, hs, ls, h_last, l_last,
+                              meta, values, stack, cp, starts, ends, ng, ne, nf, count)
+    return meta[:ne], values[:ne], delta, seed, saved
 
 
-def compiled_prefixes(raw, standard, *, changed_only=False, first=0):
+def compiled_prefixes(raw, standard, *, changed_only=False, first=0, checkpoint=None, save_at=None):
     if standard not in ("81", "106", "2007-09-18"):
         raise ValueError("unsupported stroke standard")
     if not raw:
@@ -137,7 +198,21 @@ def compiled_prefixes(raw, standard, *, changed_only=False, first=0):
     high = np.asarray([b["high"] for b in raw], dtype=np.float64)
     low = np.asarray([b["low"] for b in raw], dtype=np.float64)
     ma = np.asarray(sma_series([b["close"] for b in raw],5), dtype=np.float64) if standard == "106" else np.empty(0)
-    meta, values, delta, seed = _stroke_events(high, low, ma, 2007 if standard == "2007-09-18" else int(standard), first)
+    if not 0 <= first <= len(raw):
+        raise ValueError("invalid Chan replay boundary")
+    if save_at is None:
+        save_at = len(raw) if checkpoint is not None else -1
+    if save_at != -1 and not first <= save_at <= len(raw):
+        raise ValueError("invalid Chan checkpoint boundary")
+    resume = first if checkpoint else 0
+    initial = _decode_state(checkpoint, first) if checkpoint else _empty_state()
+    meta, values, delta, seed, saved = _stroke_events(
+        high, low, ma, 2007 if standard == "2007-09-18" else int(standard),
+        first, resume, save_at, initial,
+    )
+    if checkpoint is not None:
+        checkpoint.clear()
+        checkpoint.update(_encode_state(saved, save_at))
     objects = {}
     def fractal(e):
         if e not in objects:
