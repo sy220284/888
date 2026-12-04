@@ -203,7 +203,7 @@ def test_repository_reuses_unchanged_theory_partitions_and_replaces_revisions(tm
     store.close()
 
 
-def test_batch_matches_cold_individual_and_one_bulk_read():
+def test_batch_matches_cold_individual_and_one_bulk_read(monkeypatch):
     symbols=["600000.SH","000001.SZ"]
     now=datetime(2025,1,24,16,tzinfo=ZoneInfo("Asia/Shanghai"))
     cutoff=now.date()
@@ -228,8 +228,23 @@ def test_batch_matches_cold_individual_and_one_bulk_read():
     expected={(s,p):analyze_three_theories(repo,s,p,now,cutoff,price_basis="qfq") for s in symbols for p in periods}
     _ANALYSIS_WORK.clear();_CHART_WORK.clear()
     repo.reads=repo.factor_reads=0
-    actual={(s,p):v for s,p,v in analyze_market(repo,symbols,periods,now,cutoff,price_basis="qfq")}
-    assert actual==expected
+    from app.services import three_theories as svc
+    builds = []
+    original = svc._complete_input
+
+    def counted(rows, period, *a, **kw):
+        builds.append(period)
+        return original(rows, period, *a, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(svc, "_complete_input", counted)
+        actual={(s,p):v for s,p,v in analyze_market(
+            repo,symbols,periods,now,cutoff,price_basis="qfq",wave_observations=True)}
+    assert {key: {k: v for k, v in value.items() if k != "_wave_observations"}
+            for key, value in actual.items()} == expected
+    # Per security: short daily, weekly and monthly, plus the long daily
+    # axis shared by F1, monthly/weekly proof and lifecycle invalidation.
+    assert {p: builds.count(p) for p in periods} == {"day": 4, "week": 2, "month": 2}
     assert repo.reads==repo.factor_reads==1
     assert screen_row(actual[symbols[0],"day"],cutoff)["symbol"]==symbols[0]
     _ANALYSIS_WORK.clear();_CHART_WORK.clear()

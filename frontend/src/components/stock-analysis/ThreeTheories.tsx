@@ -3,10 +3,11 @@ import { GannSquareOfNine } from './GannSquareOfNine'
 import { ChanCenterTransitions } from './ChanCenterTransitions'
 import { CenterEvolutionTimeline, ChanF1Timeline } from './ChanF1Timeline'
 import { GrammarTreeGraph, ThrowOverTimeline } from './ElliottGraphics'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { SeriesMarker, Time, UTCTimestamp } from 'lightweight-charts'
-import { FinancialPlot } from '@/components/charts/FinancialPlot'
+import { AnalysisKChart, type LevelType, type PriceLevel } from './AnalysisKChart'
+import type { KlineRow, LevelSeries } from '@/lib/api'
 import { api, type TheoryPeriod, type TheoryResult, type TheoryRequest, type WaveSubdivision, type TheoryForecast, type TheoryForecastCandidate } from '@/lib/api'
 import {
   adjacentStatusName, chanBollStateName, chanDiseaseStageName, chanF1OriginLimitName, chanF1StatusName,
@@ -75,7 +76,9 @@ function ForecastPanel({forecast,tab,joint}:{forecast:TheoryForecast;tab:Tab;joi
 }
 
 function chartTime(value: string, intraday: boolean): Time {
-  return intraday ? Math.floor(Date.parse(value.replace(' ', 'T') + '+08:00') / 1000) as UTCTimestamp : value.slice(0, 10)
+  if (!intraday) return value.slice(0, 10)
+  const iso = value.replace(' ', 'T')
+  return Math.floor(Date.parse(/(?:Z|[+-]\d{2}:\d{2})$/.test(iso) ? iso : iso + '+08:00') / 1000) as UTCTimestamp
 }
 function line(id: string, points: Point[], color: string, lineStyle: 0 | 2 = 0, intraday = false): PlotSeries {
   const positions = [...new Map(points.map(point => [chartTime(point.date, intraday), point.price])).entries()]
@@ -141,7 +144,42 @@ export interface TheoryScreenPreview {
   theory: Tab
 }
 
-export function ThreeTheories({ symbol, screenPreview }: { symbol: string; screenPreview?: TheoryScreenPreview }) {
+export interface MarketChartLayer {
+  rows: KlineRow[]
+  inputBars?: KlineRow[]
+  levels?: Record<LevelType, PriceLevel[]>
+  series?: LevelSeries
+  dates?: string[]
+  loading?: boolean
+  error?: boolean
+  selected: boolean
+  onToggle: () => void
+}
+
+const THEORY_KEYS = Object.keys(tabs) as Tab[]
+const EMPTY_BARS: KlineRow[] = []
+
+// A latest quote chart can differ from the proof chart even when both say
+// "daily qfq" (in-progress candle, provider revision, or a suspended gap).
+export function matchesPriceLayer(live: KlineRow[], evidence: KlineRow[]) {
+  if (!live.length || live.length > evidence.length) return false
+  return live.every((row, index) => {
+    const bar = evidence[evidence.length - live.length + index]
+    return row.date === bar.date && row.open === bar.open && row.high === bar.high
+      && row.low === bar.low && row.close === bar.close && (row.volume ?? null) === (bar.volume ?? null)
+  })
+}
+
+function sameChartRequest(previous: TheoryRequest & {screen_task?: string}, next: TheoryRequest & {screen_task?: string}) {
+  return previous.period === next.period && previous.as_of === next.as_of
+    && (previous.price_basis ?? 'raw') === (next.price_basis ?? 'raw')
+    && previous.minutes === next.minutes && previous.session_count === next.session_count
+    && previous.screen_task === next.screen_task
+}
+
+export function ThreeTheories({ symbol, screenPreview, market, active = true }: {
+  symbol: string; screenPreview?: TheoryScreenPreview; market?: MarketChartLayer; active?: boolean
+}) {
   const [reconstructed, setReconstructed] = useState(false)
   const locked = !!screenPreview
   const [tab, setTab] = useState<Tab>(() => {
@@ -158,6 +196,7 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
       ...(cutoff && /^\d{4}-\d{2}-\d{2}$/.test(cutoff) ? { as_of: cutoff } : {}) }
   })
   const setOptions: typeof setChartOptions = value => { if (!locked) setChartOptions(value) }
+  const [extraLayers, setExtraLayers] = useState<Tab[]>([])
   const [scenario, setScenario] = useState(0)
   const [joint, setJoint] = useState(false)
   const [anchorDraft, setAnchorDraft] = useState('')
@@ -165,10 +204,11 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
   const [unitDraft, setUnitDraft] = useState('')
   const [anchorPicking, setAnchorPicking] = useState(false)
   const [insp, setInsp] = useState<'evidence' | 'research' | 'provenance'>('evidence')
+  const inspectorRef = useRef<HTMLDetailsElement>(null)
   const [picked, setPicked] = useState<PickedElement | null>(null)
   useEffect(() => {
     const url = new URL(window.location.href)
-    if (locked || url.pathname !== '/stock-analysis') return
+    if (!active || locked || url.pathname !== '/stock-analysis') return
     url.searchParams.set('symbol', symbol)
     url.searchParams.set('theory', tab)
     url.searchParams.set('period', options.period)
@@ -176,18 +216,41 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
     if (options.as_of) url.searchParams.set('as_of', options.as_of)
     else url.searchParams.delete('as_of')
     window.history.replaceState(window.history.state, '', url)
-  }, [locked, symbol, tab, options.period, options.price_basis, options.as_of])
-  // 切换标的/页签/情景/周期后旧点选不再对应当前图面，清掉避免误读。
-  useEffect(() => { setPicked(null) }, [symbol, tab, scenario, options.period, options.as_of, options.price_basis])
-  const request = { ...options, section: tab, detail_only: !joint,
-    ...(screenPreview && !reconstructed ? { screen_task: screenPreview.taskId } : {}) }
+  }, [active, locked, symbol, tab, options.period, options.price_basis, options.as_of])
+  useEffect(() => { setPicked(null) }, [symbol, active, tab, scenario, options.period, options.as_of, options.price_basis, options.minutes, options.session_count, options.anchor, options.bi_standard])
+  const overlays = active ? [tab, ...extraLayers.filter(layer => layer !== tab)] : []
+  const client = useQueryClient()
+  const axisCache = useRef<{ symbol: string; window: TheoryRequest; bars: KlineRow[]; digest: string } | null>(null)
+  const screenTask = screenPreview && !reconstructed ? { screen_task: screenPreview.taskId } : {}
+  const fullRequest = { ...options, section: 'all' as const, detail_only: false, ...screenTask }
+  const request = overlays.length > 1 || client.getQueryData(QK.stockTheories(symbol, fullRequest))
+    ? fullRequest : { ...options, section: tab, detail_only: !joint, ...screenTask }
   const result = useQuery({
     queryKey: QK.stockTheories(symbol, request),
-    queryFn: ({ signal }) => api.stockTheories(symbol, request, signal),
+    queryFn: async ({ signal }) => {
+      const prior = axisCache.current
+      const cached = prior?.symbol === symbol && sameChartRequest(prior.window, request) ? prior : null
+      const payload = await api.stockTheories(symbol, cached ? {...request, chart_sha256: cached.digest} : request, signal)
+      const digest = payload.provenance?.input_bars_sha256
+      if (payload.chart_reused && (!cached || cached.digest !== digest)) {
+        throw new Error('行情版本不匹配，请重新加载当前截面。')
+      }
+      const bars = payload.chart_reused ? cached!.bars : payload.bars
+      if (!signal.aborted && bars.length && digest && payload.symbol === symbol) {
+        axisCache.current = {symbol, window: request, bars, digest}
+      }
+      return payload.chart_reused ? {...payload, bars} : payload
+    },
+    enabled: active,
+    // Keep the same candle axis while loading another layer. Do not paint
+    // stale evidence or permit saving it against the new selection.
+    placeholderData: (previous, query) => !locked && query?.queryKey[1] === symbol
+      && sameChartRequest(query.queryKey[2], request) ? previous : undefined,
     staleTime: screenPreview && !reconstructed ? 0 : 60_000,
   })
-  const data = locked && result.isError ? undefined : result.data
-  const client = useQueryClient()
+  const response = active && !(locked && result.isError) ? result.data : undefined
+  const data = result.isPlaceholderData ? undefined : response
+  const drawData = data
   const observation = useMutation({
     mutationFn: api.createResearchObservation,
     onSuccess: () => { void client.invalidateQueries({ queryKey: QK.todayResearch }) },
@@ -206,16 +269,17 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
   const adjacentStatus = data?.overview?.adjacent_status ?? cross?.adjacent_period?.status
   const gannAnchor = data?.overview?.gann_anchor ?? gann?.anchor
   const chart = useMemo(() => {
+    const data = drawData
+    const wave = data?.elliott[scenario]
+    const gann = data?.gann
     const intraday = data?.period === 'minute'
-    const series: PlotSeries[] = [{
-      id: 'price', type: 'Candlestick', pane: 0,
-      data: (data?.bars ?? []).map(row => ({ time: chartTime(row.date, intraday), open: row.open, high: row.high, low: row.low, close: row.close })),
-    }]
+    const series: PlotSeries[] = []
     const markers: SeriesMarker<Time>[] = []
     const drawings: PlotDrawing[] = []
-    if (tab === 'chan' && data?.chan) {
+    if ((tab === 'chan' || extraLayers.includes('chan')) && data?.chan) {
       const structures = data.chan
-      const strokes = structures.bis.map(b => ({
+      const strokes = structures.bis.map((b, index) => ({
+        forming: index === structures.bis.length - 1,
         start: b.start_coordinate ? b.start_coordinate.date : b.start_dt,
         end: b.end_coordinate ? b.end_coordinate.date : b.end_dt,
         startPrice: b.start,
@@ -228,7 +292,9 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
           path = []
           continue
         }
-        path.push({ date: stroke.start, price: stroke.startPrice }, { date: stroke.end, price: stroke.endPrice })
+        const points = [{ date: stroke.start, price: stroke.startPrice }, { date: stroke.end, price: stroke.endPrice }]
+        if (stroke.forming) series.push(line('stroke-forming', points, '#60a5fa', 2, intraday))
+        else path.push(...points)
       }
       if (path.length) series.push(line('strokes', path, '#60a5fa', 0, intraday))
       structures.xds.forEach((segment, i) => series.push(line(
@@ -259,8 +325,8 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
         })
       }
     }
-    if (tab === 'elliott' && wave) {
-      series.push(line('waves', wave.points, '#a78bfa', 0, intraday))
+    if ((tab === 'elliott' || extraLayers.includes('elliott')) && data && wave) {
+      series.push(line('waves', wave.points, '#a78bfa', wave.status !== '形成中' && wave.points.every(point => point.confirmed_at) ? 0 : 2, intraday))
       // 备选情景以灰色虚线幽灵线同图呈现，分歧落在哪一浪一眼可见。
       data.elliott.forEach((item, i) => {
         if (i !== scenario && item.points.length > 1) series.push(line(`wave-alt-${i}`, item.points, '#71717a', 2, intraday))
@@ -270,7 +336,7 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
         time: chartTime(point.date, intraday), color: '#a78bfa', text: waveDegreeLabel(wave.wave_degree?.index, point.label), position: 'aboveBar', shape: 'circle',
       })
     }
-    if (tab === 'gann' && data && gann) {
+    if ((tab === 'gann' || extraLayers.includes('gann')) && data && gann) {
       const last = data.bars[data.bars.length - 1]?.date
       const range = {
         min: Math.min(...data.bars.map(bar => bar.low)),
@@ -293,9 +359,36 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
         }
       }
     }
-    markers.sort((a, b) => String(a.time).localeCompare(String(b.time)))
-    return { series, markers, drawings: drawings.length ? [drawings] : undefined }
-  }, [data, tab, wave, gann])
+    // Plot only exact candle coordinates. A secondary line or marker must
+    // not insert a synthetic slot into the shared candlestick time scale.
+    const times = new Set(data?.bars.map(row => chartTime(row.date, intraday)))
+    const lines = series.map(spec => ({ ...spec, data: spec.data.filter(point => times.has(point.time)) }))
+      .filter(spec => spec.data.length > 1)
+    const plottedMarkers = markers.filter(marker => times.has(marker.time))
+      .sort((a, b) => String(a.time).localeCompare(String(b.time)))
+    const bands = drawings.filter(drawing => drawing.points.every(point => times.has(point.time)))
+    return { series: lines, markers: plottedMarkers, drawings: bands.length ? [bands] : undefined }
+  }, [drawData, extraLayers, tab, scenario])
+
+  const liveDaily = options.period === 'day' && !options.as_of && (options.price_basis ?? 'raw') === 'qfq' && !locked
+  // Same-price-scale ordinary candles can stay visible during the first request,
+  // but disappear for a definitive empty/error outcome or historical windows.
+  const loadingMarket = active && liveDaily && !response && result.isPending && !!market?.rows.length
+  const chartRows = !active || loadingMarket ? market?.rows ?? EMPTY_BARS
+    : response?.bars.length ? response.bars : response?.historical_preview?.bars ?? EMPTY_BARS
+  const liveComparable = liveDaily && !!response?.bars.length && !!market?.inputBars && matchesPriceLayer(market.inputBars, chartRows)
+  const drawLevels = !!market && (!active || (market.selected && liveComparable))
+  const intraday = active && options.period === 'minute'
+  const intradayPrice = useMemo<PlotSeries | undefined>(() => intraday ? {
+    id: 'price', type: 'Candlestick', pane: 0,
+    data: chartRows.map(row => ({ time: chartTime(row.date, true), open: row.open, high: row.high, low: row.low, close: row.close })),
+  } : undefined, [chartRows, intraday])
+  const horizon = !active ? 'day:latest:qfq'
+    : [options.period, options.as_of ?? 'latest', options.price_basis ?? 'raw',
+        intraday ? options.minutes ?? 5 : '', intraday ? options.session_count ?? 10 : '',
+        response?.historical_preview?.as_of ?? ''].filter(Boolean).join(':')
+  const windowKey = `${symbol}:${horizon}${locked ? `:${screenPreview.taskId}:${reconstructed}` : ''}`
+
 
   function changeWindow(period: TheoryPeriod, asOf: string) {
     if (locked) return
@@ -408,7 +501,7 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
     if (!data || anchorPicking) return
     const intraday = data.period === 'minute'
     const cut = intraday ? 16 : 10
-    const keyOf = (value: string) => value.slice(0, cut)
+    const keyOf = (value: string) => value.slice(0, cut).replace('T', ' ')
     const barIndex = new Map(data.bars.map((bar, i) => [keyOf(bar.date), i] as const))
     const clicked = barIndex.get(keyOf(time))
     if (clicked == null) { setPicked(null); return }
@@ -489,14 +582,15 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
     }
     candidates.sort((a, b) => a.rank - b.rank)
     setPicked(candidates[0]?.element ?? null)
+    if (candidates.length && inspectorRef.current) inspectorRef.current.open = true
   }
   const pickedNote = picked ? picked.note ?? (picked.matchedBars === 0
     ? picked.priceKnown ? '图上精确命中（时间一致，价格读数可用）' : '按时间精确命中（本次点击无价格读数）'
     : `按时间就近匹配 · 相差 ${picked.matchedBars} 根 K 线${picked.priceKnown ? '' : '（无价格读数）'}`) : ''
 
   return (
-    <section aria-label="三理论分析" className="overflow-hidden rounded-card border border-border/60 bg-surface/40">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 px-4 py-3">
+    <section aria-label="个股 K 线分析" className="overflow-hidden rounded-card border border-border/60 bg-surface/40">
+      {active && <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/50 px-4 py-3">
         <h2 className="text-sm font-semibold">三理论分析</h2>
         <div className="flex flex-wrap gap-3">
           <label className={labelClass}>周期
@@ -511,20 +605,54 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
           </label>
           {!locked && options.as_of && <button className={buttonClass} onClick={() => changeWindow(options.period, '')}>回到最新</button>}
         </div>
-      </div>
+      </div>}
       <div className="space-y-3 px-4 py-3">
-        {screenPreview && <p className="text-xs text-muted">{reconstructed ? '同一日期重新计算 · 结果可能与原扫描不同' : '选股截面 · 按原扫描口径核对'}</p>}
-        {options.as_of && !locked && <div role="status" className="flex flex-wrap items-center gap-3 rounded-md border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
-          <span>回放模式 · 历史截面复算，不计入前瞻观察，也不能生成次日观察。</span>
-          <button className={buttonClass} onClick={() => changeWindow(options.period, '')}>回到最新</button>
-        </div>}
-        <div className="flex flex-wrap gap-2" aria-label="选择理论">
-          {(Object.keys(tabs) as Tab[]).map(key => (
-            <button key={key} aria-pressed={key === tab} className={`${buttonClass} ${key === tab ? 'bg-sky-400/15 text-sky-300' : 'text-muted'}`}
-              onClick={() => { setTab(key); setAnchorPicking(false) }}>{tabs[key]}</button>
-          ))}
+        {active && <>
+          {screenPreview && <p className="text-xs text-muted">{reconstructed ? '同一日期重新计算 · 结果可能与原扫描不同' : '选股截面 · 按原扫描口径核对'}</p>}
+          {options.as_of && !locked && <p role="status" className="rounded-md border border-warning/40 p-2 text-xs text-warning">
+            历史回放 · 不计入前瞻观察，也不能生成次日观察。
+          </p>}
+          <div className="flex flex-wrap gap-2" aria-label="选择理论">
+            {THEORY_KEYS.map(key => (
+              <button key={key} aria-pressed={key === tab} className={`${buttonClass} ${key === tab ? 'bg-sky-400/15 text-sky-300' : 'text-muted'}`}
+                onClick={() => { setTab(key); setExtraLayers(current => current.filter(layer => layer !== key)); setAnchorPicking(false) }}>{tabs[key]}</button>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-xs" aria-label="叠加图层">
+            <span className="text-muted">叠加</span>
+            {THEORY_KEYS.filter(key => key !== tab).map(key => <label key={key} className="flex items-center gap-1">
+              <input type="checkbox" checked={extraLayers.includes(key)}
+                onChange={event => { const checked = event.target.checked
+                  setExtraLayers(current => checked ? [...current, key] : current.filter(layer => layer !== key)) }} />
+              {tabs[key]}
+            </label>)}
+            {market && liveDaily &&
+              <label className="flex items-center gap-1"><input type="checkbox" checked={market.selected} onChange={market.onToggle}/>关键价位</label>}
+          </div>
+          {liveDaily && market?.selected && !drawLevels && !market.loading && <p className="text-xs text-muted">
+            关键价位仅叠加在同版本的最新前复权日线；当前行情坐标未核对一致。
+          </p>}
+          {loadingMarket && <p className="text-xs text-muted">普通前复权日 K · 正在核对已收盘行情</p>}
+          {response && <p className="text-xs text-muted">{response.price_basis} · 截至 {response.cutoff} · 最后 K 线 {response.latest_bar ?? '—'}</p>}
+        </>}
+        {!active && <><div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">关键价位分析</h2>
+          {chartRows.length > 0 && <span className="text-xs text-muted">{chartRows.length} 个交易日 · 当前价 {formatPrice(chartRows.at(-1)?.close ?? null)}</span>}
         </div>
-        {result.isPending && <p role="status" className="py-10 text-sm text-muted">正在计算行情结构…</p>}
+          {market?.loading && <p role="status" className="text-sm text-muted">正在加载日 K…</p>}
+          {market?.error && <p role="alert" className="text-sm text-warning">日 K 数据加载失败，请检查网络或数据源。</p>}
+          {!market?.loading && !market?.error && !chartRows.length && <p className="text-sm text-muted">暂无日 K 数据，请先同步行情。</p>}
+        </>}
+        <div hidden={!chartRows.length} aria-label="共用 K 线">
+          <AnalysisKChart rows={chartRows} windowKey={windowKey} height={480}
+            levels={drawLevels ? market?.levels : undefined}
+            series={drawLevels ? market?.series : undefined} seriesDates={drawLevels ? market?.dates : undefined}
+            intradayPrice={intradayPrice} overlay={active ? chart : undefined}
+            onPointSelect={active && !anchorPicking ? pickElement : undefined}
+            onDateClick={active && !intraday && anchorPicking && tab === 'gann' ? time => { setAnchorDraft(time); setAnchorPicking(false) } : undefined} />
+        </div>
+        {active && <>
+        {(result.isPending || result.isPlaceholderData) && <p role="status" className="py-10 text-sm text-muted">正在计算行情结构…</p>}
         {result.isError && <div role="alert" className="flex gap-3 text-sm text-muted">
           {result.error.message}
           {locked && !reconstructed && /扫描|截面/.test(result.error.message) &&
@@ -553,14 +681,10 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
         {data?.daily_coverage?.calendar_tail_unverified && <p role="status" className="text-xs text-warning">交易日历未覆盖所选截止日，暂不提供当前研判。</p>}
         {data?.historical_preview && <div className="rounded-md border border-border p-3">
           <p role="status" className="text-sm text-warning">旧行情预览 · 最后一根 {data.historical_preview.latest_bar}；当前截面缺档，不生成当前研判。</p>
-          <FinancialPlot scope={`${symbol}-historical-preview-${data.historical_preview.as_of}`} series={[{ id: 'preview-price', type: 'Candlestick', pane: 0,
-            data: data.historical_preview.bars.map(row => ({ time: chartTime(row.date, false), open: row.open, high: row.high, low: row.low, close: row.close })) }]}
-            height={320} paneHeights={[320]} mainTimeAxis visibleBars={90} />
           {!locked && <button className={buttonClass} onClick={() => changeWindow(options.period, data.historical_preview!.as_of)}>按该日重新分析</button>}
         </div>}
         {data?.bars.length === 0 && !data.historical_preview && <p className="py-8 text-sm text-muted">截止当日没有可用的完整已收盘行情，请同步对应周期数据或调整回放日期。</p>}
         {data && data.bars.length > 0 && <>
-          <p className="text-xs text-muted">{data.price_basis} · 截至 {data.cutoff} · 最后 K 线 {data.latest_bar}</p>
           <div className="space-y-1" aria-label="三理论结论">
             <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
               <div className="space-y-1 rounded-md border border-border/60 p-3 text-xs">
@@ -658,11 +782,8 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
               {observation.isSuccess && <p role="status" className="text-xs text-muted">已保存。<a href="/today-research" className="underline">前往今日研究核对</a></p>}
             </form>}
           </>}
-          <div className="grid items-start gap-3 xl:grid-cols-[minmax(0,1fr)_320px]">
-            <FinancialPlot scope={`${symbol}-${options.period}-${options.minutes ?? 5}-${options.session_count ?? 10}-${options.price_basis ?? "raw"}-${data.cutoff}-theories`} series={chart.series}
-              markers={chart.markers} paneDrawings={chart.drawings} intraday={data.period === "minute"} height={390} paneHeights={[390]} mainTimeAxis visibleBars={105}
-              onSelect={data.period !== 'minute' && anchorPicking && tab === 'gann' ? time => { setAnchorDraft(time); setAnchorPicking(false) } : undefined}
-              onPointSelect={anchorPicking ? undefined : pickElement} />
+          <details ref={inspectorRef} className="space-y-3 rounded-md border border-border/60 p-3">
+            <summary className="cursor-pointer text-sm font-medium">检查器与分析详情</summary>
             <aside className="space-y-2 rounded-md border border-border/60 p-3" aria-label="检查器">
               {picked && <div className="space-y-1 rounded-md border border-sky-400/40 bg-sky-400/5 p-2 text-xs" aria-label="图上点选详情">
                 <p className="flex items-center justify-between gap-2">
@@ -683,7 +804,6 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
               {insp === 'research' && researchPane}
               {insp === 'provenance' && provenancePane}
             </aside>
-          </div>
           {tab === 'chan' && chan && <div className="space-y-3 text-sm">
             <label className={labelClass}>成笔标准
               <select className={inputClass} value={options.bi_standard ?? '81'}
@@ -921,6 +1041,8 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
               <p className="text-xs text-muted">区间八分位 {gann.range_divisions.map(row => formatPrice(row.price)).join(' · ')}</p>
             </> : <p className="text-muted">暂无可确认的锚点或自动尺度，可手选锚点并填写 1×1 尺度。</p>}
           </div>}
+          </details>
+        </>}
         </>}
       </div>
     </section>

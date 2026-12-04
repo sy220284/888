@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useChartTheme } from '@/lib/theme'
 import { plotPaneHeights } from '@/lib/chart-layout'
+import type { SeriesMarker, Time } from 'lightweight-charts'
+import type { PlotDrawing } from '@/lib/custom-chart-indicators'
+import type { PlotSeries } from '@/lib/lightweight-model'
 import { FinancialPlot } from '@/components/charts/FinancialPlot'
 import type { KlineRow, LevelSeries } from '@/lib/api'
 import {
@@ -35,6 +38,12 @@ import {
 export type { ChartMarker, ChartRange, LevelType, PriceLevel } from './analysis-chart-model'
 export { LEVEL_GROUPS } from './analysis-chart-model'
 
+export interface AnalysisChartOverlay {
+  series: PlotSeries[]
+  markers?: SeriesMarker<Time>[]
+  drawings?: PlotDrawing[][]
+}
+
 interface Props {
   rows: KlineRow[]
   levels?: Record<LevelType, PriceLevel[]>
@@ -50,10 +59,16 @@ interface Props {
   ranges?: ChartRange[]
   /** 预留:点击某根 K 线 */
   onDateClick?: (date: string) => void
+  onPointSelect?: (point: { time: string; price: number | null }) => void
   /** 切换标的时重置视口/悬浮状态(通常传 symbol) */
   scopeKey?: string
   height?: number
   className?: string
+  /** A theory-owned candle clock, used for minute coordinates only. */
+  intradayPrice?: PlotSeries
+  overlay?: AnalysisChartOverlay
+  /** Window identity independent of changes to the enabled overlays. */
+  windowKey?: string
 }
 
 /** 默认显示最近 6 个月 ≈ 120 个交易日 */
@@ -67,10 +82,11 @@ export function AnalysisKChart({
   defaultLevelTypes = ['sr', 'pivot', 'keltner_s'],
   markers,
   ranges,
-  onDateClick,
+  onDateClick, onPointSelect,
   scopeKey,
   height = 460,
   className,
+  intradayPrice, overlay, windowKey,
 }: Props) {
   const [activeTypes, setActiveTypes] = useState<Set<LevelType>>(() => new Set(defaultLevelTypes))
   /** 枢轴点显示到第几档:1=只P+R1/S1, 2=到R2/S2, 3=全档(R3/S3) */
@@ -82,8 +98,11 @@ export function AnalysisKChart({
     rows, levels, series, seriesDates, activeTypes, pivotRank, hoveredKey, markers, ranges,
   }), [rows, levels, series, seriesDates, activeTypes, pivotRank, hoveredKey, markers, ranges])
 
-  const paneHeights = useMemo(() => plotPaneHeights(height, 1), [height])
-  const scope = `${scopeKey ?? ''}:${model.rows[0]?.date ?? ''}:${model.rows.length}`
+  const paneHeights = useMemo(() => intradayPrice ? [height] : plotPaneHeights(height, 1), [height, intradayPrice !== undefined])
+  const drawSeries = useMemo(() => [
+    ...(intradayPrice ? [intradayPrice] : model.series), ...(overlay?.series ?? []),
+  ], [model.series, intradayPrice, overlay?.series])
+  const scope = windowKey ?? `${scopeKey ?? ''}:${model.rows[0]?.date ?? ''}:${model.rows.length}`
 
   // 切股 / 区间变化后清掉上一份数据的悬浮高亮
   useEffect(() => { setHoveredKey(null) }, [scope])
@@ -161,7 +180,11 @@ export function AnalysisKChart({
       {/* 图表:右侧预留带(rightOffsetPixels)显示价位/曲线标签,不压蜡烛 */}
       <FinancialPlot
         scope={scope}
-        series={model.series}
+        series={drawSeries}
+        intraday={!!intradayPrice}
+        preserveWindowView={!!windowKey}
+        markers={overlay?.markers}
+        paneDrawings={overlay?.drawings}
         height={height}
         paneHeights={paneHeights}
         pricePrecision={2}
@@ -170,6 +193,7 @@ export function AnalysisKChart({
         annotations={model.annotations}
         paneTitles={['', '成交量']}
         onSelect={date => onDateClick?.(date)}
+        onPointSelect={onPointSelect}
         onCrosshairMove={point => {
           if (!point) { setHoveredKey(null); return }
           const index = model.dateIndex.get(point.time) ?? -1

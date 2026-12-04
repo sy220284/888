@@ -255,6 +255,7 @@ export interface TheoryRequest {
   section?: 'all' | 'summary' | 'chan' | 'elliott' | 'gann'
   detail_only?: boolean
   screen_task?: string
+  chart_sha256?: string
   period: TheoryPeriod
   minutes?: 1 | 5 | 15 | 30 | 60
   session_count?: number
@@ -487,6 +488,7 @@ export interface TheoryOverviewItem {
   error?: string
 }
 export interface TheoryResult {
+  chart_reused?: boolean
   section?: TheoryRequest['section']
   overview?: { f1_count: number; elliott_count: number; cross_status: string | null; adjacent_status: string | null; gann_anchor: { date: string; price: number } | null; gann_session: { samples?: number; hits?: number; baseline_hits?: number } }
   forecast?: TheoryForecast
@@ -636,6 +638,7 @@ export interface TheoryResult {
 }
 
 export interface StockLevels {
+  input_bars?: KlineRow[]
   levels: Record<LevelType, PriceLevel[]>
   close: number | null
   summary: string
@@ -5244,8 +5247,8 @@ export const api = {
     request<{ items: TheoryOverviewItem[] }>('/api/stock-analysis/theories/overview-batch', {
       method: 'POST', body: JSON.stringify({ symbols }), quiet: true,
     }),
-  stockAnalysisLevels: (symbol: string, days = 120) =>
-    request<StockLevels>(`/api/stock-analysis/levels?symbol=${encodeURIComponent(symbol)}&days=${days}`),
+  stockAnalysisLevels: (symbol: string, days = 120, includeInput = false) =>
+    request<StockLevels>(`/api/stock-analysis/levels?symbol=${encodeURIComponent(symbol)}&days=${days}${includeInput ? '&include_input=true' : ''}`),
 
   stockAnalysisReportsList: () =>
     request<{ reports: AiStockReport[] }>('/api/stock-analysis/reports'),

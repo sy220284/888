@@ -393,6 +393,14 @@ def test_section_projection_preserves_provenance_and_selected_detail(monkeypatch
         print(f"section {section}: {len(response.content)} bytes / full {len(full.content)} bytes")
     assert client.get(path, params={**params, "section": "unknown"}).status_code == 422
 
+    proof = data["provenance"]["input_bars_sha256"]
+    reused = client.get(path, params={**params, "section": "chan", "chart_sha256": proof}).json()
+    assert reused["chart_reused"] is True and reused["bars"] == []
+    assert reused["provenance"] == data["provenance"] and reused["chan"] == data["chan"]
+    revised = client.get(path, params={**params, "section": "chan", "chart_sha256": "0"*64}).json()
+    assert not revised.get("chart_reused") and revised["bars"] == data["bars"]
+    assert client.get(path, params={**params, "chart_sha256": "invalid"}).status_code == 422
+
 
 @pytest.mark.parametrize("section", ["chan", "elliott", "gann"])
 def test_focused_analysis_only_runs_the_requested_theory(monkeypatch, section):

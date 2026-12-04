@@ -891,3 +891,17 @@ it('keeps the requested candle count visible while reserving the right label ban
   expect(native.createChart.mock.calls[0][1]).toMatchObject({ timeScale: { fixRightEdge: false, rightOffsetPixels: 140 } })
   expect(native.timeScale.applyOptions).toHaveBeenLastCalledWith({ rightOffsetPixels: 140 })
 })
+
+it('keeps the same dated viewport when a theory layer adds earlier candle history', async () => {
+  const candle = (time: string) => ({time,open:10,high:11,low:9,close:10})
+  const short = ['2026-11-04','2026-11-05'].map(candle)
+  const expanded = [candle('2026-11-03'),...short]
+  const render = (bars: typeof short) => act(async()=>root.render(<FinancialPlot
+    scope="symbol:day:latest:qfq" preserveWindowView height={400} paneHeights={[360]}
+    series={[{id:'price',type:'Candlestick',pane:0,data:bars}]} />))
+  await render(short)
+  native.timeScale.getVisibleLogicalRange.mockReturnValueOnce({from:0.2,to:1.8})
+  await render(expanded)
+  expect(native.createChart).toHaveBeenCalledOnce()
+  expect(native.timeScale.setVisibleLogicalRange).toHaveBeenLastCalledWith({from:1.2,to:2.8})
+})

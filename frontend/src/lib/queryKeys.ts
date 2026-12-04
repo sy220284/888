@@ -158,7 +158,9 @@ export const QK = {
   instrumentNames:      (symbols: readonly string[]) =>
                          ['instrument-names', [...new Set(symbols)].sort().join(',')] as const,
   klineLatest:          (symbol: string) => ['kline-latest', symbol] as const,
-  stockTheories: (symbol: string, options: object) => ['stock-theories', symbol, options] as const,
+  theoryScreen: (taskId: string) => ['theory-screen', taskId] as const,
+  stockLevelsProof: (symbol: string, days: number) => ['stock-levels-proof', symbol, days] as const,
+  stockTheories: <T extends object>(symbol: string, options: T) => ['stock-theories', symbol, options] as const,
   theoryOverviewBatch: (symbols: string[]) => ['theory-overview-batch', symbols] as const,
   stockLevels:          (symbol: string, days?: number) => ['stock-levels', symbol, days ?? 120] as const,
   klineMinute:          (symbol: string, date: string) =>

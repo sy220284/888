@@ -2,9 +2,10 @@
 
 import json
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from hashlib import sha256
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from itertools import groupby, pairwise
 from math import isfinite
 from statistics import median
@@ -399,6 +400,94 @@ def _chan_inputs(rows: list[dict]) -> list[dict]:
     ]
 
 
+_LOOKBACK_DAYS = {"day": 1100, "week": 3000, "month": 9000, "minute": 90}
+_CHART_PERIODS = ("day", "week", "month")
+_CHART_LIMIT = 420
+
+
+def _period_start(end, period):
+    start = end - timedelta(days=_LOOKBACK_DAYS[period])
+    if period == "week":
+        return start - timedelta(days=start.weekday())
+    if period == "month":
+        return start.replace(day=1)
+    return start
+
+
+def _serialize_axis(rows):
+    return [{**row, "date": row["date"].isoformat()} for row in rows]
+
+
+def _axis_digest(bars):
+    return sha256(json.dumps(bars, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class PreparedChart:
+    """Shared read-only calculation input; coverage is copied by response assembly."""
+
+    rows: list[dict]
+    bars: list[dict]
+    coverage: dict
+
+    @cached_property
+    def digest(self):
+        return _axis_digest(self.bars)
+
+
+class PreparedTheoryHistory:
+    """Memoize closed slices within one security, input version and cutoff.
+
+    Buckets and crossing coordinates share the same prepared object; no global
+    cache crosses securities, data revisions, or replay requests.
+    """
+
+    def __init__(self, end, source):
+        self.end = end
+        self.source = source
+        self._charts = {}
+
+    @cached_property
+    def raw_digest(self):
+        return _axis_digest(_serialize_axis(self.source[2]))
+
+    @cached_property
+    def sessions_digest(self):
+        return sha256(",".join(day.isoformat() for day in self.source[0]).encode()).hexdigest()
+
+    @cached_property
+    def nontrading_digest(self):
+        rows = {day.isoformat(): value for day, value in sorted(self.source[1].items())}
+        return sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+
+    def chart(self, period):
+        key = ("chart", period)
+        if key not in self._charts:
+            sessions, nontrading, _, _, history, *_ = self.source
+            start = _period_start(self.end, period)
+            complete, coverage = _complete_input(
+                [row for row in history if row["date"] >= start], period, self.end, sessions, nontrading,
+            )
+            rows = _aggregate(complete, period, self.end, sessions)[-_CHART_LIMIT:]
+            self._charts[key] = PreparedChart(rows, _serialize_axis(rows), coverage)
+        return self._charts[key]
+
+    def cross_axis(self, period):
+        key = ("cross", period)
+        if key not in self._charts:
+            if period == "day":
+                sessions, nontrading, _, _, history, *_ = self.source
+                rows, coverage = _complete_input(history, "day", self.end, sessions, nontrading)
+            elif period == "week":
+                daily = self.cross_axis("day")
+                rows = _aggregate(daily.rows, "week", self.end, self.source[0])
+                coverage = daily.coverage
+            else:
+                raise ValueError("跨周期校验仅接受日和周线")
+            self._charts[key] = PreparedChart(rows, _serialize_axis(rows), coverage)
+        return self._charts[key]
+
+
 def _prepare_history(repo, symbol, history_start, end, calendar_now, price_basis):
     sessions, closed_dates = _visible_calendar(symbol, history_start, calendar_now)
     # External research adapters without a status source carry no positive
@@ -417,7 +506,8 @@ def _prepare_history(repo, symbol, history_start, end, calendar_now, price_basis
         factors = repo.get_theory_factor_events(symbol, end, asset).to_dicts()
         history, basis_meta = project_prices(raw_history, factors, symbol, end, price_basis)
         basis_label = ("前复权" if price_basis == "qfq" else "后复权") + "（当前档案按截止日生效事件重算）"
-    return sessions, nontrading, raw_history, factors, history, basis_meta, basis_label, tuple(sorted(quarantined_dates))
+    return PreparedTheoryHistory(end, (sessions, nontrading, raw_history, factors, history,
+                                       basis_meta, basis_label, tuple(sorted(quarantined_dates))))
 
 
 def _analyze_three_theories(
@@ -437,11 +527,7 @@ def _analyze_three_theories(
     end = as_of or cutoff
     if period == "minute" and anchor is not None:
         raise ValueError("分钟周期使用已确认拐点自动选锚")
-    start = end - timedelta(days={"day": 1100, "week": 3000, "month": 9000, "minute": 90}[period])
-    if period == "week":
-        start -= timedelta(days=start.weekday())
-    elif period == "month":
-        start = start.replace(day=1)
+    start = _period_start(end, period)
     # The exchange calendar only affects period closing and session projections.
     # Interpret its publication times at the replay cutoff.
     calendar_now = min(now, datetime.combine(end, CLOSE_READY, tzinfo=now.tzinfo)) if as_of else now
@@ -450,32 +536,33 @@ def _analyze_three_theories(
     history_start = start if period == "minute" else (end - timedelta(days=9000)).replace(day=1)
     if prepared is None:
         prepared = _prepare_history(repo, symbol, history_start, end, calendar_now, price_basis)
-    sessions, nontrading, raw_history, factors, history, basis_meta, basis_label, quarantined_dates = prepared
+    if prepared.end != end:
+        raise ValueError("已准备行情的截止日与实际请求不一致")
+    sessions, nontrading, raw_history, factors, history, basis_meta, basis_label, quarantined_dates = prepared.source
     coverage = None
-    input_rows, daily_coverage = _complete_input(
-        [row for row in history if row["date"] >= start], period, end, sessions, nontrading,
-    )
-    daily_coverage.update(quarantined_closed_day_count=len(quarantined_dates),
-                          quarantined_closed_dates=[day.isoformat() for day in quarantined_dates[-20:]])
     if period == "minute":
-        # Keep the requested calendar slots even if an entire day has no daily bar.
+        _, daily_coverage = _complete_input(
+            [row for row in history if row["date"] >= start], period, end, sessions, nontrading,
+        )
+        # Preserve requested slots even when an entire day has no daily bar.
         expected = sorted({row["date"] for row in raw_history}.union(
             day for day in sessions if raw_history and raw_history[0]["date"] <= day <= end and day not in nontrading
         ))[-session_count:]
         rows, coverage = read_minutes(repo, symbol, raw_history, history, minutes, session_count, expected)
         basis_label = basis_label.replace("原始日 K", "原始分钟 K")
+        bars = _serialize_axis(rows)
     else:
-        rows = _aggregate(input_rows, period, end, sessions)[-420:]
-    bars = [{**row, "date": row["date"].isoformat()} for row in rows]
+        axis = prepared.chart(period)
+        rows, bars, daily_coverage = axis.rows, axis.bars, deepcopy(axis.coverage)
+    daily_coverage.update(quarantined_closed_day_count=len(quarantined_dates),
+                          quarantined_closed_dates=[day.isoformat() for day in quarantined_dates[-20:]])
     provenance = {
         "algorithm_sha256": code_version(),
         "rulebook": rulebook_provenance(bi_standard),
-        "input_bars_sha256": sha256(json.dumps(bars, sort_keys=True, allow_nan=False).encode()).hexdigest(),
+        "input_bars_sha256": _axis_digest(bars) if period == "minute" else axis.digest,
         "observed_rows": len(bars),
         "source_daily_rows": len(raw_history),
-        "raw_daily_sha256": sha256(json.dumps(
-            [{**row, "date": row["date"].isoformat()} for row in raw_history], sort_keys=True, allow_nan=False,
-        ).encode()).hexdigest(),
+        "raw_daily_sha256": prepared.raw_digest,
         "first_bar": bars[0]["date"] if bars else None,
         "last_bar": bars[-1]["date"] if bars else None,
         "cutoff": end.isoformat(),
@@ -487,9 +574,9 @@ def _analyze_three_theories(
         "verify_intraday": verify_intraday,
         "minutes": minutes if period == "minute" else None,
         "session_count": session_count if period == "minute" else None,
-        "nontrading_evidence_sha256": sha256(json.dumps({d.isoformat(): value for d, value in sorted(nontrading.items())}, sort_keys=True).encode()).hexdigest(),
+        "nontrading_evidence_sha256": prepared.nontrading_digest,
         "visible_session_count": len(sessions),
-        "visible_sessions_sha256": sha256(",".join(day.isoformat() for day in sessions).encode()).hexdigest(),
+        "visible_sessions_sha256": prepared.sessions_digest,
     }
     payload = {"symbol": symbol, "period": period, "cutoff": end.isoformat(), "price_basis": basis_label, "price_basis_evidence": basis_meta,
                "provenance": provenance,
@@ -527,7 +614,7 @@ def _analyze_three_theories(
     def calculate():
         value = _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit,
                                    bi_standard, price_basis, verify_intraday, raw_history,
-                                   history, sessions, nontrading, rows, bars, daily_coverage, payload,
+                                   history, sessions, nontrading, rows, bars, daily_coverage, payload, prepared,
                                    screen_only=screen_only, theory=theory)
         return _screen_projection(value) if screen_only else value
 
@@ -568,8 +655,8 @@ def _analyze_three_theories(
         projection=_screen_projection if screen_only else None) if period != "minute" else calculate(), ttl_s=300))
 
 
-def _calculate_chan(repo, symbol, period, end, bi_standard, price_basis, history, sessions,
-                    nontrading, rows, bars, daily_coverage, screen_only):
+def _calculate_chan(repo, symbol, period, end, bi_standard, price_basis, prepared,
+                    rows, bars, daily_coverage, screen_only):
     inputs = _chan_inputs(rows)
     chan_result = analyze_chan_profile(inputs, bi_standard)
     confirmed_segments = [segment for segment in find_xds(chan_result.bis[:-1]) if segment.complete]
@@ -590,7 +677,8 @@ def _calculate_chan(repo, symbol, period, end, bi_standard, price_basis, history
     chan["tail_state"] = _cached_chart(bars, "chan_tail", lambda: tail_state(chan_result), bi_standard)
     # Daily F1 can use a longer contiguous source prefix than the display.
     # Never join across a missing session or give the first segment a proven origin.
-    f1_rows, f1_coverage = _complete_input(history, "day", end, sessions, nontrading) if period == "day" else (rows, daily_coverage)
+    long_axis = prepared.cross_axis("day") if period == "day" else None
+    f1_rows, f1_coverage = (long_axis.rows, long_axis.coverage) if long_axis else (rows, daily_coverage)
     f1_inputs = _chan_inputs(f1_rows[-MAX_DAILY_F1_BARS:]) if period == "day" else inputs
     f1 = (_cached_daily_f1(f1_inputs, bi_standard, repo, symbol, price_basis) if period == "day"
           else daily_f1_checkpoint(repo, symbol, price_basis, f1_inputs, bi_standard,
@@ -616,10 +704,10 @@ def _calculate_chan(repo, symbol, period, end, bi_standard, price_basis, history
     return {**chan, "bi_standard": bi_standard, "signal_mode": "笔级候选"}
 
 
-def _cross_period_wave(payload, period, symbol, end, price_basis, history, sessions, nontrading, ledger):
+def _cross_period_wave(payload, period, symbol, price_basis, prepared, ledger):
     if period != "day" and payload["elliott_grammar"]["candidates"]:
-        daily_rows, axis_coverage = _complete_input(history, "day", end, sessions, nontrading)
-        daily_axis = [{**row, "date": row["date"].isoformat()} for row in daily_rows]
+        daily = prepared.cross_axis("day")
+        daily_axis, axis_coverage = daily.bars, daily.coverage
         bind_axis(daily_axis, symbol, (symbol, 'cross-day', price_basis))
         candidates = payload["elliott_grammar"]["candidates"]
         lane = ledger.reserve("cross:direct", 24_000)
@@ -629,8 +717,7 @@ def _cross_period_wave(payload, period, symbol, end, price_basis, history, sessi
         cross["daily_axis"] = {**axis_coverage, "start": daily_axis[0]["date"] if daily_axis else None,
                                "end": daily_axis[-1]["date"] if daily_axis else None}
         if period == "month":
-            weekly = _aggregate(daily_rows, "week", end, sessions)
-            weekly_axis = [{**row, "date": row["date"].isoformat()} for row in weekly]
+            weekly_axis = prepared.cross_axis("week").bars
             bind_axis(weekly_axis, symbol, (symbol, 'cross-week', price_basis))
             lane = ledger.reserve("cross:adjacent", 24_000)
             adjacent = reconcile_month_through_weeks(candidates, daily_axis, weekly_axis, budget=lane.limit)
@@ -680,29 +767,17 @@ def _calculate_gann(payload, repo, symbol, period, now, anchor, side, unit, pric
 
 def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_standard,
                         price_basis, verify_intraday, raw_history, history, sessions,
-                        nontrading, rows, bars, daily_coverage, payload, *, screen_only=False, theory=None):
+                        nontrading, rows, bars, daily_coverage, payload, prepared, *, screen_only=False, theory=None):
     bind_axis(bars, symbol, (symbol, period, price_basis) if period != 'minute' else None)
     want_chan = theory in (None, "chan")
     want_elliott = theory in (None, "elliott")
     want_gann = theory in (None, "gann")
-    charts = {period: (rows, bars)}
-    lookbacks = {"day": 1100, "week": 3000, "month": 9000}
-
     def get_chart(other):
-        if other not in charts:
-            boundary = end - timedelta(days=lookbacks[other])
-            if other == "month":
-                boundary = boundary.replace(day=1)
-            elif other == "week":
-                boundary -= timedelta(days=boundary.weekday())
-            complete, _ = _complete_input(
-                [row for row in history if row["date"] >= boundary], other, end, sessions, nontrading,
-            )
-            aggregate = _aggregate(complete, other, end, sessions)[-420:]
-            other_bars = [{**row, "date": row["date"].isoformat()} for row in aggregate]
-            bind_axis(other_bars, symbol, (symbol, other, price_basis))
-            charts[other] = (aggregate, other_bars)
-        return charts[other]
+        if other == period:
+            return rows, bars
+        axis = prepared.chart(other)
+        bind_axis(axis.bars, symbol, (symbol, other, price_basis))
+        return axis.rows, axis.bars
 
     def closed_suffix(chart):
         if not chart or period == "minute":
@@ -713,7 +788,7 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
     other_periods = tuple(other for other in ("month", "week", "day") if other != period) if period != "minute" else ()
     if want_chan:
         payload["chan"] = chan = _calculate_chan(repo, symbol, period, end, bi_standard, price_basis,
-            history, sessions, nontrading, rows, bars, daily_coverage, screen_only)
+            prepared, rows, bars, daily_coverage, screen_only)
         if other_periods:
             chart_states = {period: {**chan["tail_state"], "latest_bar": bars[-1]["date"]}}
             for other in other_periods:
@@ -757,7 +832,7 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
         if other_periods:
             payload["elliott_top_down"] = top_down_analysis(period_counts)
             forecast_context = top_down_analysis(active_counts)
-            _cross_period_wave(payload, period, symbol, end, price_basis, history, sessions, nontrading, ledger)
+            _cross_period_wave(payload, period, symbol, price_basis, prepared, ledger)
         payload["elliott_search_budget"] = ledger.snapshot()
 
     if want_gann:

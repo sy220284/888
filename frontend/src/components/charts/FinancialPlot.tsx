@@ -28,6 +28,8 @@ interface Props {
   mainTimeAxis?: boolean
   visibleBars?: number | 'all'
   intraday?: boolean
+  /** Keep pan/zoom on overlay changes on the same minute window. */
+  preserveWindowView?: boolean
   markers?: SeriesMarker<Time>[]
   annotations?: AnnotationData
   volumeLabels?: AnnotationData['labels']
@@ -216,7 +218,9 @@ export function FinancialPlot(props: Props) {
     const chart = chartRef.current
     if (!chart) return
     const reset = scopeRef.current !== props.scope
-    const initializeView = reset || initialRange.current.pending
+    const newCandles = props.preserveWindowView && props.series.some(spec =>
+      spec.type === 'Candlestick' && spec.data.length > 0 && !seriesRef.current.get(spec.id)?.data.length)
+    const initializeView = reset || initialRange.current.pending || newCandles
     const paneChanged = !!props.mainTimeAxis !== !!axisPane.current || props.series.some(spec => {
       const old = seriesRef.current.get(spec.id)
       return old && (old.pane !== spec.pane || old.type !== spec.type || old.scale !== spec.priceScaleId)
@@ -228,7 +232,21 @@ export function FinancialPlot(props: Props) {
       grid: { horzLines: { visible: !props.annotations?.gridTicks } },
     })
     // 原生移除空 pane 会重排索引；拓扑变化时统一重建系列，图表实例与视口仍保留。
-    const view = initializeView || props.intraday ? null : chart.timeScale().getVisibleLogicalRange()
+    const view = initializeView || (props.intraday && !props.preserveWindowView) ? null : chart.timeScale().getVisibleLogicalRange()
+    // The native recent chart and the verified theory chart may have
+    // different prefix lengths. Rebase logical indexes by a shared candle,
+    // so switching layers does not pan to a different set of dates.
+    const base = props.preserveWindowView ? props.series.find(spec => spec.type === 'Candlestick' && spec.pane === 0) : undefined
+    const oldBase = base ? seriesRef.current.get(base.id)?.data : undefined
+    let viewShift = 0
+    if (view && base && oldBase?.length && base.data.length && oldBase !== base.data) {
+      const positions = new Map(base.data.map((bar, index) => [timeKey(bar.time), index]))
+      const start = Math.min(oldBase.length - 1, Math.max(0, Math.floor(view.from)))
+      for (let i = start; i < oldBase.length; i++) {
+        const index = positions.get(timeKey(oldBase[i].time))
+        if (index !== undefined) { viewShift = index - i; break }
+      }
+    }
     if (reset || paneChanged) {
       if (reset) timeAxis.current.setHoverTime(undefined)
       markerRef.current?.detach(); markerRef.current = null
@@ -328,7 +346,7 @@ export function FinancialPlot(props: Props) {
     const heights = props.mainTimeAxis
       ? [props.paneHeights[0], CHART_LAYOUT.timeAxis - CHART_LAYOUT.separator, ...props.paneHeights.slice(1)] : props.paneHeights
     heights.forEach((value, i) => chart.panes()[i]?.setStretchFactor(value))
-    if (props.intraday) chart.timeScale().fitContent()
+    if (props.intraday && (initializeView || !props.preserveWindowView)) chart.timeScale().fitContent()
     else if (initializeView) {
       const count = Math.max(...props.series.map(s => s.data.length), 0)
       if (props.visibleBars === 'all') chart.timeScale().fitContent()
@@ -352,10 +370,10 @@ export function FinancialPlot(props: Props) {
           initial.frame = requestAnimationFrame(() => { initial.pending = false })
         }
       }
-    } else if (view) chart.timeScale().setVisibleLogicalRange(view)
+    } else if (view) chart.timeScale().setVisibleLogicalRange({ from: view.from + viewShift, to: view.to + viewShift })
     if (reset) props.onHover?.(null)
     scopeRef.current = props.scope
-  }, [props.scope, props.series, props.paneHeights, props.intraday, props.visibleBars, props.pricePrecision, props.mainTimeAxis, props.paneLabels])
+  }, [props.scope, props.series, props.paneHeights, props.intraday, props.visibleBars, props.pricePrecision, props.mainTimeAxis, props.paneLabels, props.preserveWindowView])
 
   useEffect(() => {
     if (props.mainTimeAxis) {

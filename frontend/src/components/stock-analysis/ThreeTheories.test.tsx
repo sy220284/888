@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import type { TheoryRequest, TheoryResult } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
-import { ThreeTheories } from './ThreeTheories'
+import { ThreeTheories, matchesPriceLayer } from './ThreeTheories'
 
 const { fetchTheories, plot, plotProps } = vi.hoisted(() => ({ fetchTheories: vi.fn(), plot: vi.fn(), plotProps: vi.fn() }))
 vi.mock('@/lib/api', () => ({ api: { stockTheories: fetchTheories } }))
@@ -20,11 +20,11 @@ vi.mock('@/components/charts/FinancialPlot', () => ({
 const date = '2026-11-20'
 const response: TheoryResult = {
   symbol: '600000.SH', period: 'day', cutoff: date, latest_bar: date, price_basis: '不复权',
-  bars: [{ date, open: 10, high: 12, low: 9, close: 11 }],
+  bars: [{ date: '2026-11-19', open: 10, high: 12, low: 9, close: 11 }, { date, open: 10, high: 12, low: 9, close: 11 }],
   chan: null,
   elliott: [{
     pattern: '锯齿 C 浪候选', direction: '下行', status: '形成中', as_of: date,
-    points: [{ date, price: 9, label: 'B', confirmed_at: date }], degree: { bars: 6, pivot_radius: 2 },
+    points: [{date: '2026-11-19', price: 12, label:'A', confirmed_at: date}, { date, price: 9, label: 'B', confirmed_at: date }], degree: { bars: 6, pivot_radius: 2 },
     invalidation: 12, active_leg: 'C', targets: [{ ratio: 1.618, price: 8 }], subdivision: [],
   }],
   gann: null,
@@ -50,7 +50,7 @@ it('queries a separate period and opens the requested theory with the same marke
       await vi.waitFor(() => expect(host.textContent).toContain('锯齿 C 浪候选'))
     })
     expect(host.textContent).toContain('1.618 → 8')
-    expect(plot).toHaveBeenLastCalledWith(['price', 'waves'])
+    expect(plot).toHaveBeenLastCalledWith(['price', 'volume', 'waves'])
     await act(async () => button('计算联合研判').click())
     await vi.waitFor(() => expect(fetchTheories).toHaveBeenLastCalledWith('600000.SH', { period: 'day', section: 'elliott', detail_only: false }, expect.any(AbortSignal)))
     const select = host.querySelector('select')!
@@ -276,4 +276,48 @@ it('keeps the screening cutoff and basis and only recomputes on explicit request
     client.clear()
     host.remove()
   }
+})
+
+it('uses a single chart and reuses only an axis verified by the response digest', async () => {
+  Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true})
+  fetchTheories.mockReset()
+  const digest = 'a'.repeat(64)
+  const provenance = {input_bars_sha256:digest,raw_daily_sha256:digest,visible_sessions_sha256:digest,
+    observed_rows:2,source_daily_rows:2,first_bar:'2026-11-19',last_bar:date}
+  fetchTheories.mockImplementation(async (_symbol: string, options: TheoryRequest) => ({
+    ...response, provenance, section: options.section,
+    ...(options.chart_sha256 === digest ? {chart_reused:true,bars:[]} : {}),
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry:false } } })
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    const render = (active:boolean) => act(async()=>root.render(<QueryClientProvider client={client}>
+      <ThreeTheories symbol="600000.SH" active={active} market={{rows:response.bars,selected:false,onToggle:()=>{}}}/>
+    </QueryClientProvider>))
+    await render(false)
+    const chart = host.querySelector('[aria-label="共用 K 线"]')
+    expect(fetchTheories).not.toHaveBeenCalled()
+    await render(true)
+    await vi.waitFor(async()=>{await act(async()=>{});expect(host.textContent).toContain('最后 K 线')})
+    await act(async()=>host.querySelector<HTMLInputElement>('[aria-label="叠加图层"] input')!.click())
+    await vi.waitFor(async()=>{await act(async()=>{});expect(plot).toHaveBeenLastCalledWith(['price','volume','waves'])})
+    expect(fetchTheories).toHaveBeenLastCalledWith('600000.SH',expect.objectContaining({section:'all',chart_sha256:digest}),expect.any(AbortSignal))
+    const before = fetchTheories.mock.calls.length
+    await act(async()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='波浪理论')!.click())
+    expect(fetchTheories).toHaveBeenCalledTimes(before)
+    expect(host.querySelector('[aria-label="共用 K 线"]')).toBe(chart)
+    expect(host.querySelectorAll('[aria-label="共用 K 线"]')).toHaveLength(1)
+  } finally {
+    await act(async()=>root.unmount())
+    client.clear()
+    host.remove()
+  }
+})
+
+it('refuses a level overlay after a historical price or volume revision', () => {
+  expect(matchesPriceLayer(response.bars.slice(-1),response.bars)).toBe(true)
+  expect(matchesPriceLayer([{...response.bars[1],volume:1}],response.bars)).toBe(false)
+  expect(matchesPriceLayer([{...response.bars[1],high:50}],response.bars)).toBe(false)
+  expect(matchesPriceLayer([{...response.bars[1],date:'2026-11-23'}],response.bars)).toBe(false)
 })

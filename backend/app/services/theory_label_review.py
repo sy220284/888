@@ -103,7 +103,7 @@ def build_blind_pack(data, archive_sha, *, per_exchange=3):
     from datetime import datetime, timedelta
     from app.services.theory_archive import Archive, ReplayRepo, archive_symbol
     from app.services.theory_market_benchmark import sample_symbols, observation_dates, TZ
-    from app.services.three_theories import _prepare_history, _complete_input, _aggregate, CLOSE_READY
+    from app.services.three_theories import _prepare_history, _CHART_PERIODS, CLOSE_READY
 
     if not re.fullmatch("[a-f0-9]{64}", archive_sha) or not 1 <= per_exchange <= 50:
         raise ValueError("无效的档案摘要或样本规模")
@@ -125,20 +125,14 @@ def build_blind_pack(data, archive_sha, *, per_exchange=3):
                 repo = ReplayRepo(symbol, rows, events, cutoff)
                 start = (cutoff - timedelta(days=9000)).replace(day=1)
                 try:
-                    sessions, status, _, _, history, *_ = _prepare_history(
+                    prepared = _prepare_history(
                         repo, symbol, start, cutoff, datetime.combine(cutoff, CLOSE_READY, tzinfo=TZ), "qfq")
                 except ValueError:
                     continue
-                for period, lookback in (("day",1100),("week",3000),("month",9000)):
+                for period in _CHART_PERIODS:
                     if counts[period] >= per_exchange or period in used:
                         continue
-                    first = cutoff - timedelta(days=lookback)
-                    if period == "week":
-                        first -= timedelta(days=first.weekday())
-                    elif period == "month":
-                        first = first.replace(day=1)
-                    complete, _ = _complete_input([r for r in history if r["date"] >= first], period, cutoff, sessions, status)
-                    bars = [{**r,"date":r["date"].isoformat()} for r in _aggregate(complete, period, cutoff, sessions)[-420:]]
+                    bars = prepared.chart(period).bars
                     if len(bars) < 30 or (period == "day" and bars[-1]["date"] != cutoff.isoformat()):
                         continue
                     identity = f"{symbol}:{period}:{cutoff.isoformat()}"

@@ -61,23 +61,13 @@ class MarketChunk:
         return {day:dict(value) for day,value in self.status.get(symbol,{}).items() if start<=day<=end}
 
 
-def _axes(prepared, end, periods):
-    sessions, status, _, _, history, *_ = prepared
-    def serialize(rows):
-        return [{**r,"date":r["date"].isoformat()} for r in rows]
-    for period, lookback in (("day",1100),("week",3000),("month",9000)):
-        start=end-timedelta(days=lookback)
-        if period=="week":
-            start-=timedelta(days=start.weekday())
-        elif period=="month":
-            start=start.replace(day=1)
-        complete,_=svc._complete_input([r for r in history if r["date"]>=start],period,end,sessions,status)
-        yield serialize(svc._aggregate(complete,period,end,sessions)[-420:])
-    if set(periods)&{"week","month"}:
-        complete,_=svc._complete_input(history,"day",end,sessions,status)
-        yield serialize(complete)
-        if "month" in periods:
-            yield serialize(svc._aggregate(complete,"week",end,sessions))
+def _axes(prepared, periods):
+    for period in svc._CHART_PERIODS:
+        yield prepared.chart(period).bars
+    if set(periods) & {"week", "month"}:
+        yield prepared.cross_axis("day").bars
+    if "month" in periods:
+        yield prepared.cross_axis("week").bars
 
 
 class TheoryBatchError(Exception):
@@ -158,7 +148,7 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
                 report(symbol, exc)
         # The matrix consumes the iterator only if a cold structure needs a
         # price feature. A wholly cached scan never builds chart axes.
-        charts=(chart for prepared in histories.values() for chart in _axes(prepared,end,periods))
+        charts=(chart for prepared in histories.values() for chart in _axes(prepared,periods))
         with packed_theory_axes(charts):
             for symbol in members:
                 if symbol not in histories:
@@ -166,10 +156,10 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
                 prepared = histories[symbol]
                 observation_axis = ()
                 if wave_observations:
-                    sessions, status, _, _, history, *_ = prepared
+                    sessions = prepared.source[0]
                     # Research tracks crossings on actual trading days, even
                     # while the requested weekly or monthly candle stays open.
-                    daily, _ = svc._complete_input(history, "day", end, sessions, status)
+                    daily = prepared.cross_axis("day").rows
                     eligible_days = set(sessions)
                     observation_axis = tuple({"date": row["date"].isoformat(),
                                               **{k: row[k] for k in ("low", "high", "close")}}

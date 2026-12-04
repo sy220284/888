@@ -4,7 +4,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import type { TheoryScreenPreview } from '../stock-analysis/ThreeTheories'
-import { TheoryScreenDialog } from './TheoryScreenDialog'
+import { TheoryScreenPanel } from './TheoryScreenPanel'
 
 const {start, result, inspect} = vi.hoisted(()=>({start:vi.fn(),result:vi.fn(),inspect:vi.fn()}))
 vi.mock('@/lib/api',()=>({api:{startTheoryScreen:start,theoryScreenResult:result,cancelTheoryScreen:vi.fn()}}))
@@ -22,9 +22,9 @@ it('opens the published screen coordinate and restores the existing results with
   const client=new QueryClient({defaultOptions:{queries:{retry:false}}})
   const host=document.body.appendChild(document.createElement('div'))
   const root=createRoot(host)
-  const click=(label:string)=>[...host.querySelectorAll('button')].find(b=>b.textContent===label)!.click()
+  const click=(label:string)=>[...document.querySelectorAll('button')].find(b=>b.textContent===label)!.click()
   try {
-    await act(async()=>root.render(<QueryClientProvider client={client}><TheoryScreenDialog asset="stock" asOf="2025-01-06" onClose={()=>{}}/></QueryClientProvider>))
+    await act(async()=>root.render(<QueryClientProvider client={client}><TheoryScreenPanel asset="stock" asOf="2025-01-06" active/></QueryClientProvider>))
     await act(async()=>click('开始筛选'))
     await vi.waitFor(async()=>{await act(async()=>{});expect(host.textContent).toContain('600000.SH')})
     await act(async()=>click('600000.SH'))

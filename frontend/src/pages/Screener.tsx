@@ -22,7 +22,7 @@ import { WatchlistAddMenu } from '@/components/WatchlistAddMenu'
 import { useStrategyPool } from '@/lib/useStrategyPool'
 import { StrategyCard, CardSize, loadCardSize, cardWrapCls } from '@/components/screener/StrategyCard'
 import { ScreenerTable } from '@/components/screener/ScreenerTable'
-import { TheoryScreenDialog } from '@/components/screener/TheoryScreenDialog'
+import { TheoryScreenPanel } from '@/components/screener/TheoryScreenPanel'
 import type { MiniIntradayYMode } from '@/components/stock-table/MiniIntraday'
 import { ScreenerFilter as ScreenerFilterType, defaultFilter, filterActive, countActiveFilters, applyFilter, FilterPanel } from '@/components/screener/ScreenerFilter'
 import { StrategySettingsDialog } from '@/components/screener/StrategySettingsDialog'
@@ -637,7 +637,7 @@ export function Screener() {
     queryKey: QK.screenerKlineBatch(`${resultSymbolsKey}|${candleDays}`),
     // 后端单次 symbols 上限 400, 千级行结果按 300/块分块拉取合并
     queryFn: () => fetchDailyBatchChunked(dailyKSymbols, candleDays),
-    enabled: dailyKVisible && dailyKSymbols.length > 0,
+    enabled: !showTheoryScreen && dailyKVisible && dailyKSymbols.length > 0,
     staleTime: 5 * 60_000,
     placeholderData: previousData => previousData,
   })
@@ -660,7 +660,7 @@ export function Screener() {
   const fullMinuteHealthy = !!refreshStatus.data?.healthy
   const hasMinuteBatch = !!caps.data?.capabilities?.['kline.minute.batch']
   const hasFullMinute = !!caps.data?.capabilities?.['intraday.universe']
-  const intradayVisible = !!intradayColumn && (hasMinuteBatch || hasFullMinute) && intradayChartVisible
+  const intradayVisible = !showTheoryScreen && !!intradayColumn && (hasMinuteBatch || hasFullMinute) && intradayChartVisible
 
   // 分时数据加载策略 (与自选页一致, 简洁优先):
   //  - 全量加载当前列表 symbol, 但按数据源 batch 上限截断,
@@ -727,7 +727,7 @@ export function Screener() {
       }))
       return Object.fromEntries(entries) as Record<string, Record<string, [string, number][]>>
     },
-    enabled: extChartColumns.length > 0 && extChartSymbolsKey.length > 0,
+    enabled: !showTheoryScreen && extChartColumns.length > 0 && extChartSymbolsKey.length > 0,
     staleTime: 5 * 60_000,
     placeholderData: (prev, previousQuery) => previousQuery?.queryKey[1] === extChartColsKey
       && previousQuery.queryKey[2] === (asOf ?? '') ? prev : undefined,
@@ -737,7 +737,7 @@ export function Screener() {
   // 分时列集合竞价叠加: 左侧窄栏价格/匹配量/未匹配量 (按 asOf 取同日分区)
   const auctionCfg = useAuctionConfig(columns)
   const auctionSymbols = useMemo(() => displayRows.map((r: any) => r.symbol as string), [displayRows])
-  const auctionData = useAuctionSeries(auctionCfg, auctionSymbols, asOf)
+  const auctionData = useAuctionSeries(auctionCfg, showTheoryScreen ? [] : auctionSymbols, asOf)
 
   // asOf 确定后 + 策略列表就绪 + 策略池非空 → 自动跑一次 (受系统设置开关控制)
   // 缓存命中时秒加载; 未命中时, 仅当 screener_auto_run 开启才自动触发 runAll
@@ -953,10 +953,9 @@ export function Screener() {
 
   return (
     <>
-      {showTheoryScreen && <TheoryScreenDialog asset={assetType} asOf={asOf} onClose={()=>setShowTheoryScreen(false)}/>}
       <PageHeader
         title="策略"
-        subtitle="基于本地 enriched 表 · 毫秒级 SQL"
+        subtitle={showTheoryScreen ? "基于本地已收盘行情 · 按结构筛选" : "基于本地 enriched 表 · 毫秒级 SQL"}
         right={
           /* 工具栏 10 组控件总宽会超过标题栏 (窄屏实测溢出 148px)。
              不能靠 overflow-x-auto + 隐藏滚动条 —— 那样右侧按钮被静默裁掉,
@@ -981,6 +980,13 @@ export function Screener() {
                 </button>
               ))}
             </div>
+            <div className="flex items-center h-7 rounded-btn border border-border overflow-hidden" aria-label="筛选模式">
+              <button type="button" aria-pressed={!showTheoryScreen} onClick={()=>setShowTheoryScreen(false)}
+                className={`h-full px-2.5 text-xs ${!showTheoryScreen?'bg-accent/10 text-accent':'text-muted'}`}>策略选股</button>
+              <button type="button" aria-pressed={showTheoryScreen} onClick={()=>setShowTheoryScreen(true)}
+                className={`h-full px-2.5 text-xs ${showTheoryScreen?'bg-accent/10 text-accent':'text-muted'}`}>三理论选股</button>
+            </div>
+            {!showTheoryScreen && <>
             {/* 周期筛选: 全部 / 日线 / 分钟 — 只过滤卡片显示, 不影响池与执行路由 */}
             <div className="flex items-center h-7 rounded-btn border border-border overflow-hidden">
               {(['all', '1d', '1m'] as const).map(tf => (
@@ -1001,9 +1007,6 @@ export function Screener() {
                 </button>
               ))}
             </div>
-            <button type="button" onClick={()=>setShowTheoryScreen(true)} className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-btn border border-border text-xs text-muted hover:text-accent">
-              <ScanSearch className="h-3.5 w-3.5"/> 三理论选股
-            </button>
             {/* 重新运行策略：重载策略文件并重跑全部策略，更新命中个股 */}
             <button
               onClick={() => reloadStrategies.mutate()}
@@ -1111,11 +1114,14 @@ export function Screener() {
                 <SlidersHorizontal className="h-3.5 w-3.5" />
               </button>
             </div>
+            </>}
           </div>
         }
       />
 
-      <div className="px-8 py-4 space-y-3">
+      {(['stock','etf'] as const).map(asset => <TheoryScreenPanel key={asset} asset={asset}
+        asOf={asOf} maxDate={maxDate} active={showTheoryScreen && assetType===asset}/>)}
+      <div hidden={showTheoryScreen} className="px-8 py-4 space-y-3">
         {/* 策略卡片 */}
         {cardSize !== 'hidden' && (
         <section>

@@ -115,6 +115,7 @@ def get_levels(
     request: Request,
     symbol: str = Query(..., description="标的代码,如 000001.SZ"),
     days: int = Query(120, ge=30, le=500, description="计算样本天数"),
+    include_input: bool = False,
 ):
     """计算 11 类关键价位(成交密集区压力支撑 / 枢轴点 / 前高前低 /
     布林带 / Keltner短中长 / ATR止损 / 缺口 / 斐波那契 / 整数关口)。
@@ -143,7 +144,7 @@ def get_levels(
     # 日期 + 带状曲线序列(供前端画 Keltner/ATR/布林带曲线)
     dates = df["date"].to_list()
     series = _build_series(df)
-    return {
+    result = {
         "levels": levels,
         "close": close,
         "summary": summarize_levels(levels, close),
@@ -151,6 +152,13 @@ def get_levels(
         "dates": [str(d) for d in dates],
         "series": series,
     }
+    if include_input and {"date", "open", "high", "low", "close", "volume"} <= set(df.columns):
+        # Match every input on the theory chart before drawing price levels.
+        inputs = df.select("date", "open", "high", "low", "close", "volume").to_dicts()
+        if all(all(row[k] is not None and math.isfinite(row[k]) for k in ("open", "high", "low", "close"))
+               and (row["volume"] is None or math.isfinite(row["volume"])) for row in inputs):
+            result["input_bars"] = [{**row, "date": str(row["date"])} for row in inputs]
+    return result
 
 
 @router.get("/theories")
@@ -170,6 +178,7 @@ def get_theories(
     section: Literal["all", "summary", "chan", "elliott", "gann"] = "all",
     detail_only: bool = False,
     screen_task: str | None = Query(None, min_length=1, max_length=128),
+    chart_sha256: str | None = Query(None, pattern=r"^[0-9a-f]{64}$"),
 ):
     if minutes not in (1, 5, 15, 30, 60):
         raise HTTPException(422, "分钟周期须为 1、5、15、30 或 60")
@@ -195,7 +204,10 @@ def get_theories(
         )
         if snapshot is not None:
             theory_screener.check_screen_chart(repo, snapshot, row, as_of, payload)
-        return theory_response_section(payload, section)
+        result = theory_response_section(payload, section)
+        if chart_sha256 is not None and result.get("bars") and result["provenance"]["input_bars_sha256"] == chart_sha256:
+            return {**result, "bars": [], "chart_reused": True}
+        return result
     except theory_screener.ScreenSnapshotError as exc:
         raise HTTPException(409, str(exc)) from exc
     except WorkBusyError as exc:
