@@ -11,6 +11,7 @@ from itertools import pairwise, product
 from math import lcm
 
 from app.indicators.elliott_guidelines import guideline_score
+from app.indicators.theory_rulebook import EW
 
 PROFILE = "ew-888-cash-v2"
 R = ("Z", "F", "T", "MZ", "CMB")
@@ -197,14 +198,14 @@ def _geometry_cached(kind, prices, times=None, extrema=None):
     status, subtype = "geometry_pass", None
     if kind in ("I","L","E"):
         if lo[1]<=q[0] or lo[3]<=q[2] or q[3]<=q[1]:
-            return invalid("EW-R01:retracement_or_wave3_endpoint")
+            return invalid(f"{EW.R01}:retracement_or_wave3_endpoint")
         # Log is strictly increasing. Compare the exact price ratios to avoid
         # rounding away a tie or a genuine difference in the hard rule.
         if not _wave3_exceeds_peer(p):
-            return invalid("EW-R01:wave3_not_strictly_longer")
+            return invalid(f"{EW.R01}:wave3_not_strictly_longer")
         if kind=="I":
             if lo[3]<=hi[0]:
-                return invalid("EW-R01:wave1_wave4_overlap")
+                return invalid(f"{EW.R01}:wave1_wave4_overlap")
             if q[5]<=q[3]:
                 subtype="touch" if q[5]==q[3] else "short"
                 if hi[4]>q[3]:
@@ -213,11 +214,11 @@ def _geometry_cached(kind, prices, times=None, extrema=None):
                 subtype="regular"
         else:
             if not q[0]<lo[3]<hi[0]:
-                return invalid("EW-R03:diagonal_overlap")
+                return invalid(f"{EW.R03}:diagonal_overlap")
             g0=gap(t[2])
             g1=gap(t[5])
             if min(g0,g1)<=0:
-                return invalid("EW-R03:crossed_wedge")
+                return invalid(f"{EW.R03}:crossed_wedge")
             if g1<g0 and lengths[0]>lengths[2]>lengths[4] and lengths[1]>lengths[3]:
                 subtype="contracting"
             elif g1>g0 and lengths[0]<lengths[2]<lengths[4] and lengths[1]<lengths[3]:
@@ -225,19 +226,19 @@ def _geometry_cached(kind, prices, times=None, extrema=None):
                 if kind=="E":
                     status="review_only"
             else:
-                return invalid("EW-R03:wedge_shape")
+                return invalid(f"{EW.R03}:wedge_shape")
             if q[5]<=q[3]:
                 status="review_only"
     elif kind=="Z":
         if lo[1]<=q[0]:
-            return invalid("EW-R04:B_origin")
+            return invalid(f"{EW.R04}:B_origin")
         subtype="regular" if q[3]>q[1] else "short_C"
         if subtype!="regular":
             status="review_only"
     elif kind=="F":
         a,b=lengths[:2]
         if not _flat_b_depth_ok(a,b):
-            return invalid("EW-R05:B_retracement_below_90_percent")
+            return invalid(f"{EW.R05}:B_retracement_below_90_percent")
         # Admit only variants with geometric evidence. Boundary cases and the
         # project's rare running variant can be inspected but cannot prove a parent.
         status="review_only"
@@ -254,16 +255,16 @@ def _geometry_cached(kind, prices, times=None, extrema=None):
         g1=gap(t[5])
         if min(g0,g1)<=0 or q[5]<=q[0] or any(
                 min(hi[i],hi[i+2])<=max(lo[i],lo[i+2]) for i in range(3)):
-            return invalid("EW-R06:triangle_geometry")
+            return invalid(f"{EW.R06}:triangle_geometry")
         if q[3]<q[1] and q[2]<=q[4]<q[5]<q[3]:
             subtype="barrier" if q[2]==q[4] else "contracting"
         elif q[3]>q[1] and q[4]<q[2] and q[5]>q[3]:
             subtype="expanding"
         else:
-            return invalid("EW-R06:triangle_variant")
+            return invalid(f"{EW.R06}:triangle_variant")
     elif kind in ("MZ","CMB"):
         if q[-1]<=q[0]:
-            return invalid("EW-R07:net_correction")
+            return invalid(f"{EW.R07}:net_correction")
         subtype="double" if n==3 else "triple"
         if kind=="CMB" and n==5:
             status="review_only"
@@ -280,9 +281,9 @@ def validate_pattern(kind, prices, children, parent_role=None, times=None, extre
     if children is None:
         return {**result,"status":"insufficient","reason":"child_evidence"}
     if len(children)!=len(prices)-1 or not valid_children(kind,tuple(children),final):
-        return {"status":"invalid","reason":"EW-G:child_grammar"}
+        return {"status":"invalid","reason":f"{EW.G}:child_grammar"}
     if kind=="I" and result["subtype"] in ("short","touch") and children[-1]!="I":
-        return {"status":"invalid","reason":"EW-R02:truncated_fifth_requires_impulse"}
+        return {"status":"invalid","reason":f"{EW.R02}:truncated_fifth_requires_impulse"}
     if result["status"]!="geometry_pass":
         return result
     return {**result,"status":"confirmed" if parent_role is not None else "insufficient",
@@ -291,14 +292,26 @@ def validate_pattern(kind, prices, children, parent_role=None, times=None, extre
 
 def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True, beam_width=4,
                        confirmed_lattice=None, confirmed_events=None, event_coordinates=None, event_indices=None,
-                       interior_events=None, lattice_radius=1):
-    """Search coherent trees on a shared fine-pivot lattice, not independent labels."""
-    from app.indicators.elliott import confirmed_pivots, consolidate_pivots, pivot_events
+                       interior_events=None, lattice_radius=1, max_depth=None):
+    """Search coherent trees on a shared fine-pivot lattice, not independent labels.
 
-    if pivot_limit<4 or budget<1 or beam_width<1:
+    ``budget`` may be an int or a shared ``SearchBudget``; a shared budget is
+    charged the examined+combined work and marked exhausted on overrun.
+    ``max_depth`` bounds grammar recursion: cells at the depth limit may
+    still prove leaf-grain geometry but cannot claim recursive children.
+    """
+    from app.indicators.elliott import confirmed_pivots, consolidate_pivots, pivot_events
+    from app.indicators.theory_search_budget import SearchBudget
+
+    if max_depth is not None and max_depth < 0:
+        raise ValueError("递归深度上限不得为负")
+    shared_budget = budget if isinstance(budget, SearchBudget) else None
+    budget_limit = shared_budget.remaining if shared_budget is not None else budget
+    if pivot_limit<4 or budget_limit<1 or beam_width<1:
         # The precise endpoint query may intentionally declare a too-small bound.
-        if pivot_limit<1 or budget<1 or beam_width<1:
+        if pivot_limit<1 or budget_limit<1 or beam_width<1:
             raise ValueError("搜索边界必须为正")
+    budget = budget_limit
     def date_label(value):
         return value.isoformat() if hasattr(value, "isoformat") else value
 
@@ -434,11 +447,14 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             beam_pruned=True
 
     complete_cells = {}
+    depth_limited = False
 
-    def parse(kind,a,b,final=True):
-        key = (kind,a,b,final)
+    def parse(kind,a,b,final=True,depth=0):
+        # Depth changes a cell's result only when a depth limit is declared;
+        # keep the historical cross-depth sharing when it is not.
+        key = (kind,a,b,final) if max_depth is None else (kind,a,b,final,depth)
         if key not in complete_cells:
-            cell = search_cell(kind,a,b,final)
+            cell = search_cell(kind,a,b,final,depth)
             # A partially explored cell is diagnostic evidence only and must
             # never be available as a memoized structural subproof.
             if not exhausted:
@@ -446,8 +462,8 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             return cell
         return complete_cells[key]
 
-    def search_cell(kind,a,b,final):
-        nonlocal examined,combinations,exhausted
+    def search_cell(kind,a,b,final,depth=0):
+        nonlocal examined,combinations,exhausted,depth_limited
         if exhausted or b-a<3 or (b-a)%2==0:
             return ()
         best=[]
@@ -474,6 +490,9 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                     if kind not in ("MZ","CMB"):
                         retain(best,node(kind,indices,{**result,"status":"review_only" if result["status"]=="review_only" else "leaf_grain"},[]))
                     continue
+                if max_depth is not None and depth>=max_depth:
+                    depth_limited=True
+                    continue
                 for template in templates:
                     choices=[]
                     for j,((x,y),options) in enumerate(zip(pairwise(indices),template,strict=True)):
@@ -484,7 +503,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                             # For a fixed family, interval and parent slot,
                             # the highest-ranked child is sufficient for the
                             # parent's geometry/grammar and weighted score.
-                            eligible=[c for c in parse(k,x,y,child_final) if c["status"] in ("recursive_pass","leaf_grain")]
+                            eligible=[c for c in parse(k,x,y,child_final,depth+1) if c["status"] in ("recursive_pass","leaf_grain")]
                             if eligible:
                                 found.append(eligible[0])
                             if exhausted:
@@ -580,8 +599,11 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         bounded=True
         if displayed:
             endpoint_status="adaptive_scale_geometry"
+    if shared_budget is not None:
+        shared_budget.record(examined+combinations, exhausted)
     return {"profile":PROFILE,"pivot_radius":lattice_radius,"pivot_count":len(pivots),
-            "search_bounded":bounded or exhausted or beam_pruned,"partitions_examined":examined,
+            "max_depth":max_depth,"depth_limited":depth_limited,
+            "search_bounded":bounded or exhausted or beam_pruned or depth_limited,"partitions_examined":examined,
             "combinations_examined":combinations,"beam_width":beam_width,"beam_pruned":beam_pruned,
             "budget_exhausted":exhausted, "endpoint_status": endpoint_status,
             "primary":None,"root_role":"unknown","leaf_policy":"geometry_only_at_finest_pivot_grain",
