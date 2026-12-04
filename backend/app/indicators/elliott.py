@@ -261,7 +261,7 @@ def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, dia
 
 def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], bars: Sequence[dict],
                  radius: int, fine_by_radius: dict[int, list[Pivot]], *,
-                 budget: SearchBudget | None = None) -> list[dict]:
+                 budget: SearchBudget | None = None, memo=None) -> list[dict]:
     expected = _SUBDIVISIONS.get(pattern)
     if pattern == "终结倾斜三角":
         expected = (3, 3, 3, 3, 3)
@@ -271,19 +271,31 @@ def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], b
         return []
     if budget is None:
         budget = SearchBudget(60_000)
+    if memo is None:
+        memo = {}
     evidence = []
     for (left, right), label, count in zip(pairwise(points), labels[1:], expected, strict=True):
         # Port the contextual positions from SmarterSystems TryBuildDiagonal.
         diagonal = {"1": "领先倾斜三角", "A": "领先倾斜三角",
                     "5": "终结倾斜三角", "C": "终结倾斜三角"}.get(label)
-        child, shape, visible, bounded = _child_path(left, right, fine_by_radius[radius], count, diagonal, bars, budget=budget)
+        key = (left,right,radius,count,diagonal)
+        cached = memo.get(key)
+        if cached is not None and cached[0] <= budget.remaining:
+            cost, child, shape, visible = cached
+            budget.record(cost)
+            bounded = False
+        else:
+            before = budget.spent
+            child, shape, visible, bounded = _child_path(left, right, fine_by_radius[radius], count, diagonal, bars, budget=budget)
+            if not bounded:
+                memo[key] = (budget.spent-before, child, shape, visible)
         status = "细分符合" if shape else "细分搜索预算耗尽" if bounded else "细分待确认"
         row = {"leg": label, "expected": count, "visible": visible, "search_bounded": bounded,
                "status": status, "points": [], "children": []}
         if shape:
-            children = _subdivision(shape.name, child, shape.labels, bars, radius // 2, fine_by_radius, budget=budget)
+            children = _subdivision(shape.name, child, shape.labels, bars, radius // 2, fine_by_radius, budget=budget, memo=memo)
             if shape.name == "领先倾斜三角" and not all(item["status"] == "细分符合" for item in children):
-                alternative = _subdivision("终结倾斜三角", child, shape.labels, bars, radius // 2, fine_by_radius, budget=budget)
+                alternative = _subdivision("终结倾斜三角", child, shape.labels, bars, radius // 2, fine_by_radius, budget=budget, memo=memo)
                 if alternative and all(item["status"] == "细分符合" for item in alternative):
                     children = alternative
             if shape.name in ("领先倾斜三角", "终结倾斜三角") and (
@@ -417,13 +429,14 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
         return record["pattern"],tuple(p["date"] for p in record["points"])
     candidates = list({identity(r):r for r in [*recognition,*[unique[k] for k in active_records]]}.values())
     connector_cache = {}
+    subdivision_memo = {}
     for record in candidates:
         points = [Pivot(indexes[p["date"]], p["price"], p["price"] > record["points"][i - 1]["price"]
                         if i else record["direction"] == "下行", indexes[p["confirmed_at"]])
                   for i, p in enumerate(record["points"])]
         record["subdivision"] = _subdivision(
             record["pattern"], points, [p["label"] for p in record["points"]], bars,
-            record["radius"] // 2, fine_by_radius, budget=budget,
+            record["radius"] // 2, fine_by_radius, budget=budget, memo=subdivision_memo,
         )
         # An unverified detailed subdivision remains a price-shape candidate.
         if record["pattern"] == "倾斜三角":

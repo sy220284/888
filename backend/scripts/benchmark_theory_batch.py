@@ -180,6 +180,7 @@ def production(args):
     from app.services.theory_checkpoints import _SWING_LOCK, _SWINGS
     from app.services.theory_market_benchmark import TZ
     from app.services.three_theories import analyze_three_theories
+    from app.indicators.theory_compute import _PIVOT_PREFIXES
 
     archive = Archive(args.data)
     previous, cutoff = archive.sessions[-2:]
@@ -218,6 +219,8 @@ def production(args):
     three_theories._F1_WORK.clear()
     with _SWING_LOCK:
         _SWINGS.clear()
+    with _PIVOT_PREFIXES.lock:
+        _PIVOT_PREFIXES.rows.clear()
     differences = []
     for symbol, (_, values, _) in zip(probes, append, strict=True):
         repo = ReplayRepo(symbol, *histories[symbol], cutoff)
@@ -245,6 +248,22 @@ def production(args):
         "first_screen_sha256": digest(first_rows), "next_screen_sha256": digest(next_rows),
         "next_bar_full_mismatches": differences,
     }
+    # Diagnose the actual remaining cold-compute cost, outside timed samples.
+    import cProfile
+    import pstats
+    from io import StringIO
+    three_theories._ANALYSIS_WORK.clear()
+    three_theories._CHART_WORK.clear()
+    three_theories._F1_WORK.clear()
+    with _PIVOT_PREFIXES.lock:
+        _PIVOT_PREFIXES.rows.clear()
+    profiler = cProfile.Profile()
+    profiler.enable()
+    analyze(ReplayRepo(probes[0], *histories[probes[0]], cutoff), probes[0], cutoff, "day")
+    profiler.disable()
+    report = StringIO()
+    pstats.Stats(profiler, stream=report).strip_dirs().sort_stats("cumulative").print_stats(30)
+    summary["cold_cpu_profile"] = report.getvalue()
     summary["failed_performance_targets"] = production_performance_failures(summary)
     Path(args.output).write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps(summary, ensure_ascii=False, indent=2))

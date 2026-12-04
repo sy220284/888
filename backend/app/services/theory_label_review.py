@@ -111,51 +111,52 @@ def build_blind_pack(data, archive_sha, *, per_exchange=3):
     selected = sample_symbols(archive.instruments, 50)
     cutoffs = observation_dates(archive.sessions, "sample150", 2024, 2026)
     cases, charts = [], {}
+    coverage = {}
     for exchange in ("SH", "SZ", "BJ"):
-        found = 0
+        counts = {period:0 for period in ("day","week","month")}
         for source in (s for s in selected if s.startswith(exchange)):
             rows, events = archive.load(source)
             available = {r["date"] for r in rows}
-            cutoff = next((d for d in reversed(cutoffs) if d in available), None)
-            if cutoff is None:
-                continue
             symbol = archive_symbol(source)
-            repo = ReplayRepo(symbol, rows, events, cutoff)
-            start = (cutoff - timedelta(days=9000)).replace(day=1)
-            try:
-                sessions, status, _, _, history, *_ = _prepare_history(
-                    repo, symbol, start, cutoff, datetime.combine(cutoff, CLOSE_READY, tzinfo=TZ), "qfq")
-            except ValueError:
-                continue
-            prepared = []
-            for period, lookback in (("day",1100),("week",3000),("month",9000)):
-                first = cutoff - timedelta(days=lookback)
-                if period == "week":
-                    first -= timedelta(days=first.weekday())
-                elif period == "month":
-                    first = first.replace(day=1)
-                complete, _ = _complete_input([r for r in history if r["date"] >= first], period, cutoff, sessions, status)
-                bars = [{**r,"date":r["date"].isoformat()} for r in _aggregate(complete, period, cutoff, sessions)[-420:]]
-                if len(bars) < 30:
-                    break
-                prepared.append((period,bars))
-            if len(prepared) != 3:
-                continue
-            for period,bars in prepared:
-                identity = f"{symbol}:{period}:{cutoff.isoformat()}"
-                digest = sha256(json.dumps(bars, sort_keys=True, allow_nan=False).encode()).hexdigest()
-                charts[identity] = {"bars": bars, "input_bars_sha256": digest}
-                for theory in FIELDS:
-                    cases.append({"case_id": f"{identity}:{theory}", "chart_id": identity,
-                                  "symbol": symbol, "period": period, "cutoff": cutoff.isoformat(),
-                                  "theory": theory, "input_bars_sha256": digest})
-            found += 1
-            if found >= per_exchange:
+            used = set()
+            for cutoff in reversed(cutoffs):
+                if cutoff not in available or all(v >= per_exchange for v in counts.values()):
+                    continue
+                repo = ReplayRepo(symbol, rows, events, cutoff)
+                start = (cutoff - timedelta(days=9000)).replace(day=1)
+                try:
+                    sessions, status, _, _, history, *_ = _prepare_history(
+                        repo, symbol, start, cutoff, datetime.combine(cutoff, CLOSE_READY, tzinfo=TZ), "qfq")
+                except ValueError:
+                    continue
+                for period, lookback in (("day",1100),("week",3000),("month",9000)):
+                    if counts[period] >= per_exchange or period in used:
+                        continue
+                    first = cutoff - timedelta(days=lookback)
+                    if period == "week":
+                        first -= timedelta(days=first.weekday())
+                    elif period == "month":
+                        first = first.replace(day=1)
+                    complete, _ = _complete_input([r for r in history if r["date"] >= first], period, cutoff, sessions, status)
+                    bars = [{**r,"date":r["date"].isoformat()} for r in _aggregate(complete, period, cutoff, sessions)[-420:]]
+                    if len(bars) < 30:
+                        continue
+                    identity = f"{symbol}:{period}:{cutoff.isoformat()}"
+                    digest = sha256(json.dumps(bars, sort_keys=True, allow_nan=False).encode()).hexdigest()
+                    charts[identity] = {"bars": bars, "input_bars_sha256": digest}
+                    for theory in FIELDS:
+                        cases.append({"case_id": f"{identity}:{theory}", "chart_id": identity,
+                                      "symbol": symbol, "period": period, "cutoff": cutoff.isoformat(),
+                                      "theory": theory, "input_bars_sha256": digest})
+                    counts[period] += 1
+                    used.add(period)
+            if all(v >= per_exchange for v in counts.values()):
                 break
-        if found < per_exchange:
-            raise ValueError(f"{exchange} 不足指定数量的合格盲标样本")
+        coverage[exchange] = counts
     return {"schema":"three-theory-blind-pack-v1","archive_sha256":archive_sha,
-            "price_basis":"qfq","cases":cases,"charts":charts}
+            "price_basis":"qfq","cases":cases,"charts":charts,
+            "coverage":coverage,"minimum_per_exchange_period":per_exchange,
+            "coverage_complete":all(v>=per_exchange for counts in coverage.values() for v in counts.values())}
 
 
 def main():
