@@ -87,7 +87,7 @@ def test_pivot_confirmation_and_snapshot_no_future_data():
     assert prefix["chan"]["bis"] and prefix["chan"]["bi_zss"]
     assert prefix["chan"]["auxiliary"]["volume_evidence"] == "available"
     assert prefix["bars"][-1]["volume"] == 1000.0
-    assert prefix["elliott_grammar"]["profile"] == "ew-888-cash-v1"
+    assert prefix["elliott_grammar"]["profile"] == "ew-888-cash-v2"
     assert prefix["elliott"]
     assert all(point["confirmed_at"] <= cutoff.isoformat()
                for wave in prefix["elliott"] for point in wave["points"])

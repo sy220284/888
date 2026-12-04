@@ -6,7 +6,7 @@ from itertools import pairwise, product
 from math import log
 from datetime import datetime
 
-from app.indicators.elliott_grammar import geometry
+from app.indicators.elliott_grammar import flat_b_deep_enough, geometry
 from app.indicators.elliott_active import active_projection
 from app.indicators.elliott_guidelines import guideline_score, project_channels
 from app.indicators.wavecycle_targets import calculate
@@ -86,8 +86,8 @@ def _shape(points: Sequence[Pivot], bars: Sequence[dict] | None = None) -> list[
         if check("Z")["status"] == "geometry_pass":
             shapes.append(Shape("锯齿调整", ("0", "A", "B", "C")))
         flat = check("F")
-        name = {"expanded": "扩张平台", "running": "顺势平台", "regular": "普通平台"}.get(flat.get("subtype"))
-        if flat["status"] != "invalid" and name:
+        name = {"expanded": "扩张平台", "regular": "普通平台"}.get(flat.get("subtype"))
+        if flat["status"] == "geometry_pass" and name:
             shapes.append(Shape(name, ("0", "A", "B", "C")))
         if c > a and d > b:
             shapes.append(Shape("推动浪进行中", labels[:4], prices[0], True))
@@ -189,7 +189,7 @@ def _record(points: Sequence[Pivot], shape: Shape, bars: Sequence[dict], radius:
 
 _SUBDIVISIONS = {
     "五浪推动": (5, 3, 5, 3, 5), "失败五浪候选": (5, 3, 5, 3, 5), "锯齿调整": (5, 3, 5),
-    "普通平台": (3, 3, 5), "扩张平台": (3, 3, 5), "顺势平台": (3, 3, 5),
+    "普通平台": (3, 3, 5), "扩张平台": (3, 3, 5),
     "收敛三角调整": (3, 3, 3, 3, 3), "扩张三角调整": (3, 3, 3, 3, 3),
 }
 
@@ -322,8 +322,8 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
                 start, a, b = pivots[end - 3:end]
                 length = abs(a.price - start.price)
                 if length and (a.price > start.price) != (b.price > a.price):
-                    retracement = abs(b.price - a.price) / length
-                    label = "锯齿 C 浪候选" if retracement < 0.9 else "平台 C 浪候选"
+                    label = ("平台 C 浪候选" if flat_b_deep_enough(start.price,a.price,b.price)
+                             else "锯齿 C 浪候选")
                     shape = Shape(label, ("0", "A", "B"), None, True)
                     record = _record((start, a, b), shape, bars, radius)
                     if record:

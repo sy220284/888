@@ -124,10 +124,12 @@ const f1OriginLimits: Record<string, string> = {
   minute_session: '以经日线核验的完整分钟会话为起点',
 }
 const grammarNames: Record<string, string> = { recursive_pass: '可观测递归语法通过', leaf_grain: '最细粒度价格结构', scale_geometry:'多尺度几何 · 细浪待证', review_only: '研究待核' }
+const flatSubtypeNames: Record<string, string> = { regular: '普通', expanded: '扩张', running: '顺势', unresolved: '子型待定' }
 function GrammarTree({ node }: { node: GrammarWave }) {
+  const subtype = node.family === 'F' && node.subtype ? flatSubtypeNames[node.subtype] ?? node.subtype : node.subtype
   return <details className="ml-1 border-l border-border pl-2 text-xs">
-    <summary className="cursor-pointer">{familyNames[node.family] ?? node.family} · {node.subtype ?? '未分型'} · {grammarNames[node.status] ?? node.status}{node.score != null ? ` · 排序 ${(node.score*100).toFixed(1)}` : ""} · {node.endpoints[0]?.date}—{node.endpoints.at(-1)?.date}</summary>
-    <p className="text-muted">证据就绪 {node.confirmed_at}{node.lattice_radius ? ` · 搜索半径 ${node.lattice_radius}` : ""} · 可用父位 {node.compatible_parent_roles.join(' / ')}</p>
+    <summary className="cursor-pointer">{familyNames[node.family] ?? node.family} · {subtype ?? '未分型'} · {grammarNames[node.status] ?? node.status}{node.score != null ? ` · 排序 ${(node.score*100).toFixed(1)}` : ""} · {node.endpoints[0]?.date}—{node.endpoints.at(-1)?.date}</summary>
+    <p className="text-muted">证据就绪 {node.confirmed_at}{node.lattice_radius ? ` · 搜索半径 ${node.lattice_radius}` : ""}{node.status !== 'review_only' && node.compatible_parent_roles.length > 0 ? ` · 可用父位 ${node.compatible_parent_roles.join(' / ')}` : ""}</p>
     <p>{node.endpoints.map(p => `${p.date} ${formatPrice(p.price)}`).join(' → ')}</p>
     {node.children.map((child, i) => <GrammarTree key={i} node={child} />)}
   </details>
@@ -503,7 +505,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               {data.elliott_grammar.candidates.map((node, i) => <GrammarTree node={node} key={i} />)}
               {!!data.elliott_grammar.review_candidates?.length && <details className="space-y-2">
                 <summary>特殊浪型 · 研究待核 {data.elliott_grammar.review_candidate_count ?? data.elliott_grammar.review_candidates.length}</summary>
-                <p className="text-muted">保留顺势平台、缩短 C 浪及特殊倾斜形态供人工核查，不纳入已通过规则的跨周期证据。</p>
+                <p className="text-muted">子型待定和顺势平台等形态仅供人工核查，不计入普通候选或跨周期确认。</p>
                 {data.elliott_grammar.review_candidates.map((node, i) => <GrammarTree node={node} key={i} />)}
               </details>}
             </details>}

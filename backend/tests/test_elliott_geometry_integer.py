@@ -1,4 +1,4 @@
-"""Exact integer-grid geometry is equivalent to the historical Fraction oracle."""
+"""Exact integer-grid geometry agrees with the Fraction rule oracle."""
 from fractions import Fraction
 from itertools import product, pairwise
 from random import Random
@@ -77,12 +77,14 @@ def fraction_oracle(kind, prices, times=None, extrema=None):
             status="review_only"
     elif kind=="F":
         b=lengths[1]/lengths[0]
-        if b>=Fraction(9,10) and q[3]>q[1]:
+        if b<Fraction(9,10):
+            return invalid("EW-R05:B_retracement_below_90_percent")
+        if q[3]>q[1]:
             subtype="expanded" if b>1 else "regular"
         elif b>1 and q[0]<q[3]<q[1]:
             subtype,status="running","review_only"
         else:
-            subtype="unresolved"
+            subtype,status="unresolved","review_only"
         if (q[2]>=q[0] and lo[1]<q[0]):
             status="review_only"
     elif kind=="T":

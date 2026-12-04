@@ -78,6 +78,19 @@ it('exposes the original-course decomposition, extension and square evidence', a
       },
     },
     elliott: [{ ...response.elliott[0], extension_leg: 3 }],
+    elliott_grammar: {
+      profile: 'ew-888-cash-v2', search_bounded: false, partitions_examined: 1,
+      primary: null, root_role: 'unknown', candidates: [], candidate_count: 0,
+      review_candidate_count: 1,
+      review_candidates: [{
+        family: 'F', status: 'review_only', subtype: 'unresolved', score: 0.5,
+        confirmed_at: date, direction: 'down',
+        endpoints: [100, 80, 103, 80].map((price, i) => ({
+          date: `2026-11-${16 + i}`, price, confirmed_at: date,
+        })),
+        compatible_parent_roles: [], children: [],
+      }],
+    },
     elliott_cross_period: {
       period: 'week', family: 'Z', status: 'partial_direct_children', reason: 'no_complete_direct_child_proof',
       bounded: false, confirmed_at: date, endpoints: [], legs: [],
@@ -126,6 +139,9 @@ it('exposes the original-course decomposition, extension and square evidence', a
     expect(host.textContent).toContain('部分子浪已有证据，整组待确认')
     expect(host.textContent).toContain('月线端点与该周真实极值不一致')
     expect(host.textContent).toContain('第 3 浪符合延长幅度指引')
+    expect(host.textContent).toContain('平台 · 子型待定 · 研究待核')
+    expect(host.textContent).toContain('候选 0')
+    expect(host.textContent).not.toContain('可用父位')
     await click('江恩理论')
     expect(host.textContent).toContain('次日开盘模拟 · 收益 1.00%')
     expect(host.textContent).toContain('原版三种时价方正')

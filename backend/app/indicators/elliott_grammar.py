@@ -1,4 +1,4 @@
-"""Recursive rule profile ew-888-cash-v1, PR #8 framework §§5.3,6.1.
+"""Recursive rule profile ew-888-cash-v2, PR #8 framework §§5.3,6.1.
 
 Rule validation is independent of candidate generation. Partition search
 memoizes interval/family states (NexusHero WaveGrammarParser approach).
@@ -12,7 +12,7 @@ from math import lcm
 
 from app.indicators.elliott_guidelines import guideline_score
 
-PROFILE = "ew-888-cash-v1"
+PROFILE = "ew-888-cash-v2"
 R = ("Z", "F", "T", "MZ", "CMB")
 NO_T = tuple(k for k in R if k != "T")
 FAMILIES = ("I", "L", "E", *R)
@@ -94,6 +94,16 @@ def _price_fraction(text):
 
 def _exact_price(value):
     return value if isinstance(value, Fraction) else _price_fraction(str(value))
+
+
+def _flat_b_depth_ok(a, b):
+    return a > 0 and 10 * b >= 9 * a
+
+
+def flat_b_deep_enough(start, a, b):
+    """Same exact 90% rule for an A/B-only developing scenario."""
+    p, q, r = (_price_fraction(str(value)) for value in (start, a, b))
+    return _flat_b_depth_ok(abs(q - p), abs(r - q))
 
 
 def geometry(kind, prices, times=None, extrema=None):
@@ -190,10 +200,15 @@ def _geometry_cached(kind, prices, times=None, extrema=None):
             status="review_only"
     elif kind=="F":
         a,b=lengths[:2]
-        if 10*b>=9*a and q[3]>q[1]:
-            subtype="expanded" if b>a else "regular"
+        if not _flat_b_depth_ok(a,b):
+            return invalid("EW-R05:B_retracement_below_90_percent")
+        # Admit only variants with geometric evidence. Boundary cases and the
+        # project's rare running variant can be inspected but cannot prove a parent.
+        status="review_only"
+        if q[3]>q[1]:
+            subtype,status=("expanded" if b>a else "regular"),"geometry_pass"
         elif b>a and q[0]<q[3]<q[1]:
-            subtype,status="running","review_only"
+            subtype="running"
         else:
             subtype="unresolved"
         if (q[2]>=q[0] and lo[1]<q[0]):
@@ -232,7 +247,7 @@ def validate_pattern(kind, prices, children, parent_role=None, times=None, extre
         return {"status":"invalid","reason":"EW-G:child_grammar"}
     if kind=="I" and result["subtype"] in ("short","touch") and children[-1]!="I":
         return {"status":"invalid","reason":"EW-R02:truncated_fifth_requires_impulse"}
-    if result["status"]=="review_only":
+    if result["status"]!="geometry_pass":
         return result
     return {**result,"status":"confirmed" if parent_role is not None else "insufficient",
             "reason":None if parent_role is not None else "parent_role_unknown"}
@@ -313,7 +328,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     def node(kind, indices, result, children):
         points=[pivots[i] for i in indices]
         names={"I":"五浪推动","L":"倾斜三角","E":"倾斜三角","Z":"锯齿调整",
-               "F":{"regular":"普通平台","expanded":"扩张平台","running":"顺势平台"}.get(result["subtype"],"普通平台"),
+               "F":{"regular":"普通平台","expanded":"扩张平台","running":"顺势平台"}.get(result["subtype"],""),
                "T":"扩张三角调整" if result["subtype"]=="expanding" else "收敛三角调整"}
         own=guideline_score(names.get(kind,""),[p.price for p in points],
                             [p.index-points[0].index for p in points],
@@ -331,7 +346,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                 "endpoints":[{"date":date_label(bars[x.index]["date"]),"price":x.price,
                               "confirmed_at":date_label(bars[x.confirmed_at]["date"])} for x in points],
                 "children":children,
-                "compatible_parent_roles":[role for role in ("I.1","I.2","I.3","I.4","I.5","Z.A","Z.B","Z.C","F.A","F.B","F.C","MZ.Xfinal","CMB.final") if allowed_parent(kind,role)]}
+                "compatible_parent_roles":[] if result["status"]=="review_only" else [role for role in ("I.1","I.2","I.3","I.4","I.5","Z.A","Z.B","Z.C","F.A","F.B","F.C","MZ.Xfinal","CMB.final") if allowed_parent(kind,role)]}
     @lru_cache(None)
     def interval(a,b):
         x,y=pivots[a],pivots[b]
@@ -397,7 +412,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                     return kept()
                 examined+=1
                 result=check_geometry(kind, indices)
-                if result["status"]=="invalid":
+                if result["status"] not in ("geometry_pass","review_only"):
                     continue
                 if b-a==count:
                     if kind not in ("MZ","CMB"):
@@ -413,7 +428,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                             # For a fixed family, interval and parent slot,
                             # the highest-ranked child is sufficient for the
                             # parent's geometry/grammar and weighted score.
-                            eligible=[c for c in parse(k,x,y,child_final) if c["status"]!="review_only"]
+                            eligible=[c for c in parse(k,x,y,child_final) if c["status"] in ("recursive_pass","leaf_grain")]
                             if eligible:
                                 found.append(eligible[0])
                             if exhausted:

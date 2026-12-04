@@ -152,3 +152,56 @@ def test_scaled_endpoint_lattice_never_claims_fine_recursive_proof():
     invalid=parse_wave_grammar(bars,endpoint_query=({"date":"0","price":19.9},query[1]),
                                confirmed_events=events,interior_events=events,lattice_radius=2)
     assert not invalid["candidates"]
+
+
+def _flat_middle_leg_fixture(middle):
+    from datetime import date, timedelta
+
+    # Two valid fine impulses flank the disputed ABC. One bar per ISO week
+    # keeps the coarse-to-daily endpoint mapping unique in this fixture.
+    end=middle[-1]
+    prices=[115,120,110,115,98,105,90,*middle[1:],end-10,end-5,end-22,end-15,end-30,end-25]
+    bars=[{"date":(date(2025,1,6)+timedelta(weeks=i)).isoformat(),"low":p,"high":p,"close":p}
+          for i,p in enumerate(prices)]
+    mapped=[{"date":bars[i]["date"],"price":prices[i]} for i in (1,6,9,14)]
+    parent={"family":"Z","confirmed_at":bars[-1]["date"],"endpoints":mapped,"score":.8}
+    return bars,parent,mapped
+
+
+def test_invalid_and_review_flats_do_not_supply_recursive_or_cross_period_evidence():
+    from app.indicators.elliott import Pivot,_shape,_child_pattern
+    from app.indicators.elliott_cross_period import reconcile_candidates
+
+    for middle,subtype,expected in (
+        ([90,105,99,110],None,"Z"),
+        ([90,105,91,105],"unresolved",None),
+        ([90,105,88,102],"running",None),
+        ([90,100,89,112],None,"F"),
+    ):
+        bars,parent,mapped=_flat_middle_leg_fixture(middle)
+        parsed=parse_wave_grammar(bars,endpoint_query=(mapped[1],mapped[2]),families=("F",))
+        assert parsed["endpoint_status"]=="exact"
+        assert [c["family"] for c in parsed["candidates"]]==(["F"] if expected=="F" else [])
+        assert [c["subtype"] for c in parsed["review_candidates"]]==([subtype] if subtype else [])
+        assert all(not c["compatible_parent_roles"] for c in parsed["review_candidates"])
+
+        traced=reconcile_candidates([parent],"week",bars)
+        assert traced["status"]==("exact_endpoints_leaf_geometry" if expected else "partial_direct_children")
+        assert ("F" in traced["legs"][1]["available_families"])==(expected=="F")
+        if expected:
+            assert traced["legs"][1]["chosen"]["family"]==expected
+
+        recursive=parse_wave_grammar(bars,endpoint_query=(mapped[0],mapped[-1]),families=("Z",))
+        def flats(nodes):
+            for node in nodes:
+                if node["family"]=="F":
+                    yield node
+                yield from flats(node["children"])
+        middle_dates=(mapped[1]["date"],mapped[2]["date"])
+        assert any((n["endpoints"][0]["date"],n["endpoints"][-1]["date"])==middle_dates
+                   for n in flats(recursive["candidates"]))==(expected=="F")
+
+        points=[Pivot(i,p,bool(i%2),i) for i,p in enumerate(middle)]
+        assert any("平台" in s.name for s in _shape(points))==(expected=="F")
+        child=_child_pattern(points,3)
+        assert (child is not None)==(expected is not None)

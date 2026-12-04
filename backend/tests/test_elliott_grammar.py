@@ -101,3 +101,51 @@ def test_grammar_dates_are_json_serializable_and_review_is_separate():
     assert all(isinstance(row["end"], str) for row in result["covered_ranges"])
     assert all(c["status"] != "review_only" for c in result["candidates"])
     assert all(c["status"] == "review_only" for c in result["review_candidates"])
+
+
+@pytest.mark.parametrize("prices,status,subtype",[
+    ([100,80,90,75],"invalid",None),
+    ([100,80,97.99,78],"invalid",None),
+    ([100,80,98,78],"geometry_pass","regular"),
+    ([100,80,100,78],"geometry_pass","regular"),
+    ([100,80,103,75],"geometry_pass","expanded"),
+    ([100,80,103,84],"review_only","running"),
+    ([100,80,103,80],"review_only","unresolved"),
+    ([100,80,99,81],"review_only","unresolved"),
+])
+@pytest.mark.parametrize("mirror",[False,True])
+def test_flat_requires_deep_b_and_only_proven_variants_can_confirm(prices,status,subtype,mirror):
+    if mirror:
+        prices=[200-p for p in prices]
+    result=geometry("F",prices)
+    assert (result["status"],result.get("subtype"))==(status,subtype)
+    assert validate_pattern("F",prices,["Z","Z","I"],"I.4")["status"]==(
+        "confirmed" if status=="geometry_pass" else status
+    )
+    if status=="invalid":
+        assert result["reason"]=="EW-R05:B_retracement_below_90_percent"
+
+
+def test_flat_hidden_b_origin_crossing_is_not_child_evidence():
+    from app.indicators.elliott import Pivot,_shape,_child_pattern
+
+    prices=[100,80,98,78]
+    series=[100,80,101,98,78]
+    bars=[{"high":p,"low":p} for p in series]
+    extrema=[(80,100),(80,101),(78,98)]
+    result=geometry("F",prices,extrema=extrema)
+    assert (result["status"],result["subtype"])==("review_only","regular")
+    assert validate_pattern("F",prices,["Z","Z","I"],"I.4",extrema=extrema)["status"]=="review_only"
+    points=[Pivot(i,p,high,i) for i,p,high in zip((0,1,3,4),prices,(True,False,True,False),strict=True)]
+    assert not any("平台" in s.name for s in _shape(points,bars))
+    assert _child_pattern(points,3,bars=bars) is None
+
+
+
+def test_developing_flat_uses_same_exact_decimal_b_boundary():
+    from app.indicators.elliott_grammar import flat_b_deep_enough
+
+    for prices in ((100.01,100,100.009,99.99),(100,100.01,100.001,100.02)):
+        assert flat_b_deep_enough(*prices[:3])
+        assert geometry("F",prices)["status"]=="geometry_pass"
+    assert not flat_b_deep_enough(100.01,100,100.00899)
