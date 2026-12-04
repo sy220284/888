@@ -493,6 +493,11 @@ def _analyze_three_theories(
     key = _content_digest((payload, calendar_version, str(now.tzinfo)))
     full_key = key
     if screen_only:
+        # Full analysis is a strict superset of the lightweight evidence.
+        # Avoid a second calculation even when no persistent store is present.
+        projected = _ANALYSIS_WORK.lookup(full_key, _screen_projection)
+        if projected is not None:
+            return deepcopy(projected)
         key = _content_digest((full_key,"screen-v1"))
     return deepcopy(_ANALYSIS_WORK.run(key, lambda: cached_structure(repo, key, calculate,
         full_digest=full_key if screen_only else None,

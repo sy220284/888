@@ -84,6 +84,11 @@ def allowed_parent(kind, role):
     return False
 
 
+@lru_cache(maxsize=32768)
+def _price_fraction(text):
+    return Fraction(text)
+
+
 def geometry(kind, prices, times=None, extrema=None):
     """Reuse immutable geometry subproblems across overlapping wave searches.
 
@@ -92,14 +97,19 @@ def geometry(kind, prices, times=None, extrema=None):
     candidate against its own search budget.
     """
     def exact(value):
-        return value if isinstance(value,Fraction) else Fraction(str(value))
+        return value if isinstance(value,Fraction) else _price_fraction(str(value))
     points = tuple(exact(p) for p in prices)
     axis = tuple(times) if times is not None else None
     if axis:
         axis = tuple(t-axis[0] for t in axis)
     ranges = tuple(tuple(exact(p) for p in pair) for pair in extrema) if extrema is not None else None
-    # Exact values, no rounded float key or mutable result shared with callers.
-    return dict(_geometry_cached(kind, points, axis, ranges))
+    # A canonical integer grid is exact and avoids repeatedly hashing rational
+    # numbers in the shared memo. Uniform positive scaling preserves every rule.
+    scale = lcm(*(p.denominator for p in points), *(p.denominator for pair in (ranges or ()) for p in pair))
+    def grid(x):
+        return x.numerator * (scale // x.denominator)
+    return dict(_geometry_cached(kind, tuple(grid(p) for p in points), axis,
+                tuple(tuple(grid(p) for p in pair) for pair in ranges) if ranges is not None else None))
 
 
 @lru_cache(maxsize=8192)
@@ -108,14 +118,10 @@ def _geometry_cached(kind, prices, times=None, extrema=None):
     def exact(value):
         return value if isinstance(value, Fraction) else Fraction(str(value))
 
-    source = tuple(exact(x) for x in prices)
-    scale = lcm(*(x.denominator for x in source))
-    if extrema is not None:
-        extrema = tuple(tuple(exact(x) for x in pair) for pair in extrema)
-        scale = lcm(scale, *(x.denominator for pair in extrema for x in pair))
+    # Public geometry supplies canonical integer prices and extrema.
+    p = prices
     def scaled(x):
-        return x.numerator * (scale // x.denominator)
-    p = tuple(scaled(x) for x in source)
+        return x
     n = len(p)-1
     if not child_templates(kind,n) or any(x <= 0 for x in p):
         return {"status":"invalid","reason":"shape_length_or_price"}

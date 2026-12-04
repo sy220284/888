@@ -30,7 +30,14 @@ class PackedPriceMatrix:
     security's calendar. Shared features are evaluated across all columns.
     """
     def __init__(self, charts):
-        keys = list(dict.fromkeys(_axis_key(bars) for bars in charts if bars))
+        self._charts = charts
+        self.columns, self.groups, self.axes, self.features = {}, {}, {}, {}
+
+    def _ensure(self):
+        if self._charts is None:
+            return
+        keys = list(dict.fromkeys(_axis_key(bars) for bars in self._charts if bars))
+        self._charts = None
         buckets = {}
         for key in keys:
             buckets.setdefault(len(key).bit_length(), []).append(key)
@@ -45,6 +52,7 @@ class PackedPriceMatrix:
             self.groups[size]=(high,low)
 
     def axis(self, bars):
+        self._ensure()
         key = _axis_key(bars)
         column = self.columns.get(key)
         if column is None:
