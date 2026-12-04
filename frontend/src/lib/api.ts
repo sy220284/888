@@ -286,6 +286,16 @@ export interface GannGridResult {
   profile_id: string; status: string; x?: number; y?: number; value?: number; price?: string
 }
 
+export interface ChanMacdEvidence {
+  status: string
+  unit_level: string
+  reference_area?: number
+  leave_area?: number
+  zero_axis_ratio?: number
+  zero_axis_at?: string
+  known_at?: string
+}
+
 export interface ChanCenterTransition {
   event_id: string
   kind: string
@@ -318,21 +328,23 @@ export interface ChanExitEvidence {
   }[]
 }
 export interface StrictChanResult {
-  force_method?: 'structure_only' | 'travel'
+  force_method?: 'structure_only' | 'travel' | 'macd_area'
   symbol: string
   price_basis: string
   source_version: string
   completed: unknown[]
   turns?: { divergence_id: string; kind: string; status: string; guaranteed_gap: number | null; result: { kind: string; note: string } | null }[]
+  point_chain_input_status?: string
   first_scan?: { points: unknown[]; exclusions: [string, string][] } | null
   point_chain?: { first_points: unknown[]; second_points: unknown[]; third_points: unknown[]; formations: unknown[] } | null
   rounds?: { rounds: unknown[]; unresolved_move_ids: string[] } | null
+  consolidation_macd?: { movement_id: string; status: string; confirmed_dt: string; breaks_center?: boolean }[]
   center_transitions?: ChanCenterTransition[]
   center_lineage?: { centers: unknown[]; events: unknown[] }
   center_exit_evidence?: ChanExitEvidence
   zhongyin?: { after_move_id: string; state: { stage: string; center: [number, number] | null; upgraded: boolean }; oscillation: { z: number; strength: string; status: string; next_range_estimate: [number, number] | null } | null } | null
   completion_cascades?: { complete: boolean; confirmed_dt: string; levels: { level: string; status: string; confirmed_dt: string | null }[] }[]
-  scan: { results: { status: string; reason: string | null; dt: string | null; price: number | null }[] }
+  scan: { results: { status: string; reason: string | null; dt: string | null; price: number | null; macd_evidence?: ChanMacdEvidence | null }[] }
   chains: { complete: boolean; break_reason: string | null; turn_dt: string | null; turn_price: number | null }[]
 }
 interface ChanDecompositionMove {
@@ -476,7 +488,7 @@ export interface TheoryResult {
     }
     f1?: { observed_bars?: number; first_observed_at?: string; last_observed_at?: string; origin_limit?: string; status: string; origin: string; confirmation_basis: string; source_version: string;
       segments: { id: string; confirmed_dt: string }[];
-      levels: { level: string; movements: { move_id: string; kind: string; start_dt: string; end_dt: string; confirmed_dt: string; centers: [number, number][] }[]; automatic_chains?: { divergence_id: string; nested: { depth: number; complete: boolean; levels: { level: string; status: string }[] } | null; completion: { depth: number; complete: boolean } }[]; next_level_scan: { results: { kind: string; status: string; reason: string }[] } | null; next_level_center_transitions?: ChanCenterTransition[]; next_level_lineage?: { centers: unknown[]; events: unknown[] } | null; next_level_exit_evidence?: ChanExitEvidence | null; next_level_points?: { first_points: { kind: string; dt: string; price: number }[]; second_points: { kind: string; dt: string; price: number }[]; third_points: { kind: string; dt: string; price: number }[]; formations: unknown[] } | null }[] }
+      levels: { level: string; movements: { move_id: string; kind: string; start_dt: string; end_dt: string; confirmed_dt: string; centers: [number, number][] }[]; automatic_chains?: { divergence_id: string; nested: { depth: number; complete: boolean; levels: { level: string; status: string }[] } | null; completion: { depth: number; complete: boolean } }[]; next_level_scan: { results: { kind: string; status: string; reason: string; macd_evidence?: ChanMacdEvidence | null }[] } | null; consolidation_macd?: StrictChanResult["consolidation_macd"]; next_level_center_transitions?: ChanCenterTransition[]; next_level_lineage?: { centers: unknown[]; events: unknown[] } | null; next_level_exit_evidence?: ChanExitEvidence | null; next_level_points?: { first_points: { kind: string; dt: string; price: number }[]; second_points: { kind: string; dt: string; price: number }[]; third_points: { kind: string; dt: string; price: number }[]; formations: unknown[] } | null }[] }
     fractal_formation?: { status: string; range: { kind: string; low: number; high: number; confirmed_dt: string } | null; state: { phase: string; end_dt: string | null } | null } | null
     tail_state?: { status: string; state: [number, number] | null }
     chart_context?: { states: Record<string, { status: string; state: [number, number] | null; latest_bar: string | null }>; comparisons: { higher: string; lower: string; status: string; stages: Record<string, { stage: string; severity: number | null }> | null }[] }
@@ -494,6 +506,8 @@ export interface TheoryResult {
     guidelines?: { score?: number; components?: Record<string, number> }
     market_guidelines?: { volume?: { status: string; legs: Record<string, number | null> }; momentum?: { status: string; reference_rsi: number | null; final_rsi: number | null } }
     fib_zones?: { low: number; high: number; score: number; kind: string; contributions: { label: string; ratio: number }[] }[]
+    connector_evidence?: { role: string; start: string; end: string; status: string; family: string | null; confirmed_at: string | null }[]
+    classic_channels?: { kind: string; known_at: string; target_wave: string; status: string; endpoint_date?: string; line_at_endpoint?: number; endpoint_distance?: number }[]
     channels?: { kind: string; origin: string; slope: number; baseline: number; parallel: number; target_date: string | null; target_low: number | null; target_high: number | null }[]
   }[]
   elliott_search_budget?: ElliottSearchLane & { stages: Record<string, ElliottSearchLane> }
@@ -511,6 +525,9 @@ export interface TheoryResult {
   gann_weekly_trend?: { direction: string | null; structural_break_direction: string | null } | null
   gann_trend_indicators?: Record<'minor' | 'main', {
     reversal_days: number
+    rule_profile?: string
+    structural_break_scope?: string
+    wide_two_day_exception?: string | null
     direction: 'up' | 'down' | null
     structural_break_direction: 'up' | 'down' | null
     active_extreme: { date: string; price: number } | null

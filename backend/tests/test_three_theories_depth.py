@@ -200,3 +200,14 @@ def test_recursive_child_rule_checks_raw_interior_extrema():
     assert _child_pattern(pivots, 5, bars=bars) is not None
     bars[3] = {"high": 115., "low": 95.}
     assert _child_pattern(pivots, 5, bars=bars) is None
+
+
+def test_macd_strict_missing_parent_axis_never_promotes_proxy():
+    packet = evidence()
+    packet["force_method"] = "macd_area"
+    result = analyze_strict_chan(StrictChanRequest.model_validate(packet))
+    event = result["scan"]["results"][0]
+    assert event["force_method"] == "macd_area_lesson24"
+    assert event["status"] == "insufficient_evidence" and event["reason"] == "force_unavailable"
+    assert event["macd_evidence"]["status"] == "missing_level_bars"
+    assert result["chains"] == []

@@ -7,9 +7,9 @@ from math import log
 from datetime import datetime
 
 from app.indicators.theory_search_budget import SearchBudget
-from app.indicators.elliott_grammar import flat_b_deep_enough, geometry, projected_wave5_respects_wave3, swing_price_pair
+from app.indicators.elliott_grammar import allowed_parent, flat_b_deep_enough, geometry, parse_wave_grammar, projected_wave5_respects_wave3, swing_price_pair
 from app.indicators.elliott_active import active_projection
-from app.indicators.elliott_guidelines import guideline_score, project_channels
+from app.indicators.elliott_guidelines import classic_channel_evidence, guideline_score, project_channels
 from app.indicators.wavecycle_targets import calculate
 from app.indicators.theory_compute import price_axis
 
@@ -313,6 +313,38 @@ def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], b
     return evidence
 
 
+def _connector_evidence(record, bars, budget, cache):
+    points = record["points"]
+    indexes = [i for i, point in enumerate(points) if point["label"] in ("X", "XX")]
+    rows = []
+    for ordinal, i in enumerate(indexes):
+        left, right = points[i-1], points[i]
+        role = "CMB.Xfinal" if ordinal == len(indexes)-1 else "CMB.X1"
+        key = (left["date"], right["date"], left["price"], right["price"], role)
+        proof = cache.get(key)
+        if proof is None:
+            limit = min(512, budget.remaining)
+            proof = {"status": "budget_exhausted" if not limit else "unverified",
+                     "family": None, "confirmed_at": None}
+            if limit:
+                kinds = tuple(k for k in ("Z", "F", "T", "MZ", "CMB") if allowed_parent(k, role))
+                result = parse_wave_grammar(bars, budget=limit, endpoint_query=(left, right), families=kinds, final=False)
+                budget.record(result["partitions_examined"] + result["combinations_examined"], result["budget_exhausted"])
+                tree = next((row for row in result["candidates"] if row["status"] == "recursive_pass"), None)
+                if tree is not None:
+                    proof = {"status": "recursive_pass", "family": tree["family"], "confirmed_at": tree["confirmed_at"]}
+                elif result["budget_exhausted"]:
+                    proof["status"] = "budget_exhausted"
+                elif any(row["status"] == "leaf_grain" for row in result["candidates"]):
+                    proof["status"] = "geometry_only"
+                if not result["budget_exhausted"]:
+                    cache[key] = proof
+            else:
+                budget.exhausted = True
+        rows.append({"role": right["label"], "start": left["date"], "end": right["date"], **proof})
+    return rows
+
+
 def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: Sequence[dict] = (),
                    subdivision_budget: int = 60_000) -> dict:
     from app.indicators.elliott_market_guidelines import market_guidelines, momentum_series, scenario_zones
@@ -384,6 +416,7 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
     def identity(record):
         return record["pattern"],tuple(p["date"] for p in record["points"])
     candidates = list({identity(r):r for r in [*recognition,*[unique[k] for k in active_records]]}.values())
+    connector_cache = {}
     for record in candidates:
         points = [Pivot(indexes[p["date"]], p["price"], p["price"] > record["points"][i - 1]["price"]
                         if i else record["direction"] == "下行", indexes[p["confirmed_at"]])
@@ -424,6 +457,13 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
         record["fib_zones"] = scenario_zones(record)
         labels = [point["label"] for point in record["points"]]
         record["channels"] = project_channels(record["points"]) if labels[:3] == ["0", "1", "2"] else []
+        if labels[:3] == ["0", "1", "2"]:
+            record["classic_channels"] = classic_channel_evidence(record["points"], bars, indexes)
+    # Existing primary subdivision runs first. These optional legs may use
+    # its remaining budget, never evict its evidence on another candidate.
+    for record in candidates:
+        if any(p["label"] == "X" for p in record["points"]):
+            record["connector_evidence"] = _connector_evidence(record, bars, budget, connector_cache)
     historical = sorted(recognition, key=lambda record: (
         record["status"] != "价格结构与直接细分符合",
         -(record["score"] + record["guidelines"].get("score", 0) * .5), record["radius"],

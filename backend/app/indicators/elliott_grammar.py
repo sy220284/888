@@ -120,6 +120,12 @@ def swing_price_pair(start, end):
 
 
 def _wave3_exceeds_peer(prices):
+    """Frost/Prechter, Motive Waves: percentage movement greater than one peer.
+
+    The ratio order equals absolute log-amplitude order for three same-direction
+    legs. A tie at the minimum is not greater than a peer; arithmetic points
+    can produce a different ordering.
+    """
     high1, low1 = swing_price_pair(prices[0], prices[1])
     high3, low3 = swing_price_pair(prices[2], prices[3])
     high5, low5 = swing_price_pair(prices[4], prices[5])
@@ -154,7 +160,9 @@ def geometry(kind, prices, times=None, extrema=None):
                 tuple(tuple(grid(p) for p in pair) for pair in ranges) if ranges is not None else None))
 
 
-@lru_cache(maxsize=8192)
+# Keep at least one complete 18,000-step ordinary search resident. The
+# old 8,192-cell limit evicted the common prefix before the next K-line.
+@lru_cache(maxsize=32_768)
 def _geometry_cached(kind, prices, times=None, extrema=None):
     """Exact price ratios and line intersections, with explicit interval extrema."""
     p = prices
@@ -388,10 +396,14 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                 max(prices[a], prices[b], units(_exact_price(hi))))
 
     def check_geometry(kind, indices):
-        start = bar_indices[indices[0]]
+        times = None
+        # Only the wedge and triangle rules use time spacing. Parsed pivots
+        # are already strictly ordered, so other cells share price-only keys.
+        if kind in ("T", "L", "E"):
+            start = bar_indices[indices[0]]
+            times = tuple(bar_indices[i] - start for i in indices)
         return _geometry_cached(kind, tuple(prices[i] for i in indices),
-                                tuple(bar_indices[i] - start for i in indices),
-                                tuple(interval(a, b) for a, b in pairwise(indices)))
+                                times, tuple(interval(a, b) for a, b in pairwise(indices)))
 
     def partitions(a,b,n,min_leg):
         if n==1:

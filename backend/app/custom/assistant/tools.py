@@ -489,7 +489,9 @@ def _summarize_theories(result: dict[str, Any]) -> dict[str, Any]:
     summary["elliott_count"] = len(elliott)
     summary["elliott"] = [
         {**fields(row, "pattern", "direction", "status", "as_of", "invalidation", "active_leg", "targets"),
-         "points": recent(row["points"], 3, "date", "price", "label", "confirmed_at")}
+         "points": recent(row["points"], 3, "date", "price", "label", "confirmed_at"),
+         "connectors": row.get("connector_evidence", []),
+         "classic_channels": recent(row.get("classic_channels", []), 2, "kind", "status", "known_at")}
         for row in elliott[:2]
     ]
     grammar = result.get("elliott_grammar")
@@ -523,7 +525,7 @@ def _summarize_theories(result: dict[str, Any]) -> dict[str, Any]:
         "elliott_subdivision_search": (result.get("elliott_subdivision_search") or {}).get(result["period"]),
         "gann_fan_calibration": (result.get("gann") or {}).get("fan_calibration"),
         "gann_trend_indicators": {
-            key: {**fields(row, "direction", "structural_break_direction", "active_extreme"),
+            key: {**fields(row, "direction", "structural_break_direction", "active_extreme", "rule_profile", "structural_break_scope"),
                   "ambiguous_count": len(row["ambiguous_dates"])}
             for key, row in (trend or {}).items()
         },

@@ -435,6 +435,9 @@ def gann_swing_indicator(
         "ambiguity_evidence": ambiguity_evidence, "ordered_outside_dates": ordered_dates,
         "reversal_run": {"direction": run_direction, "days": run_length},
         "scope": "daily_high_low_core",
+        "rule_profile": "wall_street_1949_ch7_three_consecutive" if reversal_days == 3 else "one_day_high_low_core",
+        "structural_break_scope": "prior_confirmed_swing_extreme_proxy",
+        "wide_two_day_exception": "not_evaluated_without_historical_validation" if reversal_days == 3 else None,
     }
     if checkpoint is not None:
         checkpoint.update(signature=signature, result=deepcopy(result))

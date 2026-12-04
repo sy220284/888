@@ -479,8 +479,16 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               {chan.f1.levels.map(level => <details key={level.level} open>
                 <summary>{level.level} · 完整走势 {level.movements.length}</summary>
                 {level.movements.map(move => <p key={move.move_id}>{moveNames[move.kind] ?? move.kind} · {move.start_dt.slice(0,10)}—{move.end_dt.slice(0,10)} · 确认 {move.confirmed_dt.slice(0,10)} · 中枢 {move.centers.map(c => c.map(formatPrice).join('—')).join(' / ')}</p>)}
-                {level.next_level_scan && <p>上一级结构与行程力度研究候选 {level.next_level_scan.results.filter(r => r.status === 'confirmed').length} 项</p>}
-                {level.automatic_chains?.map(chain => <p key={chain.divergence_id}>自动区间套 · {chain.nested?.levels.map(item => `${item.level} ${item.status}`).join(" / ") || "证据不足"} · 完成级联 {chain.completion.complete ? "通过" : "待证"}（窗口起点条件、行程力度）</p>)}
+                {level.next_level_scan && <p>上一级结构与 MACD 力度支持 {level.next_level_scan.results.filter(r => r.status === 'confirmed').length} 项</p>}
+                {level.next_level_scan?.results.some(row => row.macd_evidence) && <details>
+                  <summary>上一级 MACD 证据</summary>
+                  {level.next_level_scan.results.flatMap((row, i) => row.macd_evidence ? [<p key={i}>
+                    {row.macd_evidence.unit_level} · {row.macd_evidence.status === 'measured' ? '已量化' : '力度待证'} · A {formatPrice(row.macd_evidence.reference_area ?? null)} / C {formatPrice(row.macd_evidence.leave_area ?? null)}
+                    {row.macd_evidence.known_at && ` · ${row.macd_evidence.known_at}`}
+                  </p>] : [])}
+                </details>}
+                {level.automatic_chains?.map(chain => <p key={chain.divergence_id}>自动区间套 · {chain.nested?.levels.map(item => `${item.level} ${item.status}`).join(" / ") || "证据不足"} · 完成级联 {chain.completion.complete ? "通过" : "待证"}（窗口起点条件，MACD 辅助）</p>)}
+                {!!level.consolidation_macd?.length && <p>单中枢盘整 MACD · {level.consolidation_macd.filter(row => row.status === 'area_weaker').length} 项面积减弱 / {level.consolidation_macd.length} 项独立观察</p>}
                 <ChanCenterTransitions rows={level.next_level_center_transitions} />
                 {level.next_level_lineage && <p>上级中枢谱系 · {level.next_level_lineage.centers.length} 个快照 · {level.next_level_lineage.events.length} 个演化事件</p>}
                 <ChanCenterExitEvidence evidence={level.next_level_exit_evidence} />
@@ -558,7 +566,15 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               {wave.market_guidelines?.volume && <p>量能规则 · {wave.market_guidelines.volume.status} · {Object.entries(wave.market_guidelines.volume.legs).map(([leg, v]) => `${leg} ${v ?? "缺失"}`).join(" / ")}</p>}
               {wave.market_guidelines?.momentum && <p>动量背离 · {wave.market_guidelines.momentum.status} · RSI {formatPrice(wave.market_guidelines.momentum.reference_rsi)} → {formatPrice(wave.market_guidelines.momentum.final_rsi)}</p>}
               {wave.fib_zones?.map((zone,i) => <p key={i}>同数浪斐波那契聚集区 {formatPrice(zone.low)}—{formatPrice(zone.high)} · {zone.contributions.length} 个价位</p>)}
-              {wave.channels?.map(channel => <p key={channel.kind}>{channel.kind === 'base' ? '0–2 基准通道' : '2–4 加速通道'} · 每{data.period === "minute" ? "自然分钟" : "自然日"}斜率 {formatPrice(channel.slope)}{channel.target_date && ` · ${channel.target_date} 投影区间 ${formatPrice(channel.target_low)}—${formatPrice(channel.target_high)}`}</p>)}
+              {wave.connector_evidence?.map(row => <p key={row.role}>{row.role} 连接浪 · {({
+                unverified: '细分待证', geometry_only: '仅几何吻合', recursive_pass: '递归语法通过', budget_exhausted: '预算耗尽，待证',
+              } as Record<string, string>)[row.status]} · {row.start}—{row.end}</p>)}
+              {wave.classic_channels?.map(row => <p key={row.kind}>Frost/Prechter 通道 · {({
+                initial_1_3_through_2: '1–3 过 2', revised_2_4_through_3: '2–4 过 3', revised_2_4_through_1: '2–4 过 1（备选）',
+              } as Record<string, string>)[row.kind]} · 浪 {row.target_wave} {({
+                touch: '触轨', no_touch: '未触轨', endpoint_before_channel_available: '端点早于通道可用', endpoint_not_confirmed: '端点待确认',
+              } as Record<string, string>)[row.status]} · {row.known_at} 冻结</p>)}
+              {wave.channels?.map(channel => <p key={channel.kind}>{channel.kind === 'base' ? '0–2 工程基准通道' : '2–4 工程加速通道'} · 每{data.period === "minute" ? "自然分钟" : "自然日"}斜率 {formatPrice(channel.slope)}{channel.target_date && ` · ${channel.target_date} 投影区间 ${formatPrice(channel.target_low)}—${formatPrice(channel.target_high)}`}</p>)}
               {wave.targets.length > 0 && <p>投影目标 {wave.targets.map(item => `${item.ratio} → ${formatPrice(item.price)}`).join(' · ')}</p>}
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
                 {wave.points.map(point => <span key={point.date}>{point.label} · {point.date} · {formatPrice(point.price)} · {point.confirmed_at} 确认</span>)}
@@ -671,6 +687,9 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                   </table>
                 </div>)}
               </details>}
+              {data.gann_trend_indicators?.main?.rule_profile && <p className="text-xs text-muted">
+                三日摆动依 1949 年第七章的连续日确认口径；前摆动高低破位另列。宽幅两日例外仍待原著案例验证。
+              </p>}
               {gann.original_tools && <details className="space-y-2 text-xs">
                 <summary className="cursor-pointer font-medium">原著版本化工具</summary>
                 {gann.original_tools.divisions && <><p>区间中点 {formatPrice(gann.original_tools.divisions.midpoint)} · 极高折半 {formatPrice(gann.original_tools.divisions.absolute_half_high)}</p>

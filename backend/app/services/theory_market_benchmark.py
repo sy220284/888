@@ -164,6 +164,48 @@ def _label_receipt(args):
     return check_receipt(args.labels, receipt, args.archive_sha)
 
 
+GANN_PAIRED_METRICS = (
+    ("forecast_gann", "direction_n", "direction_correct"),
+    ("gann", "target_n", "target_hit"),
+    ("gann", "calendar_date_n", "calendar_date_hit"),
+    ("gann", "calendar_date_n", "calendar_date_baseline_hit"),
+    ("gann", "session_date_n", "session_date_hit"),
+    ("gann", "session_date_n", "session_date_baseline_hit"),
+)
+
+
+def gann_only_metric(name):
+    return name in ("gann", "forecast_gann") or name.startswith(("method_gann_", "layer_gann_", "time_gann_"))
+
+
+def paired_gann_update(target, qfq, raw, history_action, future_action):
+    """Pair at the observation/method level; do not equate different anchors."""
+    target["common_observations"] += 1
+    target["corporate_action_in_history"] += int(history_action)
+    target["corporate_action_in_scoring_window"] += int(future_action)
+    affected = history_action or future_action
+    target["excluded_corporate_action" if affected else "action_free_common"] += 1
+    extra = tuple((name, den, hit) for name in sorted(set(qfq) | set(raw)) if gann_only_metric(name)
+                  and name not in ("forecast_gann", "gann") for den, hit in (
+                      ("direction_n", "direction_correct"), ("target_n", "target_hit"),
+                      ("time_n", "time_hit"), ("time_n", "time_baseline_hit")))
+    for name, denominator, hit in (*GANN_PAIRED_METRICS, *extra):
+        a, b = qfq.get(name, {}), raw.get(name, {})
+        nq, nr = a.get(denominator, 0), b.get(denominator, 0)
+        if not (nq or nr):
+            continue
+        tag = ("affected|" if affected else "") + f"{name}|{hit}|"
+        target[tag+"qfq_eligible"] += int(bool(nq))
+        target[tag+"raw_eligible"] += int(bool(nr))
+        if nq and nq == nr:
+            target[tag+"paired_observations"] += 1
+            target[tag+"paired_events_each"] += nq
+            target[tag+"qfq_hit"] += a.get(hit, 0)
+            target[tag+"raw_hit"] += b.get(hit, 0)
+        elif nq and nr:
+            target[tag+"unequal_event_count"] += 1
+
+
 def run(args):
     receipt_sha = _label_receipt(args)
     archive=Archive(args.data)
@@ -179,7 +221,9 @@ def run(args):
             raise ValueError("quick sample missing")
     elif args.profile in ("sample","sample150"):
         symbols=sample_symbols(archive.instruments,50 if args.profile=="sample150" else 12)
-    bases=("qfq",) if args.profile=="sample150" else BASIS
+    paired_profile = args.profile == "sample150"
+    bases=("qfq", "raw") if paired_profile else BASIS
+    gann_pairs = defaultdict(Counter)
     assigned=[s for i,s in enumerate(symbols) if i%args.shards==args.shard]
     dates=observation_dates(archive.sessions,args.profile,args.start_year,args.end_year)
     if not dates:
@@ -203,6 +247,7 @@ def run(args):
         coverage["symbols_loaded"]+=1
         seen_windows=defaultdict(set)
         last_forecasts={}
+        action_dates = [e["trade_date"] for e in events if e["ex_factor"] != 1]
         for cutoff in dates:
             pos=bisect_left(rowdates,cutoff)
             if pos>=len(rows) or rowdates[pos]!=cutoff or pos<120:
@@ -216,13 +261,16 @@ def run(args):
                 regime="up" if ret>=.10 else "down" if ret<=-.10 else "range"
             # The future slice never enters the production service; only the
             # independent evaluator sees it after the payload is frozen.
+            pair_grid = {}
             for basis in bases:
+                raw_gann = paired_profile and basis == "raw"
                 path=future_daily(rows,events,cutoff,basis,archive.sessions,by_day=by_day)
                 for period in PERIODS:
                     coverage["attempted"]+=1
                     attempted_grid.append([source, cutoff.isoformat(), period, basis])
                     try:
-                        payload=analyze_three_theories(repo,symbol,period,datetime.combine(cutoff,datetime.min.time().replace(hour=16),TZ),cutoff,price_basis=basis)
+                        payload=analyze_three_theories(repo,symbol,period,datetime.combine(cutoff,datetime.min.time().replace(hour=16),TZ),cutoff,price_basis=basis,
+                                                        theory="gann" if raw_gann else None)
                         if payload["cutoff"]!=cutoff.isoformat() or any(b["date"][:10]>cutoff.isoformat() for b in payload["bars"]):
                             raise ValueError("future input leakage")
                         if len(payload["bars"])<30:
@@ -267,7 +315,29 @@ def run(args):
                             evaluate(payload,outcome,timing_daily,metrics,
                                      case_labels,origin_close=origin_close,target_path=target_path)
                             evaluate_forward(payload,outcome,target_path,timing_daily,metrics,origin_close,seen_windows[(basis,horizon)])
+                            if paired_profile:
+                                scope = period, horizon
+                                if not raw_gann:
+                                    pair_grid[scope] = (metrics, date.fromisoformat(payload["bars"][0]["date"][:10]))
+                                elif scope in pair_grid:
+                                    paired, earlier = pair_grid[scope]
+                                    first_bar = min(earlier, date.fromisoformat(payload["bars"][0]["date"][:10]))
+                                    # Closed week/month labels are ends of the first chart bar;
+                                    # don't miss a price action inside that aggregate.
+                                    if period == "week":
+                                        first_bar -= timedelta(days=first_bar.weekday())
+                                    elif period == "month":
+                                        first_bar = first_bar.replace(day=1)
+                                    scoring_end = (timing_daily[-1]["date"] if timing_daily else
+                                                   target_path[-1]["date"] if target_path else cutoff)
+                                    paired_gann_update(
+                                        gann_pairs[f"{split(cutoff)}|{period}|{horizon}"], paired, metrics,
+                                        any(first_bar <= when <= cutoff for when in action_dates),
+                                        any(cutoff < when <= scoring_end for when in action_dates),
+                                    )
                             for name,m in metrics.items():
+                                if raw_gann and not gann_only_metric(name):
+                                    continue
                                 groups[key][name].update(m)
                                 if split(cutoff)=="retrospective_holdout" and period=="day" and basis=="qfq" and horizon==5 and name.startswith("forecast_"):
                                     clusters[source][name].update(m)
@@ -282,12 +352,14 @@ def run(args):
                                 else:
                                     reason="missing_session_or_unsettled_period"
                                 coverage["outcome_"+reason]+=1
+                        coverage[f"successful_{basis}"]+=1
                         coverage["successful"]+=1
                     except (ValueError,KeyError,TypeError,ArithmeticError) as exc:
                         coverage["analysis_error"]+=1
                         errors.append({"symbol":symbol,"cutoff":cutoff.isoformat(),"period":period,"basis":basis,"error":str(exc)[:200]})
     result={"schema":4,"profile":args.profile,"start_year":args.start_year,"end_year":args.end_year,"shard":args.shard,"shards":args.shards,"archive_sha256":args.archive_sha,
             "commit":args.commit,"coverage":dict(coverage),"assigned_symbols":len(assigned),"sample_symbols":assigned,"attempted_grid":attempted_grid,
+            "gann_basis_pairs":{k:dict(v) for k,v in gann_pairs.items()},
             "label_records":len(labels),"label_sha256":label_sha,"label_receipt_sha256":receipt_sha,"market_regime_reference":market_symbol,"metrics":{k:{name:dict(m) for name,m in v.items()} for k,v in groups.items()},
             "clusters":{s:{k:dict(m) for k,m in values.items()} for s,values in clusters.items()},"errors":errors[:100],"scope":"retrospective current archive; no historical publication vintages; no intraday"}
     Path(args.output).write_text(json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2)+"\n")
@@ -324,6 +396,10 @@ def merge(args):
         for key,value in r["metrics"].items():
             for name,m in value.items():
                 groups[key][name].update(m)
+    merged_pairs = defaultdict(Counter)
+    for report in reports:
+        for key, counts in report.get("gann_basis_pairs", {}).items():
+            merged_pairs[key].update(counts)
     grid = [tuple(point) for report in reports for point in report.get("attempted_grid", [])]
     if any("attempted_grid" in report for report in reports):
         if len(grid) != coverage["attempted"] or len(grid) != len(set(grid)):
@@ -331,7 +407,14 @@ def merge(args):
         grid_hash = sha256(json.dumps(sorted(grid), separators=(",", ":")).encode()).hexdigest()
     else:
         grid_hash = None
-    summary={k:{name:rates(m) for name,m in value.items()} for k,value in sorted(groups.items())}
+    grid_by_basis = {basis: sha256(json.dumps(sorted(p for p in grid if p[-1] == basis),
+                                             separators=(",", ":")).encode()).hexdigest()
+                     for basis in sorted({p[-1] for p in grid})}
+    summary = {
+        key: {name: rates(m) for name, m in group.items()
+              if first["profile"] != "sample150" or key.split("|")[2] != "raw" or gann_only_metric(name)}
+        for key, group in sorted(groups.items())
+    }
     overall=counters()
     by_period=defaultdict(counters)
     by_regime=defaultdict(counters)
@@ -363,12 +446,13 @@ def merge(args):
                      "vs_legacy_paired":cluster_interval(name,"legacy_paired_n","legacy_paired_new_correct","legacy_paired_old_correct")}
                for name in ("forecast_chan","forecast_elliott","forecast_gann")}
     out={**{k:first[k] for k in identity},"symbol_cluster_diagnostics":intervals,"coverage":dict(coverage),
-         "assigned_symbols":sum(r["assigned_symbols"] for r in reports),"attempted_grid_sha256":grid_hash,
+         "assigned_symbols":sum(r["assigned_symbols"] for r in reports),"attempted_grid_sha256":grid_hash,"attempted_grid_sha256_by_basis":grid_by_basis,
          "primary_holdout_daily_qfq_h5":{k:rates(v) for k,v in overall.items()},"strata":summary,
          "holdout_qfq_by_period_h5":{k:{name:rates(v) for name,v in g.items()} for k,g in sorted(by_period.items())},
          "holdout_qfq_by_regime_day_h5":{k:{name:rates(v) for name,v in g.items()} for k,g in sorted(by_regime.items())},
          "holdout_qfq_by_horizon":{k:{name:rates(v) for name,v in g.items()} for k,g in sorted(by_horizon.items())},
          "sample_symbols":sorted(s for r in reports for s in r.get("sample_symbols",[])),
+         "gann_raw_qfq_paired":{key:dict(value) for key,value in sorted(merged_pairs.items())},
          "manual_shape_labels":first["label_records"],"label_receipt_sha256":first.get("label_receipt_sha256"),
          "manual_shape_label_coverage":manual_label_coverage(coverage,getattr(args,"min_manual_labels",None) or 1),"errors":[e for r in reports for e in r["errors"]][:100]}
     Path(args.output).write_text(json.dumps(out,ensure_ascii=False,allow_nan=False,indent=2)+"\n")
@@ -400,8 +484,13 @@ def compare(args):
         if old.get(key)!=new.get(key):
             raise ValueError(f"incomparable benchmark: {key}")
     exact_grid = old.get("attempted_grid_sha256") and new.get("attempted_grid_sha256")
+    qfq_only = False
     if exact_grid and old["attempted_grid_sha256"] != new["attempted_grid_sha256"]:
-        raise ValueError("incomparable benchmark: attempted observation grid")
+        qfq_only = (old["profile"] == "sample150" and not old.get("gann_raw_qfq_paired")
+                    and bool(new.get("gann_raw_qfq_paired"))
+                    and old["attempted_grid_sha256"] == new.get("attempted_grid_sha256_by_basis", {}).get("qfq"))
+        if not qfq_only:
+            raise ValueError("incomparable benchmark: attempted observation grid")
     if getattr(args, "require_exact_grid", False) and not exact_grid:
         raise ValueError("strict comparison requires a verified observation grid in both runs")
     legacy_cross_schema=old["schema"]==3 and new["schema"]==4
@@ -416,6 +505,8 @@ def compare(args):
         raise ValueError("incomparable market regime reference")
     result={}
     for key in sorted(set(old_groups)|set(new_groups)):
+        if qfq_only and not legacy_cross_schema and key.split("|")[2] != "qfq":
+            continue
         before=old_groups.get(key,{})
         after=new_groups.get(key,{})
         result[key]={}
@@ -429,7 +520,7 @@ def compare(args):
     Path(args.output).write_text(json.dumps({"baseline_commit":old["commit"],"current_commit":new["commit"],
         "coverage_before":old["coverage"],"coverage_after":new["coverage"],"scope":"legacy_period_horizon_only" if legacy_cross_schema else "same_schema_strata",
         "strata":result,"current_cluster_diagnostics":new.get("symbol_cluster_diagnostics"),
-        "observation_grid_comparison":"exact" if exact_grid else "legacy_unverified",
+        "observation_grid_comparison":"exact_qfq_subset" if qfq_only else "exact" if exact_grid else "legacy_unverified",
         "note":"same fixed universe and date grid; changed signal counts explicit; new forecast vs legacy paired evidence reported separately"},ensure_ascii=False,indent=2)+"\n")
 
 

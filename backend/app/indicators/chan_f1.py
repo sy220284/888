@@ -17,7 +17,6 @@ from chan import (
     find_fxs,
     find_xds,
     remove_includes,
-    scan_strict_divergence,
     sma_series,
     strict_completion_cascade,
     strict_nested_chain,
@@ -25,8 +24,9 @@ from chan import (
     travel_force,
     validate_bars,
 )
-from chan.recurse import _level_up_traced
+from chan.recurse import _level_up_traced, _unit_dir
 
+from app.indicators.chan_macd_evidence import MacdEvidence, consolidation_macd, macd_scan_payload, nested_macd, scan_macd
 from app.indicators.chan_strokes import advance_stroke
 from app.indicators.chan_center_exit import center_transitions, observe_center_exits
 from app.indicators.chan_compiled import compiled_prefixes
@@ -47,8 +47,8 @@ def _peripheral_separated(segments, spans, kind):
     ranges = []
     for start, _, end in spans:
         group = segments[start:end + 1]
-        direction = group[0].direction
-        same = [unit for unit in group if unit.direction == direction]
+        direction = _unit_dir(group[0])
+        same = [unit for unit in group if direction is None or _unit_dir(unit) == direction]
         ranges.append((min(unit.low for unit in same), max(unit.high for unit in same)))
     if kind == "up":
         return all(left[1] < right[0] for left, right in zip(ranges, ranges[1:]))
@@ -113,7 +113,7 @@ def freeze_f1(batches: Iterable, level="L1"):
     return frozen, evidence, "conditional_on_window_origin" if frozen else "insufficient_complete_structure"
 
 
-def automatic_chains(scan, units, lower_levels, as_of):
+def automatic_chains(scan, units, lower_levels, as_of, macd=None):
     """Reuse the exact F2 ancestry. Nested comparison uses a clipped interval;
     completion cascade uses the full visible finer prefix, including confirmation.
     """
@@ -133,17 +133,26 @@ def automatic_chains(scan, units, lower_levels, as_of):
         for name,finer in lower_levels:
             window = [u for u in finer if u.start_dt>=start and u.end_dt<=end]
             clipped.append((name,window))
-            nested = strict_nested_chain(item,units,clipped,as_of,**force)
-            last = nested.levels[-1] if nested.levels else None
-            if last is None or last.status not in ("bc","force_missing","force_unavailable") or not last.leave_ids:
-                break
+            if macd:
+                nested = nested_macd(item, units, clipped, as_of, macd)
+                last = nested["levels"][-1] if nested and nested["levels"] else None
+                if not last or last["status"] != "bc" or not last["leave_ids"]:
+                    break
+                ids = last["leave_ids"]
+            else:
+                legacy = strict_nested_chain(item,units,clipped,as_of,**force)
+                nested = legacy.to_dict()
+                last = legacy.levels[-1] if legacy.levels else None
+                if last is None or last.status not in ("bc","force_missing","force_unavailable") or not last.leave_ids:
+                    break
+                ids = last.leave_ids
             index = {u.move_id:u for u in window}
-            start,end = index[last.leave_ids[0]].start_dt,index[last.leave_ids[-1]].end_dt
+            start,end = index[ids[0]].start_dt,index[ids[-1]].end_dt
         cascade = strict_completion_cascade(item,units,lower_levels,as_of)
         rows.append({"divergence_id":item.divergence_id,
-                     "nested":nested.to_dict() if nested is not None else None,
+                     "nested":nested,
                      "completion":cascade.to_dict(),
-                     "scope":"conditional_f1_ancestry_unit_travel"})
+                     "scope":"conditional_f1_ancestry_macd" if macd else "conditional_f1_ancestry_unit_travel"})
     return rows
 
 
@@ -157,6 +166,7 @@ def analyze_movement_levels(base, inputs, max_levels=8):
         return []
     as_of = inputs[-1]["dt"]
     observed = [{**bar, "closed_dt": bar["dt"], "available_dt": bar["dt"]} for bar in inputs]
+    macd = MacdEvidence({None: observed}, as_of)
     levels = []
     units = base
     lower_levels = []
@@ -167,31 +177,28 @@ def analyze_movement_levels(base, inputs, max_levels=8):
         row = {"level": level, "movements": [u.to_dict() for u in units],
                "next_level_scan": None, "next_level_lineage": None, "next_level_exit_evidence": None,
                "next_level_points": None, "next_level_center_transitions": [],
-               "automatic_chains": []}
+               "automatic_chains": [], "consolidation_macd": []}
         levels.append(row)
         if len(units) < 3 or i == max_levels:
             break
         next_level = f"L{i+1}"
-        scan = scan_strict_divergence(
-            units, as_of, next_level,
-            force_fn=lambda a, b: (travel_force(a), travel_force(b)),
-            force_method="unit_travel",
-        )
-        row["next_level_scan"] = scan.to_dict()
-        row["automatic_chains"] = automatic_chains(scan, units, list(reversed(lower_levels)), as_of)
+        scan = scan_macd(units, as_of, next_level, macd)
+        row["next_level_scan"] = macd_scan_payload(scan, units, macd)
+        row["automatic_chains"] = automatic_chains(scan, units, list(reversed(lower_levels)), as_of, macd)
         lineage = track_center_lineage(units, as_of, next_level, f"L{i+2}")
         row["next_level_lineage"] = lineage.to_dict()
         row["next_level_center_transitions"] = center_transitions(lineage)
         row["next_level_exit_evidence"] = observe_center_exits(units, as_of, next_level, lineage)
         row["next_level_exit_evidence"]["scope"] = "conditional_on_f1_window_origin"
-        row["next_level_scan"]["evidence_scope"] = "travel_proxy_research"
         # Upstream MACD requires endpoints that exist on the original bar axis.
         # F1 endpoints retain their original K-line label; do not approximate.
         row["next_level_points"] = analyze_point_chain(
             units, observed, as_of, next_level,
         ).to_dict()
         lower_levels.append((level, units))
-        units = confirm_level_up(units, as_of, next_level)
+        completed = confirm_level_up(units, as_of, next_level)
+        row["consolidation_macd"] = consolidation_macd(units, completed, macd)
+        units = completed
     return levels
 
 

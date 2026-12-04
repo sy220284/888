@@ -17,7 +17,7 @@ class Rule:
     source: str
 
 
-RULEBOOK_VERSION = "theory-rulebook-v2"
+RULEBOOK_VERSION = "theory-rulebook-v3"
 RULES = (
     Rule("CN-VISIBILITY", "shared", "2", "engineering", "exchange_calendar_and_closed_session",
          "docs/three-theories-acceptance.md"),
@@ -35,7 +35,7 @@ RULES = (
          "docs/research/three-theories/elliott/framework.md"),
     Rule("GANN-GRID-ADAPTER", "gann", "1", "engineering", "original_cell_number_round_trip_with_explicit_price_origin_and_step",
          "docs/research/three-theories/gann/framework.md"),
-    Rule("CHAN-DIVERGENCE", "chan", "1", "definition", "macd_area_vs_explicit_research_proxy",
+    Rule("CHAN-DIVERGENCE", "chan", "2", "definition", "exact_level_abc_macd_auxiliary_separate_from_proxy",
          "docs/research/three-theories/chan/framework.md"),
     Rule("EW-R01", "elliott", "2", "hard", "exact_log_amplitude_order",
          "docs/research/three-theories/elliott/framework.md"),
@@ -44,6 +44,10 @@ RULES = (
     Rule("GANN-ANGULATION", "gann", "2", "engineering", "explicit_chart_unit_or_engineering_swing_speed",
          "docs/research/three-theories/gann/framework.md"),
     Rule("GANN-ATR-FAN", "gann", "1", "engineering", "mean_true_range_frozen_at_confirmation_only_for_research",
+         "docs/research/three-theories/gann/framework.md"),
+    Rule("EW-CHANNEL", "elliott", "1", "guideline", "frost_prechter_1_3_then_2_4_frozen_on_bar_axis",
+         "https://www.elliottwave.com/waveopedia/channeling/"),
+    Rule("GANN-1949-SWING", "gann", "1", "definition", "three_consecutive_extrema_and_separate_prior_swing_break",
          "docs/research/three-theories/gann/framework.md"),
     Rule("GANN-COUNT", "gann", "2", "definition", "anchor_excluded_cycles_and_ga29_inclusive_calendar",
          "docs/research/three-theories/gann/framework.md"),

@@ -22,6 +22,7 @@ from chan import (
     strict_nested_chain,
     travel_force,
 )
+from app.indicators.chan_macd_evidence import MacdEvidence, SCOPE, consolidation_macd, macd_scan_payload, nested_macd, scan_macd
 from app.indicators.chan_center_exit import center_transitions, observe_center_exits
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
@@ -103,9 +104,10 @@ class StrictChanRequest(BaseModel):
     parent: Layer
     layers: list[Layer] = Field(default_factory=list, max_length=4)
     completion_layers: list[Layer] = Field(default_factory=list, max_length=4)
-    force_method: Literal["structure_only", "travel"] = "structure_only"
+    force_method: Literal["structure_only", "travel", "macd_area"] = "structure_only"
     upper_level: Level | None = None
     bars: list[EvidenceBar] = Field(default_factory=list, max_length=20000)
+    layer_bars: dict[Level, list[EvidenceBar]] = Field(default_factory=dict, max_length=4)
     zero_axis_ratio: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)] = 0.005
 
 
@@ -128,7 +130,21 @@ def analyze_strict_chan(request: StrictChanRequest) -> dict:
     ]
     force = {"force_fn": lambda reference, leave: (travel_force(reference), travel_force(leave)),
              "force_method": "unit_travel"} if request.force_method == "travel" else {}
-    scan = scan_strict_divergence(units, as_of, request.trend_level, **force)
+    bar_evidence = [bar.as_bar() for bar in request.bars]
+    macd = None
+    scope = "travel_proxy_research" if request.force_method == "travel" else "structure_only"
+    if request.force_method == "macd_area":
+        if set(request.layer_bars) - {name for name, _ in layers}:
+            raise ValueError("逐级行情须对应已声明的次级走势")
+        if any(len(rows) > 20_000 for rows in request.layer_bars.values()):
+            raise ValueError("单级行情不得超过 20000 根")
+        axes = {request.parent.level: bar_evidence,
+                **{name: [bar.as_bar() for bar in rows] for name, rows in request.layer_bars.items()}}
+        macd = MacdEvidence(axes, as_of, request.zero_axis_ratio)
+        scan = scan_macd(units, as_of, request.trend_level, macd)
+        scope = SCOPE
+    else:
+        scan = scan_strict_divergence(units, as_of, request.trend_level, **force)
     completed = confirm_level_up(units, as_of, request.trend_level)
     lineage = track_center_lineage(units, as_of, request.trend_level, request.upper_level)
     visible_units = [unit for unit in units if unit.confirmed_dt <= as_of]
@@ -143,17 +159,22 @@ def analyze_strict_chan(request: StrictChanRequest) -> dict:
         pull = next((unit for unit in visible_units if unit.start_dt == point.dt), None)
         row = {"divergence_id": point.divergence_id, "kind": point.kind,
                "center_id": point.center_id, "status": "awaiting_pull", "result": None,
-               "evidence_scope": "travel_proxy_research" if request.force_method == "travel" else "structure_only",
+               "evidence_scope": scope,
                "guaranteed_gap": guaranteed_rebound_gap(center, point.price, trend) if center else None}
         if center is not None and pull is not None:
             row.update(status="classified", result=classify_bc_turn(center, pull, trend),
                        pull_id=pull.move_id, confirmed_dt=max(point.confirmed_dt, pull.confirmed_dt).isoformat())
         turns.append(row)
-    bar_evidence = [bar.as_bar() for bar in request.bars]
     point_chain = None
     first_scan = None
     rounds = None
-    if bar_evidence:
+    point_chain_input_status = "no_bars"
+    known_coordinates = {bar["dt"] for bar in bar_evidence if bar["available_dt"] <= as_of}
+    if macd and any(endpoint <= as_of and endpoint not in known_coordinates
+                    for unit in visible_units for endpoint in (unit.start_dt, unit.end_dt)):
+        point_chain_input_status = "missing_exact_endpoint"
+    elif bar_evidence:
+        point_chain_input_status = "available"
         first_scan = scan_first_points(units, bar_evidence, as_of, request.trend_level, request.zero_axis_ratio).to_dict()
         point_chain = analyze_point_chain(units, bar_evidence, as_of, request.trend_level, request.zero_axis_ratio).to_dict()
         rounds = track_rounds(units, bar_evidence, as_of, request.trend_level, request.zero_axis_ratio).to_dict()
@@ -175,21 +196,23 @@ def analyze_strict_chan(request: StrictChanRequest) -> dict:
     return {
         "center_lineage": lineage.to_dict(),
         "center_transitions": center_transitions(lineage),
+        "consolidation_macd": consolidation_macd(units, completed, macd) if macd else [],
         "center_exit_evidence": observe_center_exits(units, as_of, request.trend_level, lineage),
         "turns": turns, "first_scan": first_scan, "point_chain": point_chain, "rounds": rounds,
+        "point_chain_input_status": point_chain_input_status,
         "zhongyin": phase,
         "symbol": request.symbol, "price_basis": request.price_basis,
         "source_version": request.source_version, "as_of": as_of,
         "evidence_source": "调用方提供的已确认走势类型", "force_method": request.force_method,
         "completed": [item.to_dict() for item in completed],
-        "scan": {**scan.to_dict(), "evidence_scope":
-                 "travel_proxy_research" if request.force_method == "travel" else "structure_only"},
+        "scan": macd_scan_payload(scan, units, macd) if macd else {**scan.to_dict(), "evidence_scope": scope},
         "completion_cascades": [
             strict_completion_cascade(item, units, completion_layers, as_of).to_dict()
             for item in scan.results
         ] if completion_layers else [],
-        "chains": [
+        "chains": [row for item in scan.results if (row := nested_macd(item, units, layers, as_of, macd)) is not None]
+        if layers and macd else [
             strict_nested_chain(item, units, layers, as_of, **force).to_dict()
-            for item in scan.results
+            for item in scan.results if item.leave_ids
         ] if layers else [],
     }

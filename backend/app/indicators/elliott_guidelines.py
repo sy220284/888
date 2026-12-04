@@ -80,3 +80,42 @@ def project_channels(points: list[dict]) -> list[dict]:
                        target_high=max(intercept+slope*at, other+slope*at))
         rows.append(row)
     return rows
+
+
+def classic_channel_evidence(points, bars, positions=None):
+    """Frost/Prechter channel, on an explicitly linear, equally spaced bar axis."""
+    by_label = {p["label"]: p for p in points}
+    if positions is None:
+        positions = {b["date"]: i for i, b in enumerate(bars)}
+    rows = []
+    for kind, a, b, parallel, expected in (
+        ("initial_1_3_through_2", "1", "3", "2", "4"),
+        ("revised_2_4_through_3", "2", "4", "3", "5"),
+        ("revised_2_4_through_1", "2", "4", "1", "5"),
+    ):
+        anchors = [by_label.get(k) for k in (a, b, parallel)]
+        if any(p is None or p["date"] not in positions or p["confirmed_at"] not in positions for p in anchors):
+            continue
+        p, q, other = anchors
+        x, y, z = (positions[r["date"]] for r in anchors)
+        if x >= y:
+            continue
+        slope = (q["price"] - p["price"]) / (y - x)
+        known = max(positions[r["confirmed_at"]] for r in anchors)
+        end = by_label.get(expected)
+        row = {"kind": kind, "source": "frost_prechter_channeling", "price_scale": "linear",
+               "axis": "chart_bar", "known_at": bars[known]["date"], "slope": slope,
+               "baseline_anchors": [p, q], "parallel_anchor": other, "target_wave": expected,
+               "status": "endpoint_not_confirmed"}
+        if end and end["date"] in positions and end["confirmed_at"] in positions:
+            index = positions[end["date"]]
+            value = other["price"] + slope * (index - z)
+            bar = bars[index]
+            if index <= known:
+                status = "endpoint_before_channel_available"
+            else:
+                status = "touch" if bar["low"] <= value <= bar["high"] else "no_touch"
+            row.update(status=status, endpoint_date=end["date"], endpoint_confirmed_at=end["confirmed_at"],
+                       line_at_endpoint=value, endpoint_distance=end["price"] - value)
+        rows.append(row)
+    return rows

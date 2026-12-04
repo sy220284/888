@@ -73,6 +73,44 @@ def assess_layers(payload, metrics):
                   "confirmation_delay_sum":sum(a[3] for a,b in pairs if a[3] is not None)})
 
 
+def evaluate_wave_duration(item, future, metric):
+    """Independent future radius-2 extreme on the same chart axis; benchmark only."""
+    if not item or not (window := item.get("duration_reference")):
+        return
+    direction = item["direction"]
+    low, high = window["min_remaining_bars"], window["max_remaining_bars"]
+    # Equal-width immediate baseline. Do not score incomplete predicted windows.
+    if low < 1 or high < low or len(future) < high + 2:
+        metric["window_outcome_unavailable"] += 1
+        return
+    kind = "top" if direction == "up" else "bottom"
+    expected = next((i+1 for i, k, _ in extrema(future, 2) if k == kind), None)
+    metric["window_eligible"] += 1
+    metric["window_reference"] += int(expected is not None)
+    metric["window_hit"] += int(expected is not None and low <= expected <= high)
+    metric["window_baseline_hit"] += int(expected is not None and expected <= high-low+1)
+
+
+def evaluate_wave_invalidation(item, path, metric):
+    """Audit an engineering boundary on actual future OHLC; ties stay unordered."""
+    if not item or item.get("invalidation") is None or not path:
+        return
+    metric["eligible"] += 1
+    rising = item["direction"] == "up"
+    level = item["invalidation"]
+    target = next(iter(item.get("targets", ())), None)
+    first = None
+    triggered = False
+    for bar in path:
+        stop = bar["low"] <= level if rising else bar["high"] >= level
+        hit = target is not None and (bar["high"] >= target if rising else bar["low"] <= target)
+        triggered |= stop
+        if first is None and (stop or hit):
+            first = "same_bar_unknown" if stop and hit else "invalidation_first" if stop else "target_first"
+    metric["triggered"] += int(triggered)
+    metric[first or "neither"] += 1
+
+
 def evaluate_forward(payload, future, target_path, all_daily, metrics, origin_close, seen_windows):
     forecast=payload.get("forecast")
     if not forecast:
@@ -103,6 +141,8 @@ def evaluate_forward(payload, future, target_path, all_daily, metrics, origin_cl
                               "equal_distance_forecast_hit":int(any((b["high"]>=target if d==1 else b["low"]<=target) for b in target_path))})
         return d
     selected=forecast["selected"]
+    evaluate_wave_duration(selected["elliott"], future, metrics["research_elliott_duration"])
+    evaluate_wave_invalidation(selected["elliott"], target_path, metrics["research_elliott_invalidation"])
     ds={name:score("forecast_"+name,selected[name]) for name in ("chan","elliott","gann")}
     for path in forecast.get("joint_paths",[])[:1]:
         if path["status"]=="conditional_confluence":
