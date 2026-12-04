@@ -24,38 +24,15 @@ from .theory_index import direction_value, read_index
 import polars as pl
 
 
-def next_trading_day(day: date) -> date | None:
-    """Next CN-equity trading day after ``day`` from the installed calendar presets.
-
-    Expiry must follow the trading calendar, never natural days: a Friday
-    field fills at Monday's open, so a natural next-midnight expiry lapses
-    before its own fill. When no preset covers the target year, fall back to
-    skipping weekends only (documented degradation, still past Monday open).
-    """
-    try:
-        from app.services.today_research import calendar_days
-    except Exception:
-        calendar_days = None
-    for offset in range(1, 32):
-        target = day + timedelta(days=offset)
-        days = calendar_days("XSHG", target.year) if calendar_days is not None else ()
-        if days:
-            entry = days[(target - date(target.year, 1, 1)).days]
-            if entry.is_open:
-                return target
-        elif target.weekday() < 5:
-            return target
-    return None
+def next_trading_day(day: date, symbol: str = "600000.SH") -> date | None:
+    """Return only the next session published by the observation cutoff."""
+    from app.services.today_research import next_session
+    return next_session(day, symbol, datetime.combine(day, THEORY_FIELD_READY, CN_TZ))
 
 
-def field_valid_until(cutoff: date) -> datetime:
-    """The field stays valid through the whole next trading day.
-
-    ``fill_at`` is next-open, so expiry is the midnight ending the next
-    trading day: strictly after that day's open and close, for Fridays and
-    holiday eves alike.
-    """
-    following = next_trading_day(cutoff)
+def field_valid_until(cutoff: date, symbol: str = "600000.SH") -> datetime:
+    """Keep the field valid through the next verified trading session."""
+    following = next_trading_day(cutoff, symbol)
     if following is None:
         raise JobError("DATA_COVERAGE_INSUFFICIENT", "交易日历未覆盖截面后的下一交易日，无法确定字段有效期")
     return datetime.combine(following + timedelta(days=1), time.min, CN_TZ)
@@ -108,13 +85,14 @@ def publish_theory_field(store, job_id, node_id, request):
     withheld=0
     frame=read_index(store,root,archive).with_row_index("sequence").filter(
         (pl.col("asset")==request.asset)&(pl.col("period")==request.period))
+    symbols_by_id = {instrument.instrument_id: instrument.symbol for instrument in instruments}
     observations=frame.select("instrument_id","cutoff",request.theory+"_direction","evidence_sha256","sequence").iter_rows()
     for instrument_id,cutoff,value,revision,sequence in observations:
         if sequence not in eligible:
             withheld+=1
             value=None
         observed=datetime.combine(cutoff,THEORY_FIELD_READY,CN_TZ)
-        expires=field_valid_until(cutoff)
+        expires=field_valid_until(cutoff, symbols_by_id[instrument_id])
         nonnull+=int(value is not None)
         records.append(ExtensionValue(field_sha256=digest,instrument_id=instrument_id,
             effective_at=observed,available_at=observed,valid_until=expires,

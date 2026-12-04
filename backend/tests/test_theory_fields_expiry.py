@@ -27,3 +27,26 @@ def test_valid_until_covers_next_trading_day_open_and_close():
         assert expires > datetime.combine(following, time(15, 0), CN_TZ)
         assert expires == datetime.combine(
             following.fromordinal(following.toordinal() + 1), time.min, CN_TZ)
+
+
+
+def test_missing_calendar_is_not_replaced_by_weekdays(monkeypatch):
+    import pytest
+    from app.services import today_research
+    from app.services.engine_jobs.storage import JobError
+    monkeypatch.setattr(today_research, "calendar_days", lambda venue, year: ())
+    assert next_trading_day(date(2025, 1, 3)) is None
+    with pytest.raises(JobError, match="交易日历"):
+        field_valid_until(date(2025, 1, 3))
+
+
+def test_calendar_uses_venue_and_publication_time(monkeypatch):
+    from types import SimpleNamespace
+    from app.services import today_research
+    seen = []
+    def calendar(venue, year):
+        seen.append(venue)
+        return [SimpleNamespace(is_open=True, available_at=datetime(2025, 1, 4, tzinfo=CN_TZ))] * 365
+    monkeypatch.setattr(today_research, "calendar_days", calendar)
+    assert next_trading_day(date(2025, 1, 3), "000001.SZ") is None
+    assert seen == ["XSHE"]

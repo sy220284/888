@@ -15,21 +15,21 @@ def active_projection(record, bars, post_bars=()):
         return None
     axis={b["date"]:i for i,b in enumerate(bars)}
     points=record["points"]
+    # Both pivot and confirmation must be present on the observed chart.
+    # Never substitute the pivot date for an absent/future confirmation.
+    if any(p.get("date") not in axis or p.get("confirmed_at") not in axis for p in points):
+        return None
     positions=[axis[p["date"]] for p in points]
-    # A pivot is only usable once confirmed. Records built from
-    # confirmed_pivots always carry confirmed_at; reject any point whose
-    # confirmation falls beyond the supplied bars instead of projecting
-    # from a not-yet-knowable endpoint.
-    confirm_positions=[axis[p["confirmed_at"]] if p.get("confirmed_at") in axis else pos
-                       for p,pos in zip(points,positions)]
-    if any(c>len(bars)-1 for c in confirm_positions):
+    confirm_positions=[axis[p["confirmed_at"]] for p in points]
+    if any(a >= b for a,b in zip(positions,positions[1:])) or any(
+            confirmed < pivot for pivot,confirmed in zip(positions,confirm_positions,strict=True)):
         return None
     known_from=max(confirm_positions)
     prices=[float(p["price"]) for p in points]
     orientation=1 if prices[1]>prices[0] else -1
     p=[v*orientation for v in prices]
     leg=record["active_leg"]
-    if leg not in ("3","4","5","C"):
+    if len(points) != {"3":3,"4":4,"5":5,"C":3}.get(leg):
         return None
     direction=orientation if leg!="4" else -orientation
     if leg!="C":
@@ -77,7 +77,7 @@ def active_projection(record, bars, post_bars=()):
               "max_remaining_bars":max(0,ceil(comparable*1.618)-elapsed)}
     if duration["max_remaining_bars"]<duration["min_remaining_bars"]:
         duration=None
-    return {**record,"known_from":points[-1].get("confirmed_at",points[-1]["date"]),
+    return {**record,"known_from":bars[known_from]["date"],
             "forecast_direction":"up" if direction==1 else "down",
             "targets":targets,"invalidation":invalid,"structural_boundary":prices[1] if leg=="4" else None,
             "observed_close":close,"duration_reference":duration,"forecast_status":"active_conditional",

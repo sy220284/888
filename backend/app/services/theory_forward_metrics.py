@@ -73,18 +73,23 @@ def assess_layers(payload, metrics):
                   "confirmation_delay_sum":sum(a[3] for a,b in pairs if a[3] is not None)})
 
 
-def evaluate_wave_duration(item, future, metric):
-    """Independent future radius-2 extreme on the same chart axis; benchmark only."""
+def evaluate_wave_duration(item, future, metric, *, history):
+    """Evaluate the first future radius-2 extreme using observed left context."""
     if not item or not (window := item.get("duration_reference")):
         return
     direction = item["direction"]
     low, high = window["min_remaining_bars"], window["max_remaining_bars"]
     # Equal-width immediate baseline. Do not score incomplete predicted windows.
-    if low < 1 or high < low or len(future) < high + 2:
+    if low < 1 or high < low or len(future) < high + 2 or len(history) < 2:
         metric["window_outcome_unavailable"] += 1
         return
     kind = "top" if direction == "up" else "bottom"
-    expected = next((i+1 for i, k, _ in extrema(future, 2) if k == kind), None)
+    prefix = list(history[-2:])
+    # Historical neighbors allow day/period 1 and 2 to be extrema.
+    # Ignore extrema beyond the scored window; the last two bars are
+    # confirmation context, not additional eligible outcomes.
+    expected = next((i-len(prefix)+1 for i, k, _ in extrema([*prefix, *future[:high+2]], 2)
+                     if k == kind and len(prefix) <= i < len(prefix)+high), None)
     metric["window_eligible"] += 1
     metric["window_reference"] += int(expected is not None)
     metric["window_hit"] += int(expected is not None and low <= expected <= high)
@@ -141,7 +146,7 @@ def evaluate_forward(payload, future, target_path, all_daily, metrics, origin_cl
                               "equal_distance_forecast_hit":int(any((b["high"]>=target if d==1 else b["low"]<=target) for b in target_path))})
         return d
     selected=forecast["selected"]
-    evaluate_wave_duration(selected["elliott"], future, metrics["research_elliott_duration"])
+    evaluate_wave_duration(selected["elliott"], future, metrics["research_elliott_duration"], history=bars)
     evaluate_wave_invalidation(selected["elliott"], target_path, metrics["research_elliott_invalidation"])
     ds={name:score("forecast_"+name,selected[name]) for name in ("chan","elliott","gann")}
     for path in forecast.get("joint_paths",[])[:1]:

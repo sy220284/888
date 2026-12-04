@@ -63,3 +63,23 @@ def test_source_endpoints_maps_dust_price_to_daily_extreme():
               "confirmed_at": "2024-01-05"}
     mapped = source_endpoints(parent, "week", daily)
     assert mapped[0]["status"] == "mapped" and mapped[0]["date"] == "2024-01-02"
+
+
+
+def test_active_projection_rejects_unobservable_or_reversed_confirmation():
+    bars = _bars([10, 12, 14, 16, 18, 15, 14, 15, 15, 16, 16])
+    points = [{"date": bars[i]["date"], "price": bars[i]["close"],
+               "confirmed_at": bars[i + 2]["date"]} for i in (0, 4, 6)]
+    record = {"developing": True, "active_leg": "3", "points": points,
+              "targets": [{"price": 22}], "pattern": "推动浪进行中"}
+    assert active_projection(record, bars) is not None
+    for invalid in ("2024-01-12", "2024-01-00", bars[5]["date"], None):
+        points[-1]["confirmed_at"] = invalid
+        assert active_projection(record, bars) is None
+    points[-1].pop("confirmed_at")
+    assert active_projection(record, bars) is None
+    points[-1]["confirmed_at"] = bars[8]["date"]
+    points[0]["confirmed_at"] = bars[9]["date"]
+    result = active_projection(record, bars)
+    assert result["known_from"] == bars[9]["date"]
+    assert result["duration_reference"]["elapsed_closed_bars"] == 1

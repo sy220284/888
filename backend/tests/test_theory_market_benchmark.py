@@ -144,7 +144,7 @@ def test_sample150_contains_original_core_and_is_qfq_profile():
 def test_active_wave_targets_exclude_touched_and_structurally_invalid():
     from app.indicators.elliott_active import active_projection
     bars=[{"date":f"2024-01-{i+1:02}","open":v,"high":v,"low":v,"close":v} for i,v in enumerate([10,15,12,13,14])]
-    record={"developing":True,"active_leg":"3","points":[{"date":bars[i]["date"],"price":bars[i]["close"]} for i in range(3)],
+    record={"developing":True,"active_leg":"3","points":[{"date":bars[i]["date"],"price":bars[i]["close"],"confirmed_at":bars[i]["date"]} for i in range(3)],
             "targets":[{"price":13},{"price":18}],"pattern":"推动浪进行中"}
     got=active_projection(record,bars)
     assert got["forecast_direction"]=="up" and got["invalidation"]==12
@@ -157,7 +157,7 @@ def test_active_wave_targets_exclude_touched_and_structurally_invalid():
 def test_fourth_wave_direction_and_overlap_guard():
     from app.indicators.elliott_active import active_projection
     bars=[{"date":f"2024-01-{i+1:02}","open":v,"high":v,"low":v,"close":v} for i,v in enumerate([10,15,12,22,20])]
-    record={"developing":True,"active_leg":"4","points":[{"date":bars[i]["date"],"price":bars[i]["close"]} for i in range(4)],
+    record={"developing":True,"active_leg":"4","points":[{"date":bars[i]["date"],"price":bars[i]["close"],"confirmed_at":bars[i]["date"]} for i in range(4)],
             "targets":[{"price":18},{"price":14}],"pattern":"推动浪进行中"}
     got=active_projection(record,bars)
     assert got["forecast_direction"]=="down" and got["invalidation"]==22
@@ -183,3 +183,26 @@ def test_manual_label_gate_uses_evaluated_holdout_by_theory_not_file_rows():
     counts["labeled_qfq_holdout_gann"]+=1
     assert manual_label_coverage(counts,2)["status"]=="minimum_met"
     assert manual_label_coverage({})["status"]=="insufficient_independent_labels"
+
+
+
+@pytest.mark.parametrize("direction,history,future,expected", [
+    ("up", [8, 9], [15, 12, 10, 9], 1),
+    ("up", [8, 9], [10, 15, 12, 9], 2),
+    ("down", [15, 14], [8, 10, 12, 13], 1),
+    ("down", [15, 14], [12, 8, 10, 13], 2),
+])
+def test_wave_duration_includes_first_two_future_bars(direction, history, future, expected):
+    from app.services.theory_forward_metrics import evaluate_wave_duration
+    def bars(values):
+        return [{"high": v, "low": v} for v in values]
+    item = {"direction": direction, "duration_reference": {
+        "min_remaining_bars": expected, "max_remaining_bars": expected}}
+    metric = Counter()
+    evaluate_wave_duration(item, bars(future), metric, history=bars(history))
+    assert metric["window_eligible"] == metric["window_hit"] == metric["window_reference"] == 1
+    assert metric["window_baseline_hit"] == int(expected == 1)
+    missing = Counter()
+    evaluate_wave_duration(item, bars(future), missing, history=[])
+    assert missing["window_outcome_unavailable"] == 1
+    assert missing["window_eligible"] == 0

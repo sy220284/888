@@ -222,7 +222,7 @@ def test_active_wave5_uses_completed_motive_rule(prices,target,valid):
     sign = 1 if prices[1] > prices[0] else -1
     bars=[_audit_bar(f"2025-01-{i+1:02}",p) for i,p in enumerate([*prices,prices[-1]+sign])]
     record={"developing":True,"active_leg":"5",
-            "points":[{"date":bar["date"],"price":bar["close"]} for bar in bars[:5]],
+            "points":[{"date":bar["date"],"price":bar["close"],"confirmed_at":bar["date"]} for bar in bars[:5]],
             "targets":[{"ratio":1,"price":target}]}
     assert (geometry("I",[*prices,target])["status"]!="invalid") is valid
     assert (active_projection(record,bars) is not None) is valid
