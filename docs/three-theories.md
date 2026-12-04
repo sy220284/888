@@ -37,6 +37,8 @@ tsp --session stock theories 002358.SZ --query anchor=2026-11-25 --query anchor_
 
 个股页缠论标签支持导入证据 JSON 和下载结果。CLI 使用 `tsp --session stock chan-strict --body @evidence.json --yes`。请求体为 `symbol`、`price_basis`（raw/qfq/hfq）、`source_version`、`as_of`（带偏移）、`trend_level`、`parent`、可选 `layers` 和 `force_method`（`structure_only` 或 `travel`）。`parent` 与每重 `layers` 元素均为 `{level, units}`。单元字段为 `move_id, direction, start_dt, end_dt, start_price, end_price, low, high, confirmed_dt`。时间均须携带时区，计算前统一到 UTC。截止之后按上游规则忽略后缀证据，报告保留四类裁定、最内层转折价与证据不足原因。行情级别与走势级别由各自契约管理。
 
+缠论自动分析的 `center_expansions` 只采用已完成且连续的线段，由中枢状态机按实际段索引取两中枢之间的连接段。两中枢直接相接时，只有被同一状态机认作后中枢首段的离开段可以取代中间段。证据不足时保留关系，返回 `expand_relation_missing_segment_evidence`，不给出扩张中枢；证据形成后固定在当时的边界，不随后续中枢延伸重写。
+
 ### 波浪子浪逐层校验
 
 对照 NexusHero 的候选搜索与 Vibe-Trading 的拐点确认。首版要求细一级相邻拐点恰好满足规定数量。现在在父浪固定的首尾内搜索符合规则的序列，拒绝跳过区间内会破坏浪段价格范围的极值，并向更细级别递归。详情可查看子浪端点、确认时刻和细分结论。逐层搜索全部合格内部拐点，先构建不跨越极值的合法浪段图，再按剩余浪段数量剪枝。价格形态、直接细分及更深层证据分别记录，最细粒度不足时不得把几何形态视为完整确认。当前递归验证覆盖推动浪、锯齿、平台、收敛和扩张三角的细分组合，几何候选保留与细分验证不同的状态。
