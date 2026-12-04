@@ -362,6 +362,11 @@ def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], b
         expected = (5, 3, 5, 3, 5)
     if expected is None or radius not in fine_by_radius:
         return []
+    # A developing structure has fewer legs than the completed pattern
+    # (a five-pivot developing impulse has four completed legs); only
+    # the legs that exist can be checked, each against the expected
+    # count of its own position in the completed pattern.
+    expected = expected[:len(points) - 1]
     if budget is None:
         budget = SearchBudget(60_000)
     if memo is None:
