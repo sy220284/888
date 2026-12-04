@@ -30,6 +30,7 @@ from app.indicators.chan_macd_evidence import MacdEvidence, consolidation_macd, 
 from app.indicators.chan_strokes import advance_stroke
 from app.indicators.chan_center_exit import center_transitions, observe_center_exits
 from app.indicators.chan_compiled import compiled_prefixes
+from app.indicators.chan_genealogy import reconcile_upper_centers, point_genealogy
 
 
 def _segment_id(segment):
@@ -202,7 +203,9 @@ def analyze_movement_levels(base, inputs, max_levels=8):
         lower_levels.append((level, units))
         completed = confirm_level_up(units, as_of, next_level)
         row["consolidation_macd"] = consolidation_macd(units, completed, macd)
+        row["point_genealogy"] = point_genealogy(row["next_level_points"])
         units = completed
+    reconcile_upper_centers(levels)
     return levels
 
 

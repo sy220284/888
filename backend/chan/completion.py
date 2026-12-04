@@ -16,7 +16,8 @@ from collections import namedtuple
 import json
 
 from chan.bars import _bar_time
-from chan.recurse import level_up
+from chan.recurse import _level_up_traced
+from functools import lru_cache
 from chan.second import ConfirmedMove, _price, _text, _time
 
 
@@ -143,6 +144,19 @@ def _validate_type(unit):
         raise ValueError('组成单元须包含在确认证据中')
 
 
+_FrozenPartition = namedtuple("_FrozenPartition", "kind complete direction start_dt end_dt high low seg_start seg_end centers")
+
+
+@lru_cache(maxsize=256)
+def confirmed_partition(prefix):
+    """Share immutable exact-prefix partitions across completion and lineage."""
+    moves, traces = _level_up_traced(prefix)
+    return (tuple(_FrozenPartition(m.kind, m.complete, m.direction, m.start_dt, m.end_dt,
+                                  m.high, m.low, m.seg_start, m.seg_end, tuple(m.centers))
+                  for m in moves),
+            tuple(tuple(tuple(span) for span in trace) for trace in traces))
+
+
 def confirm_level_up(units, as_of, next_level):
     """已确认次级类型按实际到达前缀升一级, 返回ConfirmedMoveType列表。
 
@@ -158,7 +172,7 @@ def confirm_level_up(units, as_of, next_level):
     残段不升为确认结果。内部逐到达批重算并检查完成项没有修订或撤销。
     初次确认时间取完成证据到达时刻, 即使晚于所有组成单元。复杂度
     为O(n²)最坏时间, 输入应是走势类型序列, 不是逐笔原始行情。
-    无跨调用缓存; 修订历史输入时须使用独立输入版本, 不能混淆身份。
+    精确冻结前缀可复用分区; 修订输入改变缓存键, 不混淆身份。
     """
     visible, time_kind = _visible_units(units, as_of, next_level)
     frozen, records = {}, {}
@@ -167,7 +181,7 @@ def confirm_level_up(units, as_of, next_level):
             continue  # 同一到达时刻整批处理, 不按任意列表位置制造确认时刻。
         prefix = visible[:stop]
         current = {}
-        for move in level_up(prefix):
+        for move in confirmed_partition(tuple(prefix))[0]:
             if not move.complete:
                 continue  # 无中枢残段和未完成尾部均不作次级完成证据。
             first, last = prefix[move.seg_start], prefix[move.seg_end]

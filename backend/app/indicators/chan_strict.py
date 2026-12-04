@@ -24,6 +24,7 @@ from chan import (
 )
 from app.indicators.chan_macd_evidence import MacdEvidence, SCOPE, consolidation_macd, macd_scan_payload, nested_macd, scan_macd
 from app.indicators.chan_center_exit import center_transitions, observe_center_exits
+from app.indicators.chan_genealogy import point_genealogy
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 Level = Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[\w-]+$")]
@@ -199,6 +200,7 @@ def analyze_strict_chan(request: StrictChanRequest) -> dict:
         "consolidation_macd": consolidation_macd(units, completed, macd) if macd else [],
         "center_exit_evidence": observe_center_exits(units, as_of, request.trend_level, lineage),
         "turns": turns, "first_scan": first_scan, "point_chain": point_chain, "rounds": rounds,
+        "point_genealogy": point_genealogy(point_chain),
         "point_chain_input_status": point_chain_input_status,
         "zhongyin": phase,
         "symbol": request.symbol, "price_basis": request.price_basis,

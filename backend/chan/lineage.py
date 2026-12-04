@@ -68,8 +68,8 @@ from collections import namedtuple
 from typing import Any, List, Optional
 
 from chan._intervals import _range3
-from chan.completion import _visible_units
-from chan.recurse import _level_up_traced, _unit_dir
+from chan.completion import _visible_units, confirmed_partition
+from chan.recurse import _unit_dir
 from chan.second import _text
 from chan.strict import _identity
 
@@ -234,7 +234,7 @@ def track_center_lineage(units, as_of, next_level, upper_level=None):
                 visible[stop - 1].confirmed_dt == visible[stop].confirmed_dt:
             continue  # 同一到达时刻整批处理, 不虚构批内不同到达时间。
         batch_dt = visible[stop - 1].confirmed_dt
-        _, traces = _level_up_traced(visible[:stop])
+        _, traces = confirmed_partition(tuple(visible[:stop]))
         batch = []  # type: List[CenterEvent]
         for spans in traces:
             for start, formed_idx, ext in spans:
