@@ -4,7 +4,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import multiprocessing as mp
-import os
 from types import SimpleNamespace
 
 import polars as pl
@@ -199,8 +198,8 @@ def _worker_count(size, requested=None):
         return min(size, requested)
     if size < 32:
         return 1
-    from app.services.memory_budget import memory_budget
-    cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+    from app.services.memory_budget import memory_budget, effective_cpu_count
+    cpu = effective_cpu_count()
     # Preserve a GiB for the server; budget 768 MiB per numerical worker.
     memory_slots = max(1, (memory_budget().available_bytes - 1024**3) // (768 * 1024**2))
     return max(1, min(cpu, memory_slots, 8, (size + 7) // 8))

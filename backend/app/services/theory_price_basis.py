@@ -56,24 +56,25 @@ def project_prices_batch(inputs, cutoff, mode):
     for symbol, (rows, events) in inputs.items():
         try:
             records, meta, total = _factor_evidence(rows, events, symbol, cutoff, mode)
-        except TheoryInputError as exc:
+            if not rows:
+                results[symbol] = (rows, meta)
+                continue
+            frame = pl.DataFrame({"symbol": [symbol] * len(rows),
+                                  "date": [row["date"] for row in rows],
+                                  **{key: [row[key] for row in rows] for key in (*OHLC, "volume")}})
+            adjusted = _apply_adj_factor(frame, pl.DataFrame(records))
+            if mode == "hfq":
+                adjusted = adjusted.with_columns([pl.col(key) * total for key in OHLC])
+            adjusted = adjusted.select("date", *OHLC, "volume")
+            valid = pl.all_horizontal(*(pl.col(key).is_finite() & (pl.col(key) > 0) for key in OHLC))
+            if not adjusted.select(valid.fill_null(False).all()).item():
+                raise TheoryInputError("复权价格超出有效范围")
+            results[symbol] = (adjusted.to_dicts(), meta)
+        except MemoryError:
+            raise
+        except Exception as exc:
+            # Return typed security-specific errors to the caller; never discard them.
             errors[symbol] = exc
-            continue
-        if not rows:
-            results[symbol] = (rows, meta)
-            continue
-        frame = pl.DataFrame({"symbol": [symbol] * len(rows),
-                                "date": [row["date"] for row in rows],
-                                **{key: [row[key] for row in rows] for key in (*OHLC, "volume")}})
-        adjusted = _apply_adj_factor(frame, pl.DataFrame(records))
-        if mode == "hfq":
-            adjusted = adjusted.with_columns([pl.col(key) * total for key in OHLC])
-        adjusted = adjusted.select("date", *OHLC, "volume")
-        valid = pl.all_horizontal(*(pl.col(key).is_finite() & (pl.col(key) > 0) for key in OHLC))
-        if not adjusted.select(valid.fill_null(False).all()).item():
-            errors[symbol] = TheoryInputError("复权价格超出有效范围")
-            continue
-        results[symbol] = (adjusted.to_dicts(), meta)
     return results, errors
 
 

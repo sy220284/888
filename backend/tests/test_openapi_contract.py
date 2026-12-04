@@ -82,6 +82,7 @@ EXPECTED_OPEN_ENDPOINTS: set[str] = {
     "POST /api/screener/run_preset",
     "GET /api/screener/strategies",
     "POST /api/screener/theory-screen",
+    "GET /api/screener/theory-screen/published",
     "GET /api/screener/theory-screen/{task_id}",
     "POST /api/screener/theory-screen/{task_id}/cancel",
     "GET /api/strategies",
