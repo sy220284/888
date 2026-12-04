@@ -16,6 +16,15 @@ def active_projection(record, bars, post_bars=()):
     axis={b["date"]:i for i,b in enumerate(bars)}
     points=record["points"]
     positions=[axis[p["date"]] for p in points]
+    # A pivot is only usable once confirmed. Records built from
+    # confirmed_pivots always carry confirmed_at; reject any point whose
+    # confirmation falls beyond the supplied bars instead of projecting
+    # from a not-yet-knowable endpoint.
+    confirm_positions=[axis[p["confirmed_at"]] if p.get("confirmed_at") in axis else pos
+                       for p,pos in zip(points,positions)]
+    if any(c>len(bars)-1 for c in confirm_positions):
+        return None
+    known_from=max(confirm_positions)
     prices=[float(p["price"]) for p in points]
     orientation=1 if prices[1]>prices[0] else -1
     p=[v*orientation for v in prices]
@@ -60,13 +69,16 @@ def active_projection(record, bars, post_bars=()):
     if not targets:
         return None
     comparable=positions[1]-positions[0] if leg in ("3","5","C") else positions[2]-positions[1]
-    elapsed=len(bars)-1-positions[-1]
+    # Elapsed time runs from when the last pivot became knowable, not from
+    # the pivot bar itself; the confirmation lag is not projection time.
+    elapsed=len(bars)-1-max(positions[-1],known_from)
     duration={"basis":"previous_comparable_leg_0.618_1.618_guideline",
               "elapsed_closed_bars":elapsed,"min_remaining_bars":max(1,ceil(comparable*.618)-elapsed),
               "max_remaining_bars":max(0,ceil(comparable*1.618)-elapsed)}
     if duration["max_remaining_bars"]<duration["min_remaining_bars"]:
         duration=None
-    return {**record,"forecast_direction":"up" if direction==1 else "down",
+    return {**record,"known_from":points[-1].get("confirmed_at",points[-1]["date"]),
+            "forecast_direction":"up" if direction==1 else "down",
             "targets":targets,"invalidation":invalid,"structural_boundary":prices[1] if leg=="4" else None,
             "observed_close":close,"duration_reference":duration,"forecast_status":"active_conditional",
             "forecast_scope":"confirmed_pivot_active_leg_not_probability"}

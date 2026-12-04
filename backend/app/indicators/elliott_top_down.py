@@ -22,7 +22,9 @@ def derive_context(candidate: dict, period: str) -> dict | None:
     bounds = [last["price"], *targets]
     if candidate.get("invalidation") is not None:
         bounds.append(candidate["invalidation"])
-    begin = date.fromisoformat(last["date"])
+    # The parent leg is only knowable at its confirmation date, not at the
+    # pivot bar itself; a finer candidate confirmed earlier cannot be its child.
+    begin = date.fromisoformat(last.get("confirmed_at") or last["date"])
     if period == "month":
         begin = begin.replace(day=1)
     elif period == "week":
@@ -43,6 +45,9 @@ def constrain_candidates(context: dict, candidates: list[dict]) -> tuple[list[di
     for index, candidate in enumerate(candidates):
         points = candidate["points"]
         if len(points) < 2 or points[-1]["date"] < context["earliest_start"]:
+            continue
+        confirmed = points[-1].get("confirmed_at")
+        if confirmed is not None and confirmed < context["earliest_start"]:
             continue
         start, end = points[0]["price"], points[-1]["price"]
         direction = candidate.get("forecast_direction") or ("up" if end > start else "down" if end < start else None)

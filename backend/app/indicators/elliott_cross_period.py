@@ -9,6 +9,16 @@ from app.indicators.elliott_grammar import child_templates, compound_identity, p
 from app.indicators.theory_search_budget import SearchBudget
 
 
+def _price_eq(a, b):
+    """Endpoint price equality tolerant of float dust only.
+
+    Prices are tick-quantized upstream; coarse aggregates and daily rows can
+    still differ by binary float dust after adjustment projection. Anything
+    beyond dust is a genuinely different price and must not match.
+    """
+    return abs(a - b) <= max(1e-9, 1e-9 * max(abs(a), abs(b)))
+
+
 def bucket(day, period):
     if period == "month":
         return day.year, day.month
@@ -32,7 +42,7 @@ def source_endpoints(parent, period, daily_bars, *, groups=None):
         rows = groups.get(bucket(date.fromisoformat(point["date"]), period), [])
         neighbor = points[i+1] if i == 0 else points[i-1]
         key = "high" if point["price"] > neighbor["price"] else "low"
-        matches = [row for row in rows if row[key] == point["price"]]
+        matches = [row for row in rows if _price_eq(row[key], point["price"])]
         mapped.append({"period_date": point["date"], "price": point["price"], "extreme": key,
                        "period_confirmed_at": point.get("confirmed_at", parent["confirmed_at"]),
                        "date": matches[0]["date"] if len(matches)==1 else None,
@@ -300,10 +310,10 @@ def reconcile_month_through_weeks(candidates, daily_bars, weekly_bars, budget=24
                 continue
             key = bucket(date.fromisoformat(source), "week")
             group = weekly.get(key)
-            points = [row["date"] for row in daily_by_week[key] if row[point["extreme"]] == point["price"]]
+            points = [row["date"] for row in daily_by_week[key] if _price_eq(row[point["extreme"]], point["price"])]
             if group is None:
                 point.update(date=None, status="weekly_history_unavailable")
-            elif group[point["extreme"]] != point["price"]:
+            elif not _price_eq(group[point["extreme"]], point["price"]):
                 point.update(date=None, status="weekly_extreme_mismatch")
             elif len(points) != 1:
                 point.update(date=None, status="ambiguous_weekly_extreme")
