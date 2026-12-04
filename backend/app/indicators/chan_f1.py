@@ -236,8 +236,8 @@ def _reference_structure_prefixes(raw, standard, *, changed_only=False):
             yield index, list(strokes)
 
 
-def _structure_prefixes(raw, standard, *, changed_only=False):
-    yield from compiled_prefixes(raw, standard, changed_only=changed_only)
+def _structure_prefixes(raw, standard, *, changed_only=False, first=0):
+    yield from compiled_prefixes(raw, standard, changed_only=changed_only, first=first)
 
 
 def _prefix_digest(inputs):
@@ -293,9 +293,7 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
             encoded = records
             yield inputs[i]["dt"], segments
         if count < len(raw):
-            for i, strokes in _structure_prefixes(raw, bi_standard, changed_only=True):
-                if i < count:
-                    continue
+            for i, strokes in _structure_prefixes(raw, bi_standard, changed_only=True, first=count):
                 visible = strokes[:-1]
                 signature = tuple((b.direction, b.start_index, b.end_index, b.start_dt, b.end_dt,
                                    b.start_value, b.end_value, b.low, b.high) for b in visible)

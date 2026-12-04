@@ -12,7 +12,7 @@ from tivelo_backtest.research.matrix_features import njit
 
 
 @njit(cache=True, nogil=True)
-def _stroke_events(high, low, ma, standard):
+def _stroke_events(high, low, ma, standard, first):
     n = len(high)
     gh = np.empty(n)
     gl = np.empty(n)
@@ -31,6 +31,7 @@ def _stroke_events(high, low, ma, standard):
     ends = np.empty(n, np.int64)
     # Delta: retained prefix, resulting length, up to 3 changed strokes.
     delta = np.full((n, 8), -1, np.int64)
+    seed = np.empty((0, 2), np.int64)
     ng = nf = ne = count = 0
     for i in range(n):
         h, l = high[i], low[i]
@@ -107,17 +108,20 @@ def _stroke_events(high, low, ma, standard):
                 cp[nf,2], cp[nf,3] = starts[count-1], ends[count-1]
         # A stable prefix can only retain all strokes except its trailing BI.
         # Two reprocessed fractals can append at most two more BIs.
-        if count != old_count or offset < count:
+        if i == first - 1:
+            seed = np.empty((count, 2), np.int64)
+            seed[:, 0], seed[:, 1] = starts[:count], ends[:count]
+        if i >= first and (count != old_count or offset < count):
             if count-offset > 3:
                 raise ValueError("unexpected Chan tail width")
             delta[i,0], delta[i,1] = offset, count
             for k in range(offset,count):
                 delta[i,2+2*(k-offset)] = starts[k]
                 delta[i,3+2*(k-offset)] = ends[k]
-    return meta[:ne], values[:ne], delta
+    return meta[:ne], values[:ne], delta[first:], seed
 
 
-def compiled_prefixes(raw, standard, *, changed_only=False):
+def compiled_prefixes(raw, standard, *, changed_only=False, first=0):
     if standard not in ("81", "106", "2007-09-18"):
         raise ValueError("unsupported stroke standard")
     if not raw:
@@ -125,7 +129,7 @@ def compiled_prefixes(raw, standard, *, changed_only=False):
     high = np.asarray([b["high"] for b in raw], dtype=np.float64)
     low = np.asarray([b["low"] for b in raw], dtype=np.float64)
     ma = np.asarray(sma_series([b["close"] for b in raw],5), dtype=np.float64) if standard == "106" else np.empty(0)
-    meta, values, delta = _stroke_events(high,low,ma,2007 if standard == "2007-09-18" else int(standard))
+    meta, values, delta, seed = _stroke_events(high, low, ma, 2007 if standard == "2007-09-18" else int(standard), first)
     objects = {}
     def fractal(e):
         if e not in objects:
@@ -134,20 +138,29 @@ def compiled_prefixes(raw, standard, *, changed_only=False):
                             float(values[e,0]), float(values[e,1]), int(j),
                             list(range(first,end+1)))
         return objects[e]
-    strokes = []
-    signature = ()
-    for i, row in enumerate(delta):
+    def stroke(start, end):
+        a, b = fractal(start), fractal(end)
+        return BI("up" if b.kind == "top" else "down", a, b, a.bar_index, b.bar_index)
+
+    def visible_signature():
+        return tuple((b.start_index, b.end_index, b.start_dt, b.end_dt, b.start_value, b.end_value)
+                     for b in strokes[:-1])
+
+    strokes = [stroke(start, end) for start, end in seed]
+    signature = visible_signature()
+    for i, row in enumerate(delta, first):
         offset, count = row[:2]
+        previous_visible = max(0, len(strokes) - 1)
         if offset >= 0:
             del strokes[offset:]
             for k in range(count-offset):
-                a,b = fractal(row[2+2*k]),fractal(row[3+2*k])
-                strokes.append(BI("up" if b.kind == "top" else "down",a,b,a.bar_index,b.bar_index))
+                strokes.append(stroke(row[2+2*k], row[3+2*k]))
         if not changed_only:
             yield list(strokes)
             continue
-        visible = tuple((b.start_index,b.end_index,b.start_dt,b.end_dt,b.start_value,b.end_value)
-                        for b in strokes[:-1])
+        visible = signature
+        if offset >= 0 and (offset < previous_visible or max(0, count - 1) != previous_visible):
+            visible = visible_signature()
         if visible != signature or i == len(raw)-1:
             signature = visible
             yield i,list(strokes)

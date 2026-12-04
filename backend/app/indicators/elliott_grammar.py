@@ -4,11 +4,11 @@ Rule validation is independent of candidate generation. Partition search
 memoizes interval/family states (NexusHero WaveGrammarParser approach).
 The root is conditional until its parent position is supplied.
 """
-from fractions import Fraction
-from math import lcm
 from bisect import bisect_left, bisect_right
+from fractions import Fraction
 from functools import lru_cache
-from itertools import product, pairwise
+from itertools import pairwise, product
+from math import lcm
 
 from app.indicators.elliott_guidelines import guideline_score
 
@@ -42,6 +42,9 @@ def child_templates(kind, count, final=True):
         return [tuple(action if i % 2 == 0 else R if i == count-2 else NO_T
                       for i in range(count-1))+(last,)]
     return []
+
+
+_GEOMETRY_LEGS = {kind: tuple(n for n in (3, 5) if child_templates(kind, n)) for kind in FAMILIES}
 
 
 def valid_children(kind, children, final=True):
@@ -89,6 +92,10 @@ def _price_fraction(text):
     return Fraction(text)
 
 
+def _exact_price(value):
+    return value if isinstance(value, Fraction) else _price_fraction(str(value))
+
+
 def geometry(kind, prices, times=None, extrema=None):
     """Reuse immutable geometry subproblems across overlapping wave searches.
 
@@ -96,13 +103,12 @@ def geometry(kind, prices, times=None, extrema=None):
     still enumerates candidates in exactly the same order and charges every
     candidate against its own search budget.
     """
-    def exact(value):
-        return value if isinstance(value,Fraction) else _price_fraction(str(value))
-    points = tuple(exact(p) for p in prices)
+    points = tuple(_exact_price(p) for p in prices)
     axis = tuple(times) if times is not None else None
     if axis:
         axis = tuple(t-axis[0] for t in axis)
-    ranges = tuple(tuple(exact(p) for p in pair) for pair in extrema) if extrema is not None else None
+    ranges = (tuple(tuple(sorted(_exact_price(p) for p in pair)) for pair in extrema)
+              if extrema is not None else None)
     # A canonical integer grid is exact and avoids repeatedly hashing rational
     # numbers in the shared memo. Uniform positive scaling preserves every rule.
     scale = lcm(*(p.denominator for p in points), *(p.denominator for pair in (ranges or ()) for p in pair))
@@ -115,15 +121,9 @@ def geometry(kind, prices, times=None, extrema=None):
 @lru_cache(maxsize=8192)
 def _geometry_cached(kind, prices, times=None, extrema=None):
     """Exact price ratios and line intersections, with explicit interval extrema."""
-    def exact(value):
-        return value if isinstance(value, Fraction) else Fraction(str(value))
-
-    # Public geometry supplies canonical integer prices and extrema.
     p = prices
-    def scaled(x):
-        return x
     n = len(p)-1
-    if not child_templates(kind,n) or any(x <= 0 for x in p):
+    if n not in _GEOMETRY_LEGS.get(kind, ()) or any(x <= 0 for x in p):
         return {"status":"invalid","reason":"shape_length_or_price"}
     t = tuple(range(len(p))) if times is None else tuple(times)
     if len(t) != len(p) or any(a >= b for a,b in pairwise(t)):
@@ -133,11 +133,12 @@ def _geometry_cached(kind, prices, times=None, extrema=None):
     lengths = tuple((b-a)*(1 if i%2==0 else -1) for i,(a,b) in enumerate(pairwise(q)))
     if any(x <= 0 for x in lengths):
         return {"status":"invalid","reason":"direction_order"}
-    ranges = [tuple(sorted((a,b))) for a,b in pairwise(q)]
-    if extrema is not None:
+    if extrema is None:
+        ranges = [tuple(sorted((a,b))) for a,b in pairwise(q)]
+    else:
         if len(extrema)!=n:
             raise ValueError("每段均须提供极值")
-        ranges = [tuple(sorted((sign*scaled(lo), sign*scaled(hi)))) for lo,hi in extrema]
+        ranges = extrema if sign > 0 else tuple((-hi, -lo) for lo, hi in extrema)
         if any(lo>min(a,b) or hi<max(a,b) for (lo,hi),(a,b) in zip(ranges,pairwise(q),strict=True)):
             raise ValueError("区间极值必须覆盖端点")
     lo = [x[0] for x in ranges]
@@ -298,7 +299,16 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                     pivots = []
     from app.indicators.theory_compute import price_axis
     axis = price_axis(bars)
-    exact_prices = tuple(Fraction(str(p.price)) for p in pivots)
+    exact_prices = tuple(_exact_price(p.price) for p in pivots)
+    # Normalize once per price axis, then convert each pivot and interval only
+    # once. Arbitrary-width integers preserve the decimal hard-rule boundaries.
+    scale = lcm(axis.decimal_scale, *(p.denominator for p in exact_prices)) if len(pivots) >= 4 else 1
+
+    def units(price):
+        return price.numerator * (scale // price.denominator)
+
+    prices = tuple(units(p) for p in exact_prices)
+    bar_indices = tuple(p.index for p in pivots)
     exhausted=False
     def node(kind, indices, result, children):
         points=[pivots[i] for i in indices]
@@ -328,9 +338,17 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         # Only interior bars count; endpoint bars contribute the selected
         # extremum, not their unordered opposite extremum.
         if y.index-x.index <= 1:
-            return Fraction(str(min(x.price,y.price))), Fraction(str(max(x.price,y.price)))
+            return min(prices[a], prices[b]), max(prices[a], prices[b])
         lo, hi = axis.interval(x.index+1,y.index-1)
-        return Fraction(str(min(x.price,y.price,lo))), Fraction(str(max(x.price,y.price,hi)))
+        return (min(prices[a], prices[b], units(_exact_price(lo))),
+                max(prices[a], prices[b], units(_exact_price(hi))))
+
+    def check_geometry(kind, indices):
+        start = bar_indices[indices[0]]
+        return _geometry_cached(kind, tuple(prices[i] for i in indices),
+                                tuple(bar_indices[i] - start for i in indices),
+                                tuple(interval(a, b) for a, b in pairwise(indices)))
+
     def partitions(a,b,n,min_leg):
         if n==1:
             if b-a>=min_leg and (b-a)%2==1:
@@ -378,9 +396,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                     exhausted=True
                     return kept()
                 examined+=1
-                pts=[pivots[i] for i in indices]
-                result=geometry(kind, [exact_prices[i] for i in indices], [x.index for x in pts],
-                                [interval(x,y) for x,y in pairwise(indices)])
+                result=check_geometry(kind, indices)
                 if result["status"]=="invalid":
                     continue
                 if b-a==count:

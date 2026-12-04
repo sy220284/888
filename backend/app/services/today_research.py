@@ -23,7 +23,9 @@ def closed_through(now: datetime) -> date:
     return now.date() - timedelta(days=int(now.time() < CLOSE_READY))
 
 
-@lru_cache(maxsize=12)
+# Three venues with up to 26 years per analysis must not evict all published
+# calendars on each scan of long histories with partially published coverage.
+@lru_cache(maxsize=96)
 def calendar_days(venue: str, year: int):
     for preset in installed_calendar_presets():
         if any(item.venue_id == venue and item.year == year for item in preset.contents.years):

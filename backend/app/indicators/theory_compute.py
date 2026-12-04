@@ -8,6 +8,8 @@ would change equal extremes and exact Elliott hard rules.
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
+from decimal import Decimal
+from functools import cached_property
 
 import numpy as np
 import polars as pl
@@ -110,6 +112,14 @@ class PriceAxis:
         self._extrema = None
         self.batch = None
         self.column = None
+
+    @cached_property
+    def decimal_scale(self):
+        # Geometry compares the same decimal prices used by its public rules.
+        # All interval extrema come from one of these two binary64 columns.
+        digits = max((max(0, -Decimal(str(float(price))).as_tuple().exponent)
+                      for side in (self.high, self.low) for price in side if np.isfinite(price)), default=0)
+        return 10**digits
 
     def _compute(self, name, params, fn):
         if self.cache is None:

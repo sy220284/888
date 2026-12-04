@@ -3,10 +3,11 @@ import argparse
 import hashlib
 import json
 from bisect import bisect_left
-from datetime import datetime,time
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from statistics import median
-from time import perf_counter
+from tempfile import TemporaryDirectory
+from time import perf_counter, sleep
 
 import polars as pl
 
@@ -95,13 +96,147 @@ def merge(args):
     Path(args.output).write_text(json.dumps(result,ensure_ascii=False,indent=2))
     print(json.dumps(result,ensure_ascii=False,indent=2))
     if differences or screen_differences: raise SystemExit(1)
-if __name__=="__main__":
+
+
+def production_sample(archive, previous, cutoff):
+    """Pick 50 stocks and two separate query probes per exchange."""
+    from app.services.theory_archive import archive_symbol
+
+    selected, probes, histories = [], [], {}
+    for exchange in ("SH", "SZ", "BJ"):
+        candidates = sorted(
+            (symbol for symbol, spans in archive.instruments.items()
+             if symbol.startswith(exchange) and any(a <= previous and cutoff <= b for a, b in spans)),
+            key=lambda symbol: digest(["native-screen-v1", symbol]),
+        )
+        members = []
+        for symbol in candidates:
+            rows, events = archive.load(symbol)
+            if len(rows) < 121 or [row["date"] for row in rows[-2:]] != [previous, cutoff]:
+                continue
+            code = archive_symbol(symbol)
+            histories[code] = rows, events
+            members.append(code)
+            if len(members) == 52:
+                break
+        if len(members) != 52:
+            raise ValueError(f"{exchange} 缺少符合相邻交易日条件的标的")
+        selected.extend(members[:50])
+        probes.extend(members[50:])
+    return selected, probes, histories
+
+
+def materialize_history(root, histories, start):
+    """Load the fixed replay into the same date partitions as the workbench."""
+    daily = pl.DataFrame([{"symbol": symbol, **row} for symbol, (rows, _) in histories.items()
+                         for row in rows if row["date"] >= start])
+    for (day,), frame in daily.partition_by("date", as_dict=True).items():
+        directory = root / "kline_daily" / f"date={day.isoformat()}"
+        directory.mkdir(parents=True, exist_ok=True)
+        frame.write_parquet(directory / "part.parquet")
+    factors = pl.DataFrame([{"symbol": symbol, **event} for symbol, (_, events) in histories.items()
+                            for event in events])
+    factors.write_parquet(root / "adj_factor" / "all.parquet")
+
+
+def measure_screen(repo, symbols, cutoff):
+    from app.services.theory_screener import TheoryScreenRequest, result, submit
+
+    request = TheoryScreenRequest(as_of=cutoff, symbols=symbols)
+    started = perf_counter()
+    task_id = submit(repo, request, lambda: None)["task_id"]
+    while True:
+        snapshot = result(repo, task_id)
+        if snapshot is None:
+            raise RuntimeError("三理论选股任务在完成前消失")
+        if snapshot["done"]:
+            break
+        if perf_counter() - started > 900:
+            raise TimeoutError("三理论选股超过 15 分钟")
+        sleep(0.01)
+    elapsed = perf_counter() - started
+    rows = snapshot["rows"]
+    if not snapshot["complete"] or snapshot["errors"] or snapshot["absent"] or [row["symbol"] for row in rows] != symbols:
+        raise RuntimeError(f"选股验收失败 {snapshot['error']}, {snapshot['errors']}, {snapshot['absent']}")
+    return elapsed, rows
+
+
+def production(args):
+    """Measure user-visible wall time and a genuinely advanced close date."""
+    from app.repository import DataStore, KlineRepository
+    from app.services import three_theories
+    from app.services.theory_archive import Archive, ReplayRepo
+    from app.services.theory_checkpoints import _SWING_LOCK, _SWINGS
+    from app.services.theory_market_benchmark import TZ
+    from app.services.three_theories import analyze_three_theories
+
+    archive = Archive(args.data)
+    previous, cutoff = archive.sessions[-2:]
+    symbols, probes, histories = production_sample(archive, previous, cutoff)
+
+    def analyze(repo, symbol, day):
+        return analyze_three_theories(repo, symbol, "day", datetime.combine(day, time(16), TZ), day, price_basis="qfq")
+
+    def timed(repo, symbol, day):
+        start = perf_counter()
+        value = analyze(repo, symbol, day)
+        return perf_counter() - start, value
+
+    with TemporaryDirectory(prefix="theory-native-benchmark-") as tmp:
+        root = Path(tmp)
+        store = DataStore(root, defer_database=True)
+        materialize_history(root, histories, (previous - timedelta(days=9000)).replace(day=1))
+        repo = KlineRepository(store)
+        # No selected security or cache entry is shared between individual
+        # query probes and the first full screening task.
+        cold = [timed(repo, symbol, previous)[0] for symbol in probes]
+        append = [timed(repo, symbol, cutoff) for symbol in probes]
+        cold_scan, first_rows = measure_screen(repo, symbols, previous)
+        append_scan, next_rows = measure_screen(repo, symbols, cutoff)
+        store.close()
+
+    # Rebuild the six updated charts without the durable checkpoints or cached
+    # result, then compare the complete evidence, including confirmation dates.
+    three_theories._ANALYSIS_WORK.clear()
+    three_theories._CHART_WORK.clear()
+    three_theories._F1_WORK.clear()
+    with _SWING_LOCK:
+        _SWINGS.clear()
+    differences = [symbol for symbol, (_, value) in zip(probes, append, strict=True)
+                   if digest(value) != digest(analyze(ReplayRepo(symbol, *histories[symbol], cutoff), symbol, cutoff))]
+
+    def target(seconds, budget):
+        return {"elapsed_ms": round(seconds * 1000, 2), "budget_ms": budget, "met": seconds * 1000 <= budget}
+
+    summary = {
+        "previous_close": previous.isoformat(), "next_close": cutoff.isoformat(),
+        "selected_symbols": len(symbols), "sample_sha256": digest(symbols), "query_probes": probes,
+        "cold_day_query_median": target(median(cold), 200),
+        "next_bar_day_query_median": target(median(t for t, _ in append), 20),
+        "cold_market_screen": target(cold_scan, 10000),
+        "next_bar_market_screen_ms": round(append_scan * 1000, 2),
+        "first_screen_sha256": digest(first_rows), "next_screen_sha256": digest(next_rows),
+        "next_bar_full_mismatches": differences,
+    }
+    Path(args.output).write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    if differences:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
     parser=argparse.ArgumentParser()
     sub=parser.add_subparsers(dest="action",required=True)
     p=sub.add_parser("run")
-    for arg in ("data","mode","output"): p.add_argument("--"+arg,required=True)
-    p.add_argument("--shard",type=int,required=True);p.add_argument("--shards",type=int,default=15)
+    for arg in ("data", "mode", "output"):
+        p.add_argument("--" + arg, required=True)
+    p.add_argument("--shard", type=int, required=True)
+    p.add_argument("--shards", type=int, default=15)
     p=sub.add_parser("merge")
-    for arg in ("baseline","current","output"): p.add_argument("--"+arg,required=True)
+    for arg in ("baseline", "current", "output"):
+        p.add_argument("--" + arg, required=True)
+    p = sub.add_parser("production")
+    p.add_argument("--data", required=True)
+    p.add_argument("--output", required=True)
     args=parser.parse_args()
-    (run if args.action=="run" else merge)(args)
+    {"run": run, "merge": merge, "production": production}[args.action](args)

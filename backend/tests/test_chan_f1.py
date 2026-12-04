@@ -207,3 +207,20 @@ def test_persistent_f1_append_and_revision(tmp_path, monkeypatch):
         revised[10]["volume"] = 2000.
         assert daily_f1_checkpoint(repo, "600000.SH", "qfq", revised, standard) == chan_f1.analyze_f1(revised, standard)
         assert daily_f1_checkpoint(repo, "600000.SH", "qfq", revised[1:], standard) == chan_f1.analyze_f1(revised[1:], standard)
+
+
+def test_compiled_f1_resume_reproduces_visible_changes_at_checkpoint():
+    from math import sin
+
+    from app.indicators.chan_compiled import compiled_prefixes
+
+    rows = [{"dt": datetime(2020, 1, 1) + timedelta(days=i), "close": price,
+             "high": price + 0.4, "low": price - 0.2}
+            for i in range(95) for price in [20 + 5 * sin(i / 5) + i / 20]]
+    for standard in ("81", "106", "2007-09-18"):
+        full = list(compiled_prefixes(rows, standard, changed_only=True))
+        for first in (1, 16, 49, 80, len(rows) - 1):
+            resumed = list(compiled_prefixes(rows, standard, changed_only=True, first=first))
+            assert [(i, [b.to_dict() for b in strokes]) for i, strokes in resumed] == [
+                (i, [b.to_dict() for b in strokes]) for i, strokes in full if i >= first
+            ]
