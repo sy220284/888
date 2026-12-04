@@ -286,3 +286,17 @@ def test_branch_and_bound_retains_exact_finite_budget_outputs(monkeypatch):
     monkeypatch.setattr(grammar, "_partition_prefix_possible", lambda *args: True)
     reference = [[grammar.parse_wave_grammar(bars,budget=n) for n in budgets] for bars in fixtures]
     assert optimized == reference
+
+
+def test_short_decimal_pivot_lattice_preserves_insufficient_evidence():
+    from app.indicators.elliott import Pivot
+    from app.indicators.elliott_grammar import parse_wave_grammar
+
+    bars = [{"date": f"2025-01-{i+1:02d}", "high": p+.1, "low": p-.1, "close": p}
+            for i,p in enumerate([10.123, 11.456, 9.789, 12.123, 10.456])]
+    lattice = [Pivot(1, bars[1]["high"], True, 2), Pivot(2, bars[2]["low"], False, 3)]
+    for n in (0, 1, 2):
+        result = parse_wave_grammar(bars, confirmed_lattice=lattice[:n])
+        assert result["pivot_count"] == n
+        assert not result["candidates"]
+        assert result["partitions_examined"] == 0

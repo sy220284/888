@@ -481,7 +481,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     exact_prices = tuple(_exact_price(p.price) for p in pivots)
     # Normalize once per price axis, then convert each pivot and interval only
     # once. Arbitrary-width integers preserve the decimal hard-rule boundaries.
-    scale = lcm(axis.decimal_scale, *(p.denominator for p in exact_prices)) if len(pivots) >= 4 else 1
+    scale = lcm(axis.decimal_scale if len(pivots) >= 4 else 1, *(p.denominator for p in exact_prices))
 
     def units(price):
         return _grid_price(scale, price)
