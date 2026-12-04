@@ -1,0 +1,60 @@
+import { describe, expect, it } from 'vitest'
+import {
+  coverageName, directionName, elliottDegreeName, elliottFamilyName, elliottGrammarStatusName,
+  elliottSubtypeName, extensionRelationName, forecastMethodName, periodName, priceBasisName,
+  throwOverStatusName, waveDegreeName,
+} from './theoryLabels'
+
+describe('theoryLabels 共享与波浪文案', () => {
+  it('周期、价格口径与覆盖状态用中文展示', () => {
+    expect(periodName('day')).toBe('日线')
+    expect(periodName('week')).toBe('周线')
+    expect(periodName('month')).toBe('月线')
+    expect(priceBasisName('raw')).toBe('不复权')
+    expect(priceBasisName('qfq')).toBe('前复权')
+    expect(coverageName('checked')).toBe('已核验')
+    expect(coverageName('truncated_at_missing_session')).toBe('缺档截断')
+  })
+
+  it('方向枚举不再直达界面', () => {
+    expect(directionName('up')).toBe('上行')
+    expect(directionName('down')).toBe('下行')
+    expect(directionName('上行')).toBe('上行')
+  })
+
+  it('浪型家族与子型用中文浪型名，平台子型保持既有口径', () => {
+    expect(elliottFamilyName('I')).toBe('推动')
+    expect(elliottFamilyName('F')).toBe('平台')
+    expect(elliottFamilyName('CMB')).toBe('横向组合')
+    expect(elliottSubtypeName('F', 'regular')).toBe('普通')
+    expect(elliottSubtypeName('F', 'unresolved')).toBe('子型待定')
+    expect(elliottSubtypeName('T', 'contracting')).toBe('收敛')
+    expect(elliottSubtypeName('T', 'barrier')).toBe('屏障')
+    expect(elliottSubtypeName('L', 'expanding')).toBe('扩张')
+    expect(elliottSubtypeName('I', 'short')).toContain('截短')
+    expect(elliottSubtypeName('MZ', 'double')).toBe('双重')
+  })
+
+  it('语法状态与预测方法保持既有中文文案', () => {
+    expect(elliottGrammarStatusName('review_only')).toBe('研究待核')
+    expect(elliottGrammarStatusName('recursive_pass')).toBe('可观测递归语法通过')
+    expect(forecastMethodName('active_3')).toBe('进行中第三浪')
+    expect(forecastMethodName('active_C')).toBe('进行中C浪')
+  })
+
+  it('九级浪级用中文名，后端 name_zh 优先', () => {
+    expect(elliottDegreeName('Primary')).toBe('基本级')
+    expect(elliottDegreeName('Grand Supercycle')).toBe('大超级循环级')
+    expect(elliottDegreeName('Subminuette')).toBe('次微级')
+    expect(waveDegreeName({ name: 'Primary', name_zh: '基本级' })).toBe('基本级')
+    expect(waveDegreeName({ name: 'Minor' })).toBe('小型级')
+    expect(waveDegreeName(null)).toBeNull()
+  })
+
+  it('过冲与延长目标关系用中文展示', () => {
+    expect(throwOverStatusName('throw_over_returned')).toBe('过冲后已回归')
+    expect(throwOverStatusName('throw_over_open')).toContain('过冲')
+    expect(extensionRelationName('wave5_equality_with_wave1')).toBe('第 5 浪与第 1 浪等长')
+    expect(extensionRelationName('wave5_0.618_of_wave1')).toContain('0.618')
+  })
+})

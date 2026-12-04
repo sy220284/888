@@ -5,6 +5,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { SeriesMarker, Time, UTCTimestamp } from 'lightweight-charts'
 import { FinancialPlot } from '@/components/charts/FinancialPlot'
 import { api, type TheoryPeriod, type TheoryResult, type TheoryRequest, type WaveSubdivision, type GrammarWave, type TheoryForecast, type TheoryForecastCandidate } from '@/lib/api'
+import {
+  adjacentStatusName, classicChannelKindName, classicChannelStatusName, connectorProofStatusName,
+  crossPeriodReasonName, crossPeriodStatusName, directionName, elliottCompoundName, elliottFamilyName,
+  elliottGrammarStatusName, elliottSubtypeName, extensionRelationName, forecastMethodName,
+  guidelineComponentName, guidelineStatusName, throwOverStatusName, waveDegreeName,
+} from '@/lib/theoryLabels'
 import type { PlotSeries } from '@/lib/lightweight-model'
 import { QK } from '@/lib/queryKeys'
 import { StrictChanEvidence } from './StrictChanEvidence'
@@ -22,16 +28,7 @@ const labelClass = 'flex items-center gap-1.5 text-xs text-muted'
 const inputClass = 'rounded-md border border-border bg-surface px-2 py-1.5 text-xs text-foreground'
 const buttonClass = 'rounded-md border border-border px-2.5 py-1.5 text-xs'
 
-const forecastMethods: Record<string,string> = {
-  f1_first_points:'递归一类点候选', f1_second_points:'递归二类点候选', f1_third_points:'递归三类点候选',
-  pen_continuation:'笔方向延续参考', active_3:'进行中第三浪', active_4:'进行中第四浪', active_5:'进行中第五浪', active_C:'进行中C浪',
-  main_structural_break_direction:'主趋势结构突破', main_direction:'主摆动方向', minor_structural_break_direction:'次趋势结构突破', minor_direction:'次摆动方向',
-  fixed_cycle:'固定周期', price_time_high:'高点方正', price_time_low:'低点方正', price_time_range:'价差方正',
-  anniversary_calendar_years:'周年', anniversary_calendar_months:'月周年', anniversary_calendar_days:'日周年',
-}
-function methodName(method: string) {
-  return forecastMethods[method] ?? (method.startsWith('pen_point_') ? '笔级买卖点 '+method.slice(10) : method)
-}
+const methodName = forecastMethodName
 function geometryName(method:string) {
   const labels: [string,string][] = [['square_of_nine','现代九方价位'],['range_eighths','八分位'],['original_divisions','原著价位分割'],['frozen_fan_levels','观察日冻结角线']]
   const match=labels.find(([key])=>method.endsWith(key))
@@ -87,38 +84,10 @@ function WaveTree({ rows }: { rows: WaveSubdivision[] }) {
   </ul>
 }
 
-const familyNames: Record<string, string> = { I: '推动', L: '领先倾斜', E: '终结倾斜', Z: '锯齿', F: '平台', T: '三角', MZ: '多重锯齿', CMB: '横向组合' }
 const windowStatuses: Record<string, string> = {
   cancelled: '已取消', pre_confirmation: '确认前', same_bar_order_unknown: '同根待证',
   elapsed: '已过', pending: '待到期', target_unavailable: '无日期', calendar_uncovered: '锚点日历缺失',
   beyond_calendar: '超出已公布日历',
-}
-const crossPeriodReasons: Record<string, string> = {
-  source_extreme_missing_ambiguous_or_out_of_order: '粗周期极值缺失、重复或日线先后有歧义',
-  endpoint_not_confirmed_on_fine_axis: '端点尚无独立日线分型证据',
-  anchored_extreme_overrun: '细级极值越过了父浪锚点',
-  insufficient_fine_pivots: '区间内日线拐点不足',
-  no_complete_direct_child_proof: '缺少符合父浪语法的完整子浪组',
-  bounded_search: '搜索已达边界',
-  pivot_limit: '锚定区间的拐点超过搜索上限',
-  shared_budget_exhausted: '候选共用的搜索预算已用完',
-  incompatible_child_families: '各段各有候选，子浪类型无法组成合法整组',
-  source_endpoints_out_of_order: '映射后的端点在同一周期或先后不明',
-  missing_extreme: '较细周期缺少该价格的源极值',
-  ambiguous_extreme: '多根日线给出同一极值',
-  ambiguous_weekly_extreme: '同一周内多根日线给出相同极值',
-  weekly_history_unavailable: '端点所在周线未收盘或没有可核对的周线',
-  weekly_extreme_mismatch: '月线端点与该周真实极值不一致',
-  parent_grammar_unavailable: '当前父浪缺少适用的子浪语法',
-  shared_daily_endpoints_and_parent_grammar: '日线端点与整组父子浪语法已核对',
-  direct_children_match_parent_but_finer_subdivision_unproved: '子浪几何吻合，更细部分未取得证明',
-  adaptive_scale_geometry:'固定端点的多尺度几何候选，细浪待证',
-  adaptive_scale_children_require_finer_proof:'多尺度子浪满足全行情价格规则，完整细浪树待证',
-}
-const adjacentStatuses: Record<string, string> = {
-  exact_month_week_day: '月、周、日逐层吻合',
-  weekly_children_daily_unproved: '周线子浪吻合，部分日线子浪待证',
-  unresolved: '月线至周线的结构待证',
 }
 const f1OriginLimits: Record<string, string> = {
   lookback_limit: '触及历史回放上限',
@@ -126,40 +95,27 @@ const f1OriginLimits: Record<string, string> = {
   archive_start: '从可用行情起点回放',
   minute_session: '以经日线核验的完整分钟会话为起点',
 }
-const grammarNames: Record<string, string> = { recursive_pass: '可观测递归语法通过', leaf_grain: '最细粒度价格结构', scale_geometry:'多尺度几何 · 细浪待证', review_only: '研究待核' }
-const flatSubtypeNames: Record<string, string> = { regular: '普通', expanded: '扩张', running: '顺势', unresolved: '子型待定' }
-const compoundNames: Record<string, string> = { zigzag_double: "双锯齿", zigzag_triple: "三锯齿", combination_double: "双重联合", combination_triple: "三重联合" }
-
 function GrammarTree({ node }: { node: GrammarWave }) {
-  const subtype = node.family === 'F' && node.subtype ? flatSubtypeNames[node.subtype] ?? node.subtype : node.subtype
+  const subtype = node.subtype ? elliottSubtypeName(node.family, node.subtype) : null
   return <details className="ml-1 border-l border-border pl-2 text-xs">
-    <summary className="cursor-pointer">{compoundNames[node.structure_id ?? ""] ?? familyNames[node.family] ?? node.family} · {subtype ?? '未分型'} · {grammarNames[node.status] ?? node.status}{node.score != null ? ` · 排序 ${(node.score*100).toFixed(1)}` : ""} · {node.endpoints[0]?.date}—{node.endpoints.at(-1)?.date}</summary>
+    <summary className="cursor-pointer">{elliottCompoundName(node.structure_id ?? "") ?? elliottFamilyName(node.family)} · {subtype ?? '未分型'} · {elliottGrammarStatusName(node.status)}{node.score != null ? ` · 排序 ${(node.score*100).toFixed(1)}` : ""} · {node.endpoints[0]?.date}—{node.endpoints.at(-1)?.date}</summary>
     <p className="text-muted">证据就绪 {node.confirmed_at}{node.lattice_radius ? ` · 搜索半径 ${node.lattice_radius}` : ""}{node.status !== 'review_only' && node.compatible_parent_roles.length > 0 ? ` · 可用父位 ${node.compatible_parent_roles.join(' / ')}` : ""}</p>
     <p>{node.endpoints.map(p => `${p.date} ${formatPrice(p.price)}`).join(' → ')}</p>
     {node.children.map((child, i) => <div key={i}>{node.child_roles?.[i] && <span className="text-muted">{node.child_roles[i]}</span>}<GrammarTree node={child} /></div>)}
   </details>
 }
-const crossPeriodStatuses: Record<string, string> = {
-  exact_direct_children: '直接子浪语法及日线端点吻合',
-  exact_endpoints_leaf_geometry: '日线端点与子浪几何吻合，更细结构待证',
-  partial_direct_children: '部分子浪已有证据，整组待确认',
-  budget_exhausted: '搜索预算耗尽，证据待补',
-  child_combination_budget_exhausted: '子浪配型搜索预算耗尽',
-  unresolved: '直接子浪证据待确认',
-}
-
 function CrossPeriodEvidence({ evidence }: { evidence: NonNullable<TheoryResult['elliott_cross_period']> }) {
-  const reason = crossPeriodReasons[evidence.reason]
+  const reason = crossPeriodReasonName(evidence.reason)
   const adjacent = evidence.adjacent_period
   return <details className="space-y-2 text-xs rounded-md border border-border/60 p-3" open>
     <summary>跨周期端点与子浪复核</summary>
     {adjacent && <details className="space-y-1 rounded border border-border/60 p-2" open>
-      <summary>月线 → 周线 → 日线 · {adjacentStatuses[adjacent.status]}</summary>
+      <summary>月线 → 周线 → 日线 · {adjacentStatusName(adjacent.status)}</summary>
       <p>月线候选 {adjacent.candidate_index + 1} / {adjacent.tested_parents} · 日线子浪已核对 {adjacent.verified_legs}/{adjacent.legs.length}{adjacent.confirmed_at && ` · 最早确认 ${adjacent.confirmed_at}`}{adjacent.bounded && ' · 搜索范围受限'}</p>
-      {adjacent.status === 'unresolved' && <p>{crossPeriodReasons[adjacent.reason] ?? '暂未找到合法的周线子浪组合'}</p>}
+      {adjacent.status === 'unresolved' && <p>{crossPeriodReasonName(adjacent.reason) ?? '暂未找到合法的周线子浪组合'}</p>}
       {adjacent.endpoints.map((point, i) => <p key={i}>月线 {point.period_date} · 周线 {point.date ?? '待证'} · 实际极值日 {point.source_date ?? '待证'} · {formatPrice(point.price)}</p>)}
       {adjacent.legs.map((leg, i) => leg.finer_proof && <div key={i}>
-        <p>{leg.start.date}—{leg.end.date} · {crossPeriodReasons[leg.finer_proof.reason] ?? crossPeriodStatuses[leg.finer_proof.status]}</p>
+        <p>{leg.start.date}—{leg.end.date} · {crossPeriodReasonName(leg.finer_proof.reason) ?? crossPeriodStatusName(leg.finer_proof.status)}</p>
         {leg.chosen && <GrammarTree node={leg.chosen} />}
       </div>)}
     </details>}
@@ -169,16 +125,16 @@ function CrossPeriodEvidence({ evidence }: { evidence: NonNullable<TheoryResult[
       已比较 {evidence.alternatives.length} 个父浪候选 · 选中第 {(evidence.candidate_index ?? 0) + 1} 个
       {' · 搜索 '}{evidence.search_evaluations}/{evidence.search_budget}
     </p>}
-    <p>{crossPeriodStatuses[evidence.status]} · {evidence.bounded ? '搜索范围受限' : '已检查当前候选'}</p>
+    <p>{crossPeriodStatusName(evidence.status)} · {evidence.bounded ? '搜索范围受限' : '已检查当前候选'}</p>
     {reason && <p>{reason}</p>}
     {!!evidence.alternatives?.length && <details><summary>其他父浪候选及原因</summary>
-      {evidence.alternatives.map(row => <p key={row.candidate_index}>第 {row.candidate_index + 1} 个 · {familyNames[row.family] ?? row.family} · {crossPeriodStatuses[row.status]}{row.reason && crossPeriodReasons[row.reason] && ` · ${crossPeriodReasons[row.reason]}`}</p>)}
+      {evidence.alternatives.map(row => <p key={row.candidate_index}>第 {row.candidate_index + 1} 个 · {elliottFamilyName(row.family)} · {crossPeriodStatusName(row.status)}{row.reason && crossPeriodReasonName(row.reason) && ` · ${crossPeriodReasonName(row.reason)}`}</p>)}
     </details>}
     {evidence.endpoints.map(point =>
       <p key={point.period_date}>{point.period_date} → {point.date ?? '实际转折日未唯一确定'} · {formatPrice(point.price)}</p>
     )}
     {evidence.legs.map(leg => <div key={leg.start.date}>
-      <p>{leg.start.date}—{leg.end.date} · {leg.recursive_count} 个递归候选 · {leg.leaf_count ?? 0} 个最细几何候选{leg.scaled_count ? ` · ${leg.scaled_count} 个多尺度候选` : ""}{leg.endpoint_status && crossPeriodReasons[leg.endpoint_status] && ` · ${crossPeriodReasons[leg.endpoint_status]}`}{leg.search_bounded && ' · 搜索范围受限'}</p>
+      <p>{leg.start.date}—{leg.end.date} · {leg.recursive_count} 个递归候选 · {leg.leaf_count ?? 0} 个最细几何候选{leg.scaled_count ? ` · ${leg.scaled_count} 个多尺度候选` : ""}{leg.endpoint_status && crossPeriodReasonName(leg.endpoint_status) && ` · ${crossPeriodReasonName(leg.endpoint_status)}`}{leg.search_bounded && ' · 搜索范围受限'}</p>
       {leg.chosen && <GrammarTree node={leg.chosen} />}
     </div>)}
   </details>
@@ -385,8 +341,8 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               {currentMovements > 0 ? `${currentMovements} 段最低层走势按回放起点条件确认` : '完整走势待证'}
             </dd></div>}
             {(joint || tab === 'elliott') && <div><dt className="font-medium">波浪结构</dt><dd className="text-muted">
-              {adjacentStatus === 'exact_month_week_day' ? adjacentStatuses.exact_month_week_day
-                : crossStatus ? crossPeriodStatuses[crossStatus]
+              {adjacentStatus === 'exact_month_week_day' ? adjacentStatusName(adjacentStatus)
+                : crossStatus ? crossPeriodStatusName(crossStatus)
                   : `${data.overview?.elliott_count ?? data.elliott_grammar?.candidates.length ?? data.elliott.length} 套候选数浪`}
             </dd></div>}
             {(joint || tab === 'gann') && <div><dt className="font-medium">江恩窗口</dt><dd className="text-muted">
@@ -548,7 +504,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               <summary className="cursor-pointer font-medium">月线 → 周线 → 日线联立分析</summary>
               <p className="text-muted">按父浪方向、浪型类别和价格窗口复核细级候选；不把周期对应关系当作已确认的精确子浪。</p>
               {data.elliott_top_down.counts.map(row => <div key={row.period} className="space-y-1">
-                <p>{periods[row.period]} · {row.pattern ?? '证据不足'} · {row.direction ?? '—'} · {row.status}</p>
+                <p>{periods[row.period]} · {row.pattern ?? '证据不足'} · {row.direction ? directionName(row.direction) : '—'} · {row.status}</p>
                 {row.period === options.period && row.candidate_index != null && <button type="button" className={buttonClass} onClick={() => setScenario(row.candidate_index!)}>查看联立候选</button>}
               </div>)}
               {data.elliott_top_down.links.map(link => <p key={link.child}>{periods[link.parent]} {link.context.parent_leg} 浪 → {periods[link.child]} · {({ consistent: '一致', tension: '存在冲突', contradiction: '方向或时间不符' } as Record<string, string>)[link.verdict]} · {link.reason} · {link.survivors} 个候选</p>)}
@@ -561,24 +517,20 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                   </option>)}
                 </select>
               </label>
-              <p>{wave.active_leg && `当前推演 ${wave.active_leg} 浪 · `}拐点确认 {wave.as_of} · 跨 {wave.degree.bars} 根 K 线 · 失效边界 {formatPrice(wave.invalidation)}</p>
+              <p>{wave.active_leg && `当前推演 ${wave.active_leg} 浪 · `}拐点确认 {wave.as_of} · 跨 {wave.degree.bars} 根 K 线 · 失效边界 {formatPrice(wave.invalidation)}{waveDegreeName(wave.wave_degree) && ` · 浪级 ${waveDegreeName(wave.wave_degree)}（相对浪级）`}</p>
               {wave.extension_leg && <p>第 {wave.extension_leg} 浪符合延长幅度指引，细分证据见下方。</p>}
+              {!!wave.extension_targets?.length && <p>延长目标 · {wave.extension_targets.map(item => `${extensionRelationName(item.relation)} ${formatPrice(item.price)}`).join(' · ')}</p>}
               {wave.subdivision.length > 0 && <details>
                 <summary className="cursor-pointer text-xs">展开子浪与逐层校验</summary>
                 <WaveTree rows={wave.subdivision} />
               </details>}
-              {wave.guidelines?.score != null && <p>软规则匹配 {(wave.guidelines.score * 100).toFixed(1)}%（排序分，非成功概率） · {Object.entries(wave.guidelines.components ?? {}).map(([key, value]) => `${({ fib: '斐波那契', time: '时间比例', alternation: '交替', channel: '通道', volume: '成交量', momentum: '动量背离' } as Record<string, string>)[key]} ${(value * 100).toFixed(0)}`).join(' · ')}</p>}
-              {wave.market_guidelines?.volume && <p>量能规则 · {wave.market_guidelines.volume.status} · {Object.entries(wave.market_guidelines.volume.legs).map(([leg, v]) => `${leg} ${v ?? "缺失"}`).join(" / ")}</p>}
-              {wave.market_guidelines?.momentum && <p>动量背离 · {wave.market_guidelines.momentum.status} · RSI {formatPrice(wave.market_guidelines.momentum.reference_rsi)} → {formatPrice(wave.market_guidelines.momentum.final_rsi)}</p>}
+              {wave.guidelines?.score != null && <p>软规则匹配 {(wave.guidelines.score * 100).toFixed(1)}%（排序分，非成功概率） · {Object.entries(wave.guidelines.components ?? {}).map(([key, value]) => `${guidelineComponentName(key)} ${(value * 100).toFixed(0)}`).join(' · ')}</p>}
+              {wave.market_guidelines?.volume && <p>量能规则 · {guidelineStatusName(wave.market_guidelines.volume.status)} · {Object.entries(wave.market_guidelines.volume.legs).map(([leg, v]) => `${leg} ${v ?? "缺失"}`).join(" / ")}</p>}
+              {wave.market_guidelines?.momentum && <p>动量背离 · {guidelineStatusName(wave.market_guidelines.momentum.status)} · RSI {formatPrice(wave.market_guidelines.momentum.reference_rsi)} → {formatPrice(wave.market_guidelines.momentum.final_rsi)}</p>}
+              {wave.triangle_volume?.volume_decline && <p>三角量能 · {guidelineStatusName(wave.triangle_volume.volume_decline.status)} · {Object.entries(wave.triangle_volume.volume_decline.legs).map(([leg, v]) => `${leg} ${v ?? "缺失"}`).join(" / ")}</p>}
               {wave.fib_zones?.map((zone,i) => <p key={i}>同数浪斐波那契聚集区 {formatPrice(zone.low)}—{formatPrice(zone.high)} · {zone.contributions.length} 个价位</p>)}
-              {wave.connector_evidence?.map(row => <p key={row.role}>{row.role} 连接浪 · {({
-                unverified: '细分待证', geometry_only: '仅几何吻合', recursive_pass: '递归语法通过', budget_exhausted: '预算耗尽，待证',
-              } as Record<string, string>)[row.status]} · {row.start}—{row.end}</p>)}
-              {wave.classic_channels?.map(row => <p key={row.kind}>Frost/Prechter 通道 · {({
-                initial_1_3_through_2: '1–3 过 2', revised_2_4_through_3: '2–4 过 3', revised_2_4_through_1: '2–4 过 1（备选）',
-              } as Record<string, string>)[row.kind]} · 浪 {row.target_wave} {({
-                touch: '触轨', no_touch: '未触轨', endpoint_before_channel_available: '端点早于通道可用', endpoint_not_confirmed: '端点待确认',
-              } as Record<string, string>)[row.status]} · {row.known_at} 冻结</p>)}
+              {wave.connector_evidence?.map(row => <p key={row.role}>{row.role} 连接浪 · {connectorProofStatusName(row.status)} · {row.start}—{row.end}</p>)}
+              {wave.classic_channels?.map(row => <p key={row.kind}>经典通道（弗罗斯特/普莱切特） · {classicChannelKindName(row.kind)} · 浪 {row.target_wave} {classicChannelStatusName(row.status)}{row.throw_over && row.throw_over.status !== 'no_touch' ? ` · 过冲 ${throwOverStatusName(row.throw_over.status)}` : ''} · {row.known_at} 冻结</p>)}
               {wave.channels?.map(channel => <p key={channel.kind}>{channel.kind === 'base' ? '0–2 工程基准通道' : '2–4 工程加速通道'} · 每{data.period === "minute" ? "自然分钟" : "自然日"}斜率 {formatPrice(channel.slope)}{channel.target_date && ` · ${channel.target_date} 投影区间 ${formatPrice(channel.target_low)}—${formatPrice(channel.target_high)}`}</p>)}
               {wave.targets.length > 0 && <p>投影目标 {wave.targets.map(item => `${item.ratio} → ${formatPrice(item.price)}`).join(' · ')}</p>}
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">

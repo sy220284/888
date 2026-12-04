@@ -513,7 +513,10 @@ export interface TheoryResult {
     market_guidelines?: { volume?: { status: string; legs: Record<string, number | null> }; momentum?: { status: string; reference_rsi: number | null; final_rsi: number | null } }
     fib_zones?: { low: number; high: number; score: number; kind: string; contributions: { label: string; ratio: number }[] }[]
     connector_evidence?: { role: string; start: string; end: string; status: string; family: string | null; confirmed_at: string | null }[]
-    classic_channels?: { kind: string; known_at: string; target_wave: string; status: string; endpoint_date?: string; line_at_endpoint?: number; endpoint_distance?: number }[]
+    wave_degree?: { index: number; name: string; name_zh?: string; basis: string; anchor_period: string; nesting: number } | null
+    extension_targets?: { price: number; ratio: number; relation: string }[]
+    triangle_volume?: { volume_decline?: { status: string; legs: Record<string, number | null> }; scope?: string }
+    classic_channels?: { kind: string; known_at: string; target_wave: string; status: string; endpoint_date?: string; line_at_endpoint?: number; endpoint_distance?: number; throw_over?: { status: string } | null }[]
     channels?: { kind: string; origin: string; slope: number; baseline: number; parallel: number; target_date: string | null; target_low: number | null; target_high: number | null }[]
   }[]
   elliott_search_budget?: ElliottSearchLane & { stages: Record<string, ElliottSearchLane> }
