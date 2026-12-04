@@ -289,7 +289,17 @@ export interface GrammarWave {
   endpoints: { date: string; price: number; confirmed_at: string }[]
   compatible_parent_roles: string[]; children: GrammarWave[]
 }
+export interface ChanExitEvidence {
+  profile: string
+  events: {
+    center_id: string; leave_id: string; direction: 'up' | 'down'; status: string
+    zd: number; zg: number; leave_price: number; leave_confirmed_at: string
+    pull_extreme: number | null; resolved_at: string | null
+    third_point_kind: 'buy3' | 'sell3' | null; center_known_at_departure_start: boolean
+  }[]
+}
 export interface StrictChanResult {
+  force_method?: 'structure_only' | 'travel'
   symbol: string
   price_basis: string
   source_version: string
@@ -299,6 +309,7 @@ export interface StrictChanResult {
   point_chain?: { first_points: unknown[]; second_points: unknown[]; third_points: unknown[]; formations: unknown[] } | null
   rounds?: { rounds: unknown[]; unresolved_move_ids: string[] } | null
   center_lineage?: { centers: unknown[]; events: unknown[] }
+  center_exit_evidence?: ChanExitEvidence
   zhongyin?: { after_move_id: string; state: { stage: string; center: [number, number] | null; upgraded: boolean }; oscillation: { z: number; strength: string; status: string; next_range_estimate: [number, number] | null } | null } | null
   completion_cascades?: { complete: boolean; confirmed_dt: string; levels: { level: string; status: string; confirmed_dt: string | null }[] }[]
   scan: { results: { status: string; reason: string | null; dt: string | null; price: number | null }[] }
@@ -445,7 +456,7 @@ export interface TheoryResult {
     }
     f1?: { observed_bars?: number; first_observed_at?: string; last_observed_at?: string; origin_limit?: string; status: string; origin: string; confirmation_basis: string; source_version: string;
       segments: { id: string; confirmed_dt: string }[];
-      levels: { level: string; movements: { move_id: string; kind: string; start_dt: string; end_dt: string; confirmed_dt: string; centers: [number, number][] }[]; automatic_chains?: { divergence_id: string; nested: { depth: number; complete: boolean; levels: { level: string; status: string }[] } | null; completion: { depth: number; complete: boolean } }[]; next_level_scan: { results: { kind: string; status: string; reason: string }[] } | null; next_level_lineage?: { centers: unknown[]; events: unknown[] } | null; next_level_points?: { first_points: { kind: string; dt: string; price: number }[]; second_points: { kind: string; dt: string; price: number }[]; third_points: { kind: string; dt: string; price: number }[]; formations: unknown[] } | null }[] }
+      levels: { level: string; movements: { move_id: string; kind: string; start_dt: string; end_dt: string; confirmed_dt: string; centers: [number, number][] }[]; automatic_chains?: { divergence_id: string; nested: { depth: number; complete: boolean; levels: { level: string; status: string }[] } | null; completion: { depth: number; complete: boolean } }[]; next_level_scan: { results: { kind: string; status: string; reason: string }[] } | null; next_level_lineage?: { centers: unknown[]; events: unknown[] } | null; next_level_exit_evidence?: ChanExitEvidence | null; next_level_points?: { first_points: { kind: string; dt: string; price: number }[]; second_points: { kind: string; dt: string; price: number }[]; third_points: { kind: string; dt: string; price: number }[]; formations: unknown[] } | null }[] }
     fractal_formation?: { status: string; range: { kind: string; low: number; high: number; confirmed_dt: string } | null; state: { phase: string; end_dt: string | null } | null } | null
     tail_state?: { status: string; state: [number, number] | null }
     chart_context?: { states: Record<string, { status: string; state: [number, number] | null; latest_bar: string | null }>; comparisons: { higher: string; lower: string; status: string; stages: Record<string, { stage: string; severity: number | null }> | null }[] }

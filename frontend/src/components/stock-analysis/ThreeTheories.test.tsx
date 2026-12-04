@@ -79,6 +79,16 @@ it('exposes the original-course decomposition, extension and square evidence', a
     },
     chan: {
       fxs: [], bis: [], xds: [], bi_zss: [], xd_zss: [], buy_points: [], sell_points: [], trend_bc: [], pan_bc: [],
+      f1: {
+        status:'conditional_on_window_origin', origin:'window_start_unknown', confirmation_basis:'closed_bar_prefix_model',
+        source_version:'fixture', segments:[], levels:[{level:'L1',movements:[],next_level_scan:null,
+          next_level_exit_evidence:{profile:'chan-center-exit-lesson20-v1',events:[{
+            center_id:'B',leave_id:'7',direction:'up',status:'reentered_center',zd:4.276,zg:4.335,
+            leave_price:4.426,leave_confirmed_at:'2023-05-15 15:05:00',pull_extreme:4.32,
+            resolved_at:'2023-05-25 15:05:00',third_point_kind:null,center_known_at_departure_start:false,
+          }]},
+        }],
+      },
       segment_decomposition: {
         same_level: [{ kind: 'consolidation', start_dt: date, end_dt: date, complete: true, centers: [[9, 11]] }],
         recursive_levels: [],
@@ -146,6 +156,9 @@ it('exposes the original-course decomposition, extension and square evidence', a
     expect(host.textContent).toContain('已排除 1 根出现在交易所休市日的异常日 K')
     expect(host.textContent).toContain('最近异常日 2026-11-14')
     expect(host.textContent).toContain('分析 K 线 SHA-256 analysis')
+    expect(host.textContent).toContain('首次回试返回中枢，离开未确认')
+    expect(host.textContent).toContain('4.276—4.335')
+    expect(host.textContent).not.toContain('三买条件成立')
     await click('波浪理论')
     expect(host.textContent).toContain('部分子浪已有证据，整组待确认')
     expect(host.textContent).toContain('月线端点与该周真实极值不一致')

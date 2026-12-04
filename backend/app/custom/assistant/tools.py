@@ -473,7 +473,10 @@ def _summarize_theories(result: dict[str, Any]) -> dict[str, Any]:
                     out[target] = coordinate["date"]
         structure["f1"] = fields(chan["f1"], "status", "origin", "confirmation_basis", "observed_bars", "first_observed_at", "last_observed_at", "origin_limit")
         structure["f1"]["levels"] = [
-            {"level": row["level"], "movements": len(row["movements"])}
+            {"level": row["level"], "movements": len(row["movements"]),
+             **({"latest_center_exit": fields(row["next_level_exit_evidence"]["events"][-1],
+                                               "status", "zg", "zd", "pull_extreme", "resolved_at", "third_point_kind")}
+                if (row.get("next_level_exit_evidence") or {}).get("events") else {})}
             for row in chan["f1"]["levels"]
         ]
         for key in ("buy_points", "sell_points"):

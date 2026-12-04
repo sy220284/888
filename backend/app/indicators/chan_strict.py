@@ -22,6 +22,7 @@ from chan import (
     strict_nested_chain,
     travel_force,
 )
+from app.indicators.chan_center_exit import observe_center_exits
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 Level = Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[\w-]+$")]
@@ -142,6 +143,7 @@ def analyze_strict_chan(request: StrictChanRequest) -> dict:
         pull = next((unit for unit in visible_units if unit.start_dt == point.dt), None)
         row = {"divergence_id": point.divergence_id, "kind": point.kind,
                "center_id": point.center_id, "status": "awaiting_pull", "result": None,
+               "evidence_scope": "travel_proxy_research" if request.force_method == "travel" else "structure_only",
                "guaranteed_gap": guaranteed_rebound_gap(center, point.price, trend) if center else None}
         if center is not None and pull is not None:
             row.update(status="classified", result=classify_bc_turn(center, pull, trend),
@@ -172,13 +174,15 @@ def analyze_strict_chan(request: StrictChanRequest) -> dict:
                                     "next_range_estimate": zn_next_estimate(consumed) if zhongyin.stage != "ended" else None}
     return {
         "center_lineage": lineage.to_dict(),
+        "center_exit_evidence": observe_center_exits(units, as_of, request.trend_level, lineage),
         "turns": turns, "first_scan": first_scan, "point_chain": point_chain, "rounds": rounds,
         "zhongyin": phase,
         "symbol": request.symbol, "price_basis": request.price_basis,
         "source_version": request.source_version, "as_of": as_of,
         "evidence_source": "调用方提供的已确认走势类型", "force_method": request.force_method,
         "completed": [item.to_dict() for item in completed],
-        "scan": scan.to_dict(),
+        "scan": {**scan.to_dict(), "evidence_scope":
+                 "travel_proxy_research" if request.force_method == "travel" else "structure_only"},
         "completion_cascades": [
             strict_completion_cascade(item, units, completion_layers, as_of).to_dict()
             for item in scan.results

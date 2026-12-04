@@ -11,7 +11,7 @@ from importlib.metadata import version
 from inspect import getfile
 from pathlib import Path
 from threading import Lock
-from time import monotonic, time_ns
+from time import monotonic, sleep, time_ns
 
 from chan.xd import XD
 from app.indicators import chan_f1, chan_compiled, chan_strokes
@@ -22,6 +22,8 @@ _MAX_BYTES = 64 * 1024 * 1024
 _MAX_COUNT = 1024
 _CACHE_RETRY = OrderedDict()
 _RETRY_LOCK = Lock()
+_SCHEMA_VERSION = 1
+_INIT_LOCKS = tuple(Lock() for _ in range(32))
 
 
 @lru_cache(maxsize=1)
@@ -32,14 +34,57 @@ def _version():
     return digest.hexdigest()
 
 
+def _schema_version(connection):
+    return connection.execute("PRAGMA user_version").fetchone()[0]
+
+
+def _busy(error):
+    return (getattr(error, "sqlite_errorcode", 0) & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def _initialize(connection):
+    # Changing journal mode may return SQLITE_BUSY immediately, even with a
+    # configured busy timeout. Recheck after a bounded wait for other processes.
+    deadline = monotonic() + 1.0
+    delay = 0.005
+    while True:
+        try:
+            installed = _schema_version(connection)
+            if installed == _SCHEMA_VERSION:
+                return
+            if installed:
+                raise ValueError("unsupported theory checkpoint schema")
+            if connection.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                if connection.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+                    raise ValueError("theory checkpoint WAL unavailable")
+            with connection:
+                connection.execute("CREATE TABLE IF NOT EXISTS checkpoints (key TEXT PRIMARY KEY, data TEXT NOT NULL, digest TEXT NOT NULL, touched INTEGER NOT NULL, size INTEGER NOT NULL)")
+                connection.execute("PRAGMA user_version=1")
+            return
+        except sqlite3.OperationalError as exc:
+            remaining = deadline - monotonic()
+            if not _busy(exc) or remaining <= 0:
+                raise
+            sleep(min(delay, remaining))
+            delay = min(delay * 2, 0.05)
+
+
 def _open(root):
-    path = Path(root) / "research" / "theory-checkpoints.sqlite3"
+    path = (Path(root) / "research" / "theory-checkpoints.sqlite3").resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path, timeout=0.5)
     try:
-        if connection.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
-            connection.execute("PRAGMA journal_mode=WAL").fetchone()
-        connection.execute("CREATE TABLE IF NOT EXISTS checkpoints (key TEXT PRIMARY KEY, data TEXT NOT NULL, digest TEXT NOT NULL, touched INTEGER NOT NULL, size INTEGER NOT NULL)")
+        try:
+            ready = _schema_version(connection) == _SCHEMA_VERSION
+        except sqlite3.OperationalError as exc:
+            if not _busy(exc):
+                raise
+            ready = False
+        if not ready:
+            # Serialize only first-time setup per file in this process; hot
+            # reads and independent transactions never wait for this lock.
+            with _INIT_LOCKS[hash(path) % len(_INIT_LOCKS)]:
+                _initialize(connection)
     except BaseException:
         connection.close()
         raise

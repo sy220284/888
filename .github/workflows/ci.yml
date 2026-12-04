@@ -114,7 +114,7 @@ jobs:
       - name: 安装依赖
         run: uv sync --extra dev --frozen
       - name: 三理论专项规则与集成快速验收
-        run: uv run --frozen pytest tests/test_three_theories.py tests/test_three_theories_depth.py tests/test_three_theories_regressions.py tests/test_theory_upstream_ports.py tests/test_gann_original_profiles.py tests/test_chan_f1.py tests/test_elliott_grammar.py tests/test_elliott_cross_period.py tests/test_theory_price_basis.py tests/test_theory_minute.py tests/test_theory_compute.py tests/test_theory_structure_store.py tests/test_theory_audit_release.py tests/test_theory_batch.py tests/test_elliott_geometry_integer.py tests/test_theory_rulebook.py tests/test_openapi_contract.py -q
+        run: uv run --frozen pytest tests/test_three_theories.py tests/test_three_theories_depth.py tests/test_three_theories_regressions.py tests/test_theory_upstream_ports.py tests/test_gann_original_profiles.py tests/test_chan_f1.py tests/test_chan_center_exit.py tests/test_elliott_grammar.py tests/test_elliott_cross_period.py tests/test_theory_price_basis.py tests/test_theory_minute.py tests/test_theory_compute.py tests/test_theory_structure_store.py tests/test_theory_audit_release.py tests/test_theory_batch.py tests/test_elliott_geometry_integer.py tests/test_theory_rulebook.py tests/test_openapi_contract.py -q
 
       - name: 三理论原生研究任务验收
         working-directory: backend

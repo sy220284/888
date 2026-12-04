@@ -6,6 +6,7 @@ import { api, type TheoryPeriod, type TheoryResult, type TheoryRequest, type Wav
 import type { PlotSeries } from '@/lib/lightweight-model'
 import { QK } from '@/lib/queryKeys'
 import { StrictChanEvidence } from './StrictChanEvidence'
+import { ChanCenterExitEvidence } from './ChanCenterExitEvidence'
 
 type Tab = 'chan' | 'elliott' | 'gann'
 type Point = { date: string; price: number }
@@ -474,9 +475,10 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               {chan.f1.levels.map(level => <details key={level.level} open>
                 <summary>{level.level} · 完整走势 {level.movements.length}</summary>
                 {level.movements.map(move => <p key={move.move_id}>{moveNames[move.kind] ?? move.kind} · {move.start_dt.slice(0,10)}—{move.end_dt.slice(0,10)} · 确认 {move.confirmed_dt.slice(0,10)} · 中枢 {move.centers.map(c => c.map(formatPrice).join('—')).join(' / ')}</p>)}
-                {level.next_level_scan && <p>上一级结构及行程力度背驰证据 {level.next_level_scan.results.filter(r => r.status === 'confirmed').length} 项</p>}
+                {level.next_level_scan && <p>上一级结构与行程力度研究候选 {level.next_level_scan.results.filter(r => r.status === 'confirmed').length} 项</p>}
                 {level.automatic_chains?.map(chain => <p key={chain.divergence_id}>自动区间套 · {chain.nested?.levels.map(item => `${item.level} ${item.status}`).join(" / ") || "证据不足"} · 完成级联 {chain.completion.complete ? "通过" : "待证"}（窗口起点条件、行程力度）</p>)}
                 {level.next_level_lineage && <p>上级中枢谱系 · {level.next_level_lineage.centers.length} 个快照 · {level.next_level_lineage.events.length} 个演化事件</p>}
+                <ChanCenterExitEvidence evidence={level.next_level_exit_evidence} />
                 {level.next_level_points && <div><p>条件点位（MACD 辅助一类锚点）</p>{[...level.next_level_points.first_points, ...level.next_level_points.second_points, ...level.next_level_points.third_points].map((point, i) => <p key={i}>{point.kind} · {point.dt.slice(0, 10)} · {formatPrice(point.price)}</p>)}</div>}
               </details>)}
             </details>}

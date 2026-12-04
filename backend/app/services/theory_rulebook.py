@@ -23,6 +23,8 @@ RULES = (
          "docs/three-theories-acceptance.md"),
     Rule("CHAN-PEN", "chan", "3", "definition", "selected_stroke_profile",
          "docs/research/three-theories/chan/framework.md"),
+    Rule("CHAN-EXIT", "chan", "1", "definition", "first_completed_reverse_against_frozen_center",
+         "docs/research/three-theories/chan/framework.md"),
     Rule("CHAN-DIVERGENCE", "chan", "1", "definition", "macd_area_vs_explicit_research_proxy",
          "docs/research/three-theories/chan/framework.md"),
     Rule("EW-R01", "elliott", "2", "hard", "exact_log_amplitude_order",

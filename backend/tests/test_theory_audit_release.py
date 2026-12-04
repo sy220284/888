@@ -348,3 +348,37 @@ def test_coarse_forecast_distinguishes_verified_suspension_from_unknown_gap(peri
     assert known["forecast"]["origin_date"]==end.date().isoformat()
     assert known["forecast"]["status"]=="available"
     assert unknown["forecast"]["status"]=="unavailable"
+
+
+def test_f1_checkpoint_wal_bootstrap_retries_only_transient_busy(tmp_path, monkeypatch):
+    from contextlib import closing
+    import sqlite3
+
+    class LockedFirstTransition(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql == "PRAGMA journal_mode=WAL" and not raised:
+                raised.append(sql)
+                error = sqlite3.OperationalError("database is locked")
+                error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                raise error
+            return super().execute(sql,*args)
+
+    raised=[]
+    connect = sqlite3.connect
+    monkeypatch.setattr(cache.sqlite3,"connect",lambda *args,**kwargs: connect(
+        *args,**kwargs,factory=LockedFirstTransition))
+    with closing(cache._open(tmp_path)) as connection:
+        assert connection.execute("PRAGMA journal_mode").fetchone()==("wal",)
+        assert connection.execute("PRAGMA user_version").fetchone()==(1,)
+    assert raised==["PRAGMA journal_mode=WAL"]
+
+    class HotReadsSkipInitialization(sqlite3.Connection):
+        def execute(self, sql, *args):
+            if sql.startswith("CREATE TABLE") or sql=="PRAGMA journal_mode=WAL":
+                raise AssertionError("hot checkpoint query attempted schema setup")
+            return super().execute(sql,*args)
+
+    monkeypatch.setattr(cache.sqlite3,"connect",lambda *args,**kwargs: connect(
+        *args,**kwargs,factory=HotReadsSkipInitialization))
+    with closing(cache._open(tmp_path)) as connection:
+        assert connection.execute("SELECT count(*) FROM checkpoints").fetchone()==(0,)
