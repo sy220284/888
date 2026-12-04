@@ -642,8 +642,10 @@ def _analyze_three_theories(
             return deepcopy(projected)
         key = _content_digest((full_key,"screen-v1"))
         if cache_only:
-            # 只消费持久存证：screen 键本身，或全量结果的 screen 投影。
-            # 两处都未命中即证据不足，绝不进入 _ANALYSIS_WORK.run 触发计算。
+            projected = _ANALYSIS_WORK.lookup(key, deepcopy)
+            if projected is not None:
+                return projected
+            # 内存未命中只查持久存证，不进入 _ANALYSIS_WORK.run。
             stored = read_structure(repo, key, full_digest=full_key, projection=_screen_projection)
             if stored is not None:
                 return deepcopy(stored)

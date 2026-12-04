@@ -1,4 +1,8 @@
-from app.services.theory_fingerprint import source_manifest
+import sys
+
+import pytest
+
+from app.services.theory_fingerprint import algorithm_digest, source_manifest
 from app.services.theory_rulebook import RULEBOOK_VERSION, rulebook_provenance
 
 
@@ -25,3 +29,18 @@ def test_rulebook_provenance_identifies_compatible_and_engineering_profiles():
     assert index["EW-R01"]["kind"]=="hard"
     assert index["GANN-ANGULATION"]["kind"]=="engineering"
     assert all(value["source"] and value["version"] for value in index.values())
+
+
+def test_frozen_digest_matches_the_build_and_rejects_invalid_evidence(tmp_path, monkeypatch):
+    digest = algorithm_digest()
+    file = tmp_path / "theory-algorithm.sha256"
+    file.write_text(digest + "\n", encoding="ascii")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    assert algorithm_digest() == digest
+    file.write_text("invalid", encoding="ascii")
+    with pytest.raises(ValueError, match="算法摘要无效"):
+        algorithm_digest()
+    file.unlink()
+    with pytest.raises(FileNotFoundError):
+        algorithm_digest()

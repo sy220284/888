@@ -118,6 +118,18 @@ def test_cached_screen_projection_reuses_analysis_cache():
         svc._ANALYSIS_WORK.clear()
 
 
+def test_cached_screen_projection_reuses_screen_only_memory_cache(monkeypatch):
+    repo = Repo()
+    svc._ANALYSIS_WORK.clear()
+    try:
+        screen = svc._analyze_three_theories(repo, "600000.SH", "day", NOW, screen_only=True)
+        monkeypatch.setattr(svc, "read_structure",
+                            lambda *args, **kwargs: pytest.fail("内存命中无需访问磁盘"))
+        assert svc.cached_screen_projection(repo, "600000.SH", "day", NOW) == screen
+    finally:
+        svc._ANALYSIS_WORK.clear()
+
+
 def test_api_overview_batch_partial_and_validation(monkeypatch):
     monkeypatch.setattr("app.api.stock_analysis.cn_now", lambda: NOW)
     payload = projection("600000.SH", {"chan": selected("down"), "elliott": None, "gann": selected("up")})
@@ -131,13 +143,23 @@ def test_api_overview_batch_partial_and_validation(monkeypatch):
     client = TestClient(app)
     path = "/api/stock-analysis/theories/overview-batch"
 
-    response = client.post(path, json={"symbols": ["600000.SH", "000001.SZ", "600000.SH"]})
+    results_at = []
+    cached = svc.cached_screen_projection
+
+    def lookup(repo, symbol, period, now, **kwargs):
+        results_at.append(kwargs["as_of"])
+        return cached(repo, symbol, period, now, **kwargs)
+
+    monkeypatch.setattr(svc, "cached_screen_projection", lookup)
+    response = client.post(path, json={"symbols": ["600000.SH", "000001.SZ", "600000.SH"], "as_of": CUTOFF})
     assert response.status_code == 200, response.text
     items = response.json()["items"]
     assert [item["symbol"] for item in items] == ["600000.SH", "000001.SZ"]  # 去重保序
     assert items[0]["chan_direction"] == "down" and items[0]["gann_direction"] == "up"
     assert items[0]["elliott_direction"] is None and items[0]["evidence_status"] == "ok"
     assert items[1]["evidence_status"] == "insufficient"
+    assert results_at == [NOW.date(), NOW.date()]
+    assert client.post(path, json={"symbols": ["600000.SH"], "as_of": "2030-01-01"}).status_code == 422
 
     assert client.post(path, json={"symbols": ["600000"]}).status_code == 422
     assert client.post(path, json={"symbols": []}).status_code == 422

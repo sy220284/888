@@ -109,5 +109,3 @@ class TheoryScanArchive(Contract):
         if self.archive_id != fingerprint(self.contents):
             raise ValueError("三理论制品摘要不一致")
         return self
-
-

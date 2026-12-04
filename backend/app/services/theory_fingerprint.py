@@ -1,4 +1,6 @@
 """Deterministic source manifest for local, portable and cached theory results."""
+import re
+import sys
 from hashlib import sha256
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
@@ -19,6 +21,14 @@ def source_manifest(roots: dict[str, Path]) -> dict[str, str]:
 
 
 def algorithm_digest() -> str:
+    if getattr(sys, "frozen", False):
+        # The freezer stores Python modules in an archive, so rglob can
+        # see only a subset of the sources present at build time.
+        digest_path = Path(sys._MEIPASS) / "theory-algorithm.sha256"
+        value = digest_path.read_text(encoding="ascii").strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise ValueError("冻结包三理论算法摘要无效")
+        return value
     app = Path(__file__).resolve().parents[1]
     roots = {"app": app}
     for package in DEPENDENCY_ROOTS:

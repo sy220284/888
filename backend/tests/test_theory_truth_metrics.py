@@ -81,6 +81,29 @@ def test_chan_points_pen_quasi_and_f1_buckets():
     assert rates["chan_pen_all"]["h5_hit_rate"] == 1.0
 
 
+def test_chan_momentum_uses_the_visible_suffix_at_long_history_cutoffs():
+    bars = make_bars([100.0 + i for i in range(500)])
+    payload = _chan_payload(bars, 460, {
+        "buy_points": [{"type": 3, "dt": bars[459]["date"].isoformat()}],
+    })
+    payload["bars"] = payload["bars"][-420:]
+    metrics = truth_counters()
+    evaluate_chan_points(payload, bars, metrics, set(), [])
+    assert metrics["chan_pen_all"]["h5_paired_n"] == 1
+    assert metrics["chan_pen_all"]["h5_paired_momentum_hit"] == 1
+
+    payload["bars"] = payload["bars"][-4:]
+    metrics = truth_counters()
+    evaluate_chan_points(payload, bars, metrics, set(), [])
+    assert metrics["chan_pen_all"]["h5_n"] == 1
+    assert metrics["chan_pen_all"]["h5_paired_n"] == 0
+
+    payload["bars"] = []
+    metrics = truth_counters()
+    evaluate_chan_points(payload, bars, metrics, set(), [])
+    assert not metrics
+
+
 def test_chan_f1_future_confirmation_rejected():
     bars = make_bars([100.0] * 40)
     def d(i):
@@ -306,3 +329,19 @@ def test_developing_impulse_retains_projection_without_direction_or_fallback():
     assert build_forecast(payload,{"day":active},None,[],include_gann=False,
                           screen_only=True)["selected"]["elliott"] is None
     assert build_forecast(payload,{"day":active[1:]},None,[],include_gann=False)["selected"]["elliott"]["targets"] == [13]
+
+
+def test_matched_market_outcomes_stop_at_the_split_and_at_price_basis_breaks(monkeypatch):
+    from types import SimpleNamespace
+
+    from scripts import evaluate_matched_market
+
+    rows = make_bars([100.0, 102.0, 104.0, 52.0, 53.0, 54.0])
+    days = [row["date"] for row in rows]
+    monkeypatch.setattr(evaluate_matched_market, "archive", SimpleNamespace(sessions=days))
+    daily = dict(zip(days, rows, strict=True))
+    factors = {days[3]: 2.0}
+    path_from = evaluate_matched_market.path_from
+    assert [b["close"] for b in path_from(daily, factors, 0, 5, "qfq", through=days[2])] == [102.0, 104.0]
+    assert [b["close"] for b in path_from(daily, factors, 0, 5, "qfq")][-3:] == [104.0, 106.0, 108.0]
+    assert [b["close"] for b in path_from(daily, factors, 0, 5, "raw")] == [102.0, 104.0]

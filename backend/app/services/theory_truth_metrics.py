@@ -58,11 +58,14 @@ def evaluate_chan_points(payload, all_bars, metrics, seen, samples, *, after=Non
     if not chan:
         return
     bars = payload["bars"]
-    axis = {day(b["date"]): i for i, b in enumerate(all_bars)}
     cutoff = day(payload["cutoff"])
+    if not bars or day(bars[-1]["date"]) != cutoff:
+        return
+    axis = {day(b["date"]): i for i, b in enumerate(all_bars)}
     if cutoff not in axis:
         return
     origin = axis[cutoff]
+    momentum = bars[-1]["close"] - bars[-6]["close"] if len(bars) >= 6 else 0
 
     def score(bucket, direction, entry):
         for horizon in HORIZONS:
@@ -77,12 +80,10 @@ def evaluate_chan_points(payload, all_bars, metrics, seen, samples, *, after=Non
             m[f"h{horizon}_adv_sum"] += outcome["adv"]
             m[f"h{horizon}_hit"] += int(outcome["fwd"] > 0)
             m[f"h{horizon}_excursion_win"] += int(outcome["fav"] > outcome["adv"])
-            if entry >= 5:
-                momentum = bars[entry]["close"] - bars[entry - 5]["close"]
-                if momentum:
-                    m[f"h{horizon}_paired_n"] += 1
-                    m[f"h{horizon}_paired_signal_hit"] += int(outcome["fwd"] > 0)
-                    m[f"h{horizon}_paired_momentum_hit"] += int(outcome["fwd"] * direction * momentum > 0)
+            if momentum:
+                m[f"h{horizon}_paired_n"] += 1
+                m[f"h{horizon}_paired_signal_hit"] += int(outcome["fwd"] > 0)
+                m[f"h{horizon}_paired_momentum_hit"] += int(outcome["fwd"] * direction * momentum > 0)
             samples.append({"bucket": bucket, "horizon": horizon, **outcome})
 
     recent = day(bars[-min(5, len(bars))]["date"])

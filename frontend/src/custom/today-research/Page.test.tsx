@@ -76,18 +76,18 @@ it('renders theory badges from one batch call and links to the matching theory t
   try {
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
     // 当前列表只发一个批量请求，不是逐只请求。
-    expect(calls.overview.mock.calls).toEqual([[['600000.SH']]])
+    expect(calls.overview.mock.calls).toEqual([[['600000.SH'], '2026-06-05']])
     const chan = host.querySelector<HTMLAnchorElement>('[aria-label="600000.SH 缠论：上行"]')!
     expect(chan).not.toBeNull()
     expect(chan.textContent).toContain('缠↑')
-    expect(chan.getAttribute('href')).toBe('/stock-analysis?symbol=600000.SH&view=theories&theory=chan')
+    expect(chan.getAttribute('href')).toBe('/stock-analysis?symbol=600000.SH&view=theories&as_of=2026-06-05&theory=chan')
     const elliott = host.querySelector<HTMLAnchorElement>('[aria-label="600000.SH 波浪理论：下行"]')!
     expect(elliott.textContent).toContain('浪↓')
-    expect(elliott.getAttribute('href')).toBe('/stock-analysis?symbol=600000.SH&view=theories&theory=elliott')
+    expect(elliott.getAttribute('href')).toBe('/stock-analysis?symbol=600000.SH&view=theories&as_of=2026-06-05&theory=elliott')
     // 无方向证据的理论只显示「—」，不得编造方向。
     const gann = host.querySelector<HTMLAnchorElement>('[aria-label="600000.SH 江恩理论：证据不足"]')!
     expect(gann.textContent).toContain('江—')
-    expect(gann.getAttribute('href')).toBe('/stock-analysis?symbol=600000.SH&view=theories&theory=gann')
+    expect(gann.getAttribute('href')).toBe('/stock-analysis?symbol=600000.SH&view=theories&as_of=2026-06-05&theory=gann')
   } finally {
     await cleanup(page)
   }

@@ -22,7 +22,9 @@ const theoryBadgeDefs = [
 
 // 迷你徽标：方向只能来自批量概览接口；无存证/证据不足一律「—」，不编造方向。
 // 箭头 + 状态点双编码，完整文案在 title/aria 中（方向词走 theoryLabels 单一映射）。
-function TheoryBadges({ symbol, item }: { symbol: string; item: TheoryOverviewItem | undefined }) {
+function TheoryBadges({ symbol, item, asOf }: { symbol: string; item: TheoryOverviewItem | undefined; asOf?: string }) {
+  const query = new URLSearchParams({ symbol, view: 'theories' })
+  if (asOf) query.set('as_of', asOf)
   return (
     <span className="inline-flex items-center gap-1">
       {theoryBadgeDefs.map(({ key, short, name }) => {
@@ -32,7 +34,7 @@ function TheoryBadges({ symbol, item }: { symbol: string; item: TheoryOverviewIt
         const tone = direction === 'up' ? 'bg-sky-400/15 text-sky-300' : direction === 'down' ? 'bg-zinc-400/15 text-zinc-300' : 'text-muted'
         const dot = direction === 'up' ? 'bg-sky-400' : direction === 'down' ? 'bg-zinc-400' : 'bg-zinc-500'
         return (
-          <Link key={key} to={`/stock-analysis?symbol=${encodeURIComponent(symbol)}&view=theories&theory=${key}`}
+          <Link key={key} to={`/stock-analysis?${query}&theory=${key}`}
             title={`${name}：${text}`} aria-label={`${symbol} ${name}：${text}`}
             className={`inline-flex items-center gap-1 rounded px-1 py-0.5 text-[11px] leading-4 hover:underline ${tone}`}>
             <span aria-hidden className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} />
@@ -62,10 +64,11 @@ export default function TodayResearch() {
   const data = query.data
   // 徽标数据：当前列表一次性批量取（上限与后端接口一致），失败只降级徽标。
   const badgeSymbols = (data?.candidates ?? []).map(item => item.symbol).slice(0, 50)
+  const badgeDay = data?.as_of ?? undefined
   const overview = useQuery({
-    queryKey: QK.theoryOverviewBatch(badgeSymbols),
-    queryFn: () => api.stockTheoriesOverviewBatch(badgeSymbols),
-    enabled: badgeSymbols.length > 0,
+    queryKey: QK.theoryOverviewBatch(badgeSymbols, badgeDay),
+    queryFn: () => api.stockTheoriesOverviewBatch(badgeSymbols, badgeDay),
+    enabled: !!badgeDay && badgeSymbols.length > 0,
     retry: false,
   })
   const overviewBySymbol = new Map((overview.data?.items ?? []).map(item => [item.symbol, item]))
@@ -109,7 +112,7 @@ export default function TodayResearch() {
                 {item.note && <p className="break-words text-xs text-secondary">{item.note}</p>}
               </div>
               <span className="text-xs tabular-nums text-secondary">{item.close == null ? '当日缺数' : `收盘 ${formatPrice(item.close)} · ${formatPct(item.change_pct)}`}</span>
-              <TheoryBadges symbol={item.symbol} item={overviewBySymbol.get(item.symbol)} />
+              <TheoryBadges symbol={item.symbol} item={overviewBySymbol.get(item.symbol)} asOf={badgeDay} />
               <button className={button} disabled={item.close == null || create.isPending} aria-label={`观察条件 ${item.symbol}`} onClick={() => {
                 if (!data.as_of) return
                 create.reset(); setAnswer(''); setForm({ candidate: item, day: data.as_of })

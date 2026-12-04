@@ -114,6 +114,16 @@ hiddenimports += collect_submodules("app.custom")
 # (同 issue #459 的显式声明先例): 避免冻结包静默漏收子模块, 导致桌面版
 # 缠论功能只在运行时才暴露缺失。
 hiddenimports += collect_submodules("chan")
+datas += [(str(ROOT / "backend" / "chan" / "LICENSE"), "chan")]
+
+# PYZ 中的源码在运行时不可遍历，按参与构建的代码生成完整指纹。
+theory_digest = Path(CONF["workpath"]) / "theory-algorithm.sha256"
+theory_digest.parent.mkdir(parents=True, exist_ok=True)
+theory_digest.write_bytes(subprocess.check_output(
+    [sys.executable, "-c", "from app.services.theory_fingerprint import algorithm_digest; print(algorithm_digest())"],
+    cwd=ROOT / "backend",
+))
+datas += [(str(theory_digest), ".")]
 
 # ── pywebview 平台后端 (动态导入, PyInstaller 默认抓不到) ────────────
 hiddenimports += collect_submodules("webview")

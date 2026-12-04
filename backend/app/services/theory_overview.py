@@ -30,12 +30,12 @@ def _item(symbol, status, payload=None, row=None, error=None):
     return item
 
 
-def overview_batch(repo, symbols, now):
+def overview_batch(repo, symbols, now, *, as_of=None):
     """逐只读取存证投影；symbols 须已由 API 层校验、去重并限制数量。"""
     items = []
     for symbol in symbols:
         try:
-            payload = three_theories.cached_screen_projection(repo, symbol, "day", now)
+            payload = three_theories.cached_screen_projection(repo, symbol, "day", now, as_of=as_of)
             row = screen_row(payload, date.fromisoformat(payload["cutoff"]))
         except three_theories.TheoryEvidenceUnavailable:
             items.append(_item(symbol, "insufficient"))

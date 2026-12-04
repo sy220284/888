@@ -36,11 +36,11 @@ def init(folder, profile):
     session_axis = {d: i for i,d in enumerate(archive.sessions)}
 
 
-def path_from(by_day, factors, pos, horizon, basis):
+def path_from(by_day, factors, pos, horizon, basis, *, through=None):
     bars=[]
     factor=1.
     for day in archive.sessions[pos+1:pos+1+horizon]:
-        if day not in by_day:
+        if (through is not None and day > through) or day not in by_day:
             break
         raw=by_day[day]
         if basis=="qfq":
@@ -82,7 +82,8 @@ def run_symbol(source):
             m["ineligible"]+=1
             continue
         idx=session_axis[cutoff]
-        path=path_from(raw,factors,idx,60,"qfq")
+        outcome_end = split if group == "design" else None
+        path=path_from(raw,factors,idx,60,"qfq",through=outcome_end)
         now=datetime.combine(cutoff,time(16),TZ)
         try:
             repo=ReplayRepo(symbol,rows,events,cutoff)
@@ -157,19 +158,18 @@ def run_symbol(source):
                 if v is None or not v.get("targets") or v.get("invalidation") is None:
                     m["wave_structure_without_projection"]+=1
                     continue
-                if not frozen[1]:
+                first_projection = not frozen[1]
+                if first_projection:
                     m["wave_first_projectable"]+=1
                     m["wave_projected_after_structure"]+=frozen[0]<idx
                 frozen[1]=True
                 if len(path)<60:
-                    m["wave_outcome_unavailable"]+=1
+                    if first_projection:
+                        m["wave_outcome_unavailable"]+=1
                     continue
                 z=wave_outcome(v,path)
-                zz=groups[group+"|wave:"+v["pattern"]]
-                zkey="wave",key
-                if zkey not in all_seen:
-                    zz.update(z)
-                    all_seen.add(zkey)
+                if first_projection:
+                    groups[group+"|wave:"+v["pattern"]].update(z)
                 if not z.get("eligible"):
                     continue
                 outcome=float(bool(z.get("target_first")))
@@ -190,7 +190,7 @@ def run_symbol(source):
                     m["wave_paired_n"]+=1
                     m["wave_primary_paired_hit"]+=pm[0]
                     m["wave_alternate_paired_hit"]+=sum(x[0] for x in peers)/len(peers)
-        raw_path=path_from(raw,factors,idx,192,"raw")
+        raw_path=path_from(raw,factors,idx,192,"raw",through=outcome_end)
         if gr.get("forecast") and raw_path:
             emitted=set()
             for w in gr["forecast"].get("gann_time",()):
@@ -198,7 +198,7 @@ def run_symbol(source):
                 t=bisect_left(archive.sessions,date0)
                 if w["axis"]=="session_date" and (t>=len(archive.sessions) or archive.sessions[t]!=date0):
                     continue
-                if 2<=t-idx<=len(raw_path)-5:
+                if 2<=t-idx<=len(raw_path)-6:
                     emitted.add(t)
             # Widening the number of windows does not increase the denominator:
             # adjacent windows are one slot. Shift within the same origin and
@@ -207,7 +207,7 @@ def run_symbol(source):
                 if any(t in gann_centers for t in range(target-2,target+3)):
                     continue
                 lead=target-idx
-                controls=[k for k in range(max(idx+2,target-min(12,lead//2)),min(idx+len(raw_path)-5,target+min(12,lead//2))+1)
+                controls=[k for k in range(max(idx+2,target-min(12,lead//2)),min(idx+len(raw_path)-6,target+min(12,lead//2))+1)
                           if all(j not in emitted for j in (k-2,k-1,k,k+1,k+2))]
                 if not controls:
                     m["gann_no_matched_control"]+=1

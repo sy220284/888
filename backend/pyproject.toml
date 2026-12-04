@@ -92,7 +92,7 @@ tivelo-market-cn = { path = "../packages/tivelo-market-cn", editable = true }
 tivelo-backtest = { path = "../packages/tivelo-backtest", editable = true }
 
 [tool.hatch.build.targets.wheel]
-packages = ["app"]
+packages = ["app", "chan"]
 
 [tool.ruff]
 line-length = 100

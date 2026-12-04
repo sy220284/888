@@ -5244,9 +5244,9 @@ export const api = {
     }
     return request<TheoryResult>(`/api/stock-analysis/theories?${query}`, { signal, quiet: true })
   },
-  stockTheoriesOverviewBatch: (symbols: string[]) =>
+  stockTheoriesOverviewBatch: (symbols: string[], asOf?: string) =>
     request<{ items: TheoryOverviewItem[] }>('/api/stock-analysis/theories/overview-batch', {
-      method: 'POST', body: JSON.stringify({ symbols }), quiet: true,
+      method: 'POST', body: JSON.stringify({ symbols, as_of: asOf }), quiet: true,
     }),
   stockAnalysisLevels: (symbol: string, days = 120, includeInput = false) =>
     request<StockLevels>(`/api/stock-analysis/levels?symbol=${encodeURIComponent(symbol)}&days=${days}${includeInput ? '&include_input=true' : ''}`),

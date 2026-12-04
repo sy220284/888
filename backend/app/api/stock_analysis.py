@@ -30,6 +30,7 @@ from app.services import stock_reports, theory_overview, theory_screener
 from app.services.ndjson_heartbeat import with_heartbeat
 from app.services.stock_analyzer import analyze_stock_stream
 from app.services.three_theories import Period, analyze_three_theories, theory_response_section
+from app.services.today_research import closed_through
 from app.services.shared_work import WorkBusyError
 
 logger = logging.getLogger(__name__)
@@ -219,6 +220,7 @@ def get_theories(
 class TheoryOverviewBatchRequest(BaseModel):
     symbols: list[Annotated[str, Field(pattern=r"^[0-9]{6}\.(SH|SZ|BJ)$")]] = Field(
         ..., min_length=1, max_length=theory_overview.MAX_SYMBOLS)
+    as_of: date | None = None
 
 
 @router.post("/theories/overview-batch")
@@ -229,7 +231,10 @@ def get_theories_overview_batch(request: Request, req: TheoryOverviewBatchReques
     无存证或单只失败只影响该只，不整单作废。
     """
     symbols = list(dict.fromkeys(req.symbols))
-    return theory_overview.overview_batch(request.app.state.repo, symbols, cn_now())
+    now = cn_now()
+    if req.as_of is not None and req.as_of > closed_through(now):
+        raise HTTPException(422, "分析日期必须在已收盘日期范围内")
+    return theory_overview.overview_batch(request.app.state.repo, symbols, now, as_of=req.as_of)
 
 
 @router.post("/theories/chan-strict")
