@@ -76,3 +76,38 @@ def test_columnar_projection_matches_existing_pipeline_bit_for_bit(mode):
     expected=old.select("date",*fields,"volume").to_dicts()
     actual,_=project_prices(rows,events,symbol,days[-1],mode)
     assert actual==expected
+
+
+@pytest.mark.parametrize("mode", ["qfq", "hfq"])
+def test_market_adjustment_reuses_one_kernel_and_isolates_invalid_securities(mode, monkeypatch):
+    from app.services import theory_price_basis as basis
+    from random import Random
+    from app.indicators.pipeline import _apply_adj_factor
+    import polars as pl
+    from math import prod
+    rng = Random(1224)
+    days = [date(2025,1,1)+timedelta(days=i) for i in range(180)]
+    inputs, expected = {}, {}
+    for index in range(7):
+        symbol = f"{600000+index}.SH"
+        rows = [{"date": d, "open": p, "high": p*1.01, "low": p*.98, "close": p,
+                 "volume": None if i%11==0 else 100.0}
+                for i,d in enumerate(days[index:]) for p in [rng.uniform(1,100)]]
+        events = [{"trade_date": d, "ex_factor": rng.uniform(.8,1.2)} for d in days[::17+index]]
+        rng.shuffle(events)
+        inputs[symbol] = rows, events
+        records = [{"symbol":symbol, **event} for event in events]
+        old = _apply_adj_factor(pl.DataFrame([{**r,"symbol":symbol} for r in rows]),pl.DataFrame(records))
+        if mode == "hfq":
+            old = old.with_columns([pl.col(key)*prod(r["ex_factor"] for r in events) for key in basis.OHLC])
+        expected[symbol] = old.select("date", *basis.OHLC, "volume").to_dicts()
+    inputs["bad"] = (rows, [{"trade_date":days[0],"ex_factor":0.0}])
+    calls = []
+    def counted(frame, factors):
+        calls.append(frame["symbol"].n_unique())
+        return _apply_adj_factor(frame, factors)
+    monkeypatch.setattr(basis, "_apply_adj_factor", counted)
+    results, errors = basis.project_prices_batch(inputs, days[-1], mode)
+    assert calls == [7]
+    assert {symbol: value[0] for symbol,value in results.items()} == expected
+    assert set(errors) == {"bad"}

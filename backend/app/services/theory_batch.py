@@ -120,11 +120,18 @@ def _calculate_chunk(chunk, members, periods, now, as_of, start, end, calendar_n
         if cancelled and cancelled():
             return
         try:
-            histories[symbol] = svc._prepare_history(chunk, symbol, start, end, calendar_now, price_basis)
+            histories[symbol] = svc._prepare_history(chunk, symbol, start, end, calendar_now, "raw")
         except MemoryError:
             raise
         except Exception as exc:
             yield symbol, None, None, exc
+    if price_basis != "raw":
+        if cancelled and cancelled():
+            return
+        histories, errors = svc._project_histories(chunk, histories, end, price_basis)
+        for symbol in members:
+            if symbol in errors:
+                yield symbol, None, None, errors[symbol]
     charts = (chart for prepared in histories.values() for chart in _axes(prepared, periods))
     with packed_theory_axes(charts):
         for symbol in members:

@@ -66,7 +66,7 @@ from app.services.shared_work import SharedWork
 from app.services.theory_checkpoints import daily_f1_checkpoint, cached_gann_swing
 from app.services.theory_structure_store import cached_structure, code_version, read_structure
 from app.repository import RawDailyUnavailable
-from app.services.theory_price_basis import TheoryInputError, project_prices
+from app.services.theory_price_basis import TheoryInputError, project_prices_batch
 from app.services.today_research import CLOSE_READY, VENUES, calendar_days, closed_through
 
 class TheoryEvidenceUnavailable(LookupError):
@@ -504,17 +504,38 @@ def _prepare_history(repo, symbol, history_start, end, calendar_now, price_basis
     quarantined_dates = set()
     raw_history = _read_bars(repo, symbol, history_start, end, nontrading,
                              closed_dates=closed_dates, quarantined_dates=quarantined_dates)
-    factors = []
-    history = raw_history
-    basis_meta = {"mode": "raw", "availability": "current_archive_closed_prefix"}
-    basis_label = PRICE_BASIS
-    if price_basis != "raw":
-        asset = repo.resolve_asset_type(symbol)
-        factors = repo.get_theory_factor_events(symbol, end, asset).to_dicts()
-        history, basis_meta = project_prices(raw_history, factors, symbol, end, price_basis)
-        basis_label = ("前复权" if price_basis == "qfq" else "后复权") + "（当前档案按截止日生效事件重算）"
-    return PreparedTheoryHistory(end, (sessions, nontrading, raw_history, factors, history,
-                                       basis_meta, basis_label, tuple(sorted(quarantined_dates))))
+    prepared = PreparedTheoryHistory(end, (sessions, nontrading, raw_history, [], raw_history,
+        {"mode": "raw", "availability": "current_archive_closed_prefix"}, PRICE_BASIS,
+        tuple(sorted(quarantined_dates))))
+    if price_basis == "raw":
+        return prepared
+    adjusted, errors = _project_histories(repo, {symbol: prepared}, end, price_basis)
+    if symbol in errors:
+        raise errors[symbol]
+    return adjusted[symbol]
+
+
+def _project_histories(repo, histories, end, price_basis):
+    """Shared adjustment phase for individual charts and market shards."""
+    inputs, errors = {}, {}
+    for symbol, prepared in histories.items():
+        try:
+            asset = repo.resolve_asset_type(symbol)
+            factors = repo.get_theory_factor_events(symbol, end, asset).to_dicts()
+            inputs[symbol] = (prepared.source[2], factors)
+        except MemoryError:
+            raise
+        except Exception as exc:
+            errors[symbol] = exc
+    projections, failures = project_prices_batch(inputs, end, price_basis)
+    errors.update(failures)
+    basis_label = ("前复权" if price_basis == "qfq" else "后复权") + "（当前档案按截止日生效事件重算）"
+    result = {}
+    for symbol, (history, meta) in projections.items():
+        sessions, nontrading, raw, _, _, _, _, quarantined = histories[symbol].source
+        result[symbol] = PreparedTheoryHistory(end, (sessions, nontrading, raw, inputs[symbol][1],
+                                                    history, meta, basis_label, quarantined))
+    return result, errors
 
 
 def _analyze_three_theories(
