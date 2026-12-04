@@ -79,7 +79,7 @@ def test_columnar_projection_matches_existing_pipeline_bit_for_bit(mode):
 
 
 @pytest.mark.parametrize("mode", ["qfq", "hfq"])
-def test_market_adjustment_reuses_one_kernel_and_isolates_invalid_securities(mode, monkeypatch):
+def test_market_adjustment_preserves_exact_kernel_and_isolates_invalid_securities(mode, monkeypatch):
     from app.services import theory_price_basis as basis
     from random import Random
     from app.indicators.pipeline import _apply_adj_factor
@@ -108,6 +108,6 @@ def test_market_adjustment_reuses_one_kernel_and_isolates_invalid_securities(mod
         return _apply_adj_factor(frame, factors)
     monkeypatch.setattr(basis, "_apply_adj_factor", counted)
     results, errors = basis.project_prices_batch(inputs, days[-1], mode)
-    assert calls == [7]
+    assert calls == [1] * 7
     assert {symbol: value[0] for symbol,value in results.items()} == expected
     assert set(errors) == {"bad"}

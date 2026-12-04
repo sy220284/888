@@ -43,16 +43,16 @@ def _factor_evidence(rows, events, symbol, cutoff, mode):
 
 
 def project_prices_batch(inputs, cutoff, mode):
-    """Apply the production adjustment kernel once to a bounded symbol panel.
+    """Validate each security and preserve the exact production price kernel.
 
-    Each input is (validated raw rows, factor events). Validate independently
-    before joining; an invalid security cannot poison the other securities.
-    The single-symbol entry uses the same path and numerical ordering.
+    The batch owns the complete adjustment phase. The existing Polars kernel
+    can round a grouped panel differently from a single-symbol panel, so
+    arithmetic is deliberately applied to each symbol's original columns.
+    This preserves strict price comparisons and historical proof digests.
     """
     if mode not in ("qfq", "hfq"):
         raise ValueError("复权口径无效")
-    results, errors, metadata, totals = {}, {}, {}, {}
-    frames, factors = [], []
+    results, errors = {}, {}
     for symbol, (rows, events) in inputs.items():
         try:
             records, meta, total = _factor_evidence(rows, events, symbol, cutoff, mode)
@@ -62,26 +62,18 @@ def project_prices_batch(inputs, cutoff, mode):
         if not rows:
             results[symbol] = (rows, meta)
             continue
-        metadata[symbol] = meta
-        totals[symbol] = total
-        frames.append(pl.DataFrame({"symbol": [symbol] * len(rows),
-                                    "date": [row["date"] for row in rows],
-                                    **{key: [row[key] for row in rows] for key in (*OHLC, "volume")}},
-                                   schema_overrides={key: pl.Float64 for key in (*OHLC, "volume")}))
-        factors.extend(records)
-    if frames:
-        adjusted = _apply_adj_factor(pl.concat(frames), pl.DataFrame(factors))
+        frame = pl.DataFrame({"symbol": [symbol] * len(rows),
+                                "date": [row["date"] for row in rows],
+                                **{key: [row[key] for row in rows] for key in (*OHLC, "volume")}})
+        adjusted = _apply_adj_factor(frame, pl.DataFrame(records))
         if mode == "hfq":
-            scale = pl.DataFrame({"symbol": list(totals), "_theory_total": list(totals.values())})
-            adjusted = adjusted.join(scale, on="symbol", how="left", maintain_order="left").with_columns(
-                [pl.col(key) * pl.col("_theory_total") for key in OHLC])
-        for (symbol,), frame in adjusted.select("symbol", "date", *OHLC, "volume").partition_by("symbol", as_dict=True).items():
-            # Columnar validation before materializing records at the structure boundary.
-            valid = pl.all_horizontal(*(pl.col(key).is_finite() & (pl.col(key) > 0) for key in OHLC))
-            if not frame.select(valid.all()).item():
-                errors[symbol] = TheoryInputError("复权价格超出有效范围")
-                continue
-            results[symbol] = (frame.drop("symbol").sort("date").to_dicts(), metadata[symbol])
+            adjusted = adjusted.with_columns([pl.col(key) * total for key in OHLC])
+        adjusted = adjusted.select("date", *OHLC, "volume")
+        valid = pl.all_horizontal(*(pl.col(key).is_finite() & (pl.col(key) > 0) for key in OHLC))
+        if not adjusted.select(valid.fill_null(False).all()).item():
+            errors[symbol] = TheoryInputError("复权价格超出有效范围")
+            continue
+        results[symbol] = (adjusted.to_dicts(), meta)
     return results, errors
 
 

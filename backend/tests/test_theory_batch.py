@@ -357,3 +357,33 @@ def test_spawned_market_shards_match_serial_and_preserve_source_reads():
     assert actual == expected
     _ANALYSIS_WORK.clear()
     _CHART_WORK.clear()
+
+
+def test_columnar_raw_validation_preserves_suspension_and_error_order():
+    from types import SimpleNamespace
+    from app.services.three_theories import _read_bars
+    from app.services.theory_price_basis import TheoryInputError
+
+    days = [date(2025, 1, i) for i in range(2, 9)]
+    def row(day, price=10., volume=100.):
+        return {"date":day, **{f"raw_{k}":price for k in ("open","high","low","close")},
+                "raw_volume":volume}
+    rows = [row(days[0]), row(days[1], 0., None), row(days[2], 10., 0.),
+            row(days[3], 10., 0.), row(days[4]), row(days[5])]
+    repo = SimpleNamespace(resolve_asset_type=lambda _: "stock",
+                           get_backtest_raw_daily=lambda *a, **k: pl.DataFrame(rows))
+    evidence = {days[2]: {"source":"archive"}, days[4]: {"source":"obsolete"}}
+    quarantined = set()
+    result = _read_bars(repo, "600000.SH", days[0], days[-1], evidence,
+                        closed_dates={days[5]}, quarantined_dates=quarantined)
+    assert [r["date"] for r in result] == [days[0], days[3], days[4]]
+    assert set(evidence) == {days[1], days[2]}
+    assert evidence[days[2]] == {"source":"archive"}
+    assert quarantined == {days[5]}
+    rows.append(row(days[6], 10., -1.))
+    rows[0]["raw_low"] = 20.
+    with pytest.raises(TheoryInputError, match=f"{days[0]} 日 K 价格无效"):
+        _read_bars(repo, "600000.SH", days[0], days[-1], evidence)
+    rows[0]["raw_low"] = 10.
+    with pytest.raises(TheoryInputError, match=f"{days[6]} 日 K 成交量无效"):
+        _read_bars(repo, "600000.SH", days[0], days[-1], evidence)

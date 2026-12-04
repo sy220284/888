@@ -66,7 +66,7 @@ from app.services.shared_work import SharedWork
 from app.services.theory_checkpoints import daily_f1_checkpoint, cached_gann_swing
 from app.services.theory_structure_store import cached_structure, code_version, read_structure
 from app.repository import RawDailyUnavailable
-from app.services.theory_price_basis import TheoryInputError, project_prices_batch
+from app.services.theory_price_basis import TheoryInputError, project_prices, project_prices_batch
 from app.services.today_research import CLOSE_READY, VENUES, calendar_days, closed_through
 
 class TheoryEvidenceUnavailable(LookupError):
@@ -246,31 +246,36 @@ def _read_bars(repo, symbol: str, start: date, end: date, nontrading=None, *,
         if quarantined_dates is not None:
             quarantined_dates.update(rejected)
         rows = rows.filter(~pl.col("date").is_in(sorted(rejected)))
-    result = rows.to_dicts()
-    if len(set(rows["date"])) != rows.height:
+    if rows["date"].is_duplicated().any():
         raise TheoryInputError("本地日 K 含重复交易日，请先修复数据")
-    traded = []
-    for row in result:
-        # Historical zero-open/high rows are positive evidence; a zero volume
-        # with normal prices alone is not sufficient without stored evidence.
-        if asset in ("stock", "etf") and row["volume"] in (0, None) and (
-            row["open"] == row["high"] == 0 or
-            (row["volume"] == 0 and nontrading is not None and row["date"] in nontrading)
-        ):
-            if nontrading is not None:
-                nontrading.setdefault(row["date"], {"source": "raw_daily_partition", "reason": "explicit_zero_trade_observation"})
-            continue
+    # Validate on the existing columnar panel. Python only materializes the
+    # admitted rows and sparse nontrading evidence, not every intermediate.
+    if asset in ("stock", "etf"):
+        volume = pl.col("volume")
+        explicit = (pl.col("open") == 0) & (pl.col("high") == 0)
+        recorded = pl.col("date").is_in(sorted(nontrading)) if nontrading else pl.lit(False)
+        stopped = (((volume.is_null() | (volume == 0)) & explicit)
+                   | ((volume == 0) & recorded)).fill_null(False)
         if nontrading is not None:
-            nontrading.pop(row["date"], None)
-        if (
-            any(row[col] is None or not isfinite(row[col]) or row[col] <= 0 for col in OHLC)
-            or not (row["low"] <= min(row["open"], row["close"]) <= max(row["open"], row["close"]) <= row["high"])
-        ):
-            raise TheoryInputError(f"{row['date']} 日 K 价格无效，请先修复数据")
-        if row["volume"] is not None and (not isfinite(row["volume"]) or row["volume"] < 0):
-            raise TheoryInputError(f"{row['date']} 日 K 成交量无效，请先修复数据")
-        traded.append(row)
-    return traded
+            for day in rows.filter(stopped)["date"]:
+                nontrading.setdefault(day, {"source": "raw_daily_partition",
+                                            "reason": "explicit_zero_trade_observation"})
+        rows = rows.filter(~stopped)
+    if nontrading:
+        for day in set(nontrading).intersection(rows["date"]):
+            nontrading.pop(day)
+    price_valid = (pl.all_horizontal(*(pl.col(col).is_finite() & (pl.col(col) > 0) for col in OHLC))
+                   & (pl.col("low") <= pl.min_horizontal("open", "close"))
+                   & (pl.max_horizontal("open", "close") <= pl.col("high"))).fill_null(False)
+    volume_valid = (pl.col("volume").is_null() |
+                    (pl.col("volume").is_finite() & (pl.col("volume") >= 0))).fill_null(False)
+    invalid = rows.filter(~(price_valid & volume_valid)).head(1)
+    if not invalid.is_empty():
+        day = invalid["date"][0]
+        if not invalid.select(price_valid).item():
+            raise TheoryInputError(f"{day} 日 K 价格无效，请先修复数据")
+        raise TheoryInputError(f"{day} 日 K 成交量无效，请先修复数据")
+    return rows.to_dicts()
 
 
 def _gann(
