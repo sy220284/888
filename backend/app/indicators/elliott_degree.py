@@ -106,3 +106,48 @@ def describe_degree(period: str | None, nesting: int = 0) -> dict | None:
     return {"index": index, "name": DEGREES[index][0], "name_zh": DEGREES[index][1],
             "basis": "period_anchor_plus_nesting", "anchor_period": period,
             "nesting": max(0, nesting)}
+
+
+_COMBINATION_ROLES = {3: ("W", "X", "Y"), 5: ("W", "X1", "Y", "X2", "Z")}
+
+
+def combination_degree_accounting(family, legs, period=None, roles=None):
+    """Degree accounting for a proven W/X/Y(/X/Z) combination.
+
+    Framework 5.3: the components of a combination each sit ONE degree
+    below the combination itself, and their own A/B/C sit TWO below.
+    This is a bookkeeping check over an already-proven cross-period
+    reconciliation, reported as review evidence only -- it never
+    rejects a candidate (grammar remains the single hard-rule judge).
+    A component proven as a combination in its own right breaks the
+    accounting: that component's A/B/C would land three degrees below
+    the parent instead of two, so the chain is flagged `overdepth` for
+    human review.  Components are proven on the finer period axis, so
+    their descriptor anchors at `period` and their A/B/C one nesting
+    deeper on the same axis.
+    """
+    if family not in ("MZ", "CMB"):
+        return None
+    roles = tuple(roles) if roles else _COMBINATION_ROLES.get(len(legs))
+    if roles is None or len(roles) != len(legs):
+        return None
+    rows = []
+    for role, leg in zip(roles, legs, strict=True):
+        chosen = leg.get("chosen")
+        if chosen is None:
+            rows.append({"role": role, "family": None, "status": "unproven",
+                         "reason": "component_not_proven"})
+        elif chosen.get("family") in ("MZ", "CMB"):
+            rows.append({"role": role, "family": chosen["family"], "status": "overdepth",
+                         "reason": "combination_component_pushes_its_abc_to_plus_3"})
+        else:
+            rows.append({"role": role, "family": chosen.get("family"),
+                         "status": "accounted", "reason": None})
+    return {"family": family,
+            "status": "consistent" if all(row["status"] == "accounted" for row in rows)
+                      else "review",
+            "expected_offsets": {"components": 1, "grandchildren": 2},
+            "component_degree": describe_degree(period, 0),
+            "grandchild_degree": describe_degree(period, 1),
+            "components": rows,
+            "basis": "framework_5_3_degree_accounting_review_only"}

@@ -3,6 +3,7 @@ from datetime import date
 from itertools import pairwise
 
 from app.indicators.elliott import pivot_events
+from app.indicators.elliott_degree import combination_degree_accounting
 from app.indicators.elliott_grammar import child_templates, compound_identity, parse_wave_grammar
 
 
@@ -170,6 +171,10 @@ def reconcile_period(parent, period, daily_bars, searcher=None, *, mapped=None, 
                                 else "adaptive_scale_children_require_finer_proof" if any(c["status"]=="scale_geometry" for c in children)
                                 else "direct_children_match_parent_but_finer_subdivision_unproved")
             result["child_score"] = sum(c["score"] for c in children)/len(children)
+            accounting = combination_degree_accounting(
+                parent["family"], result["legs"], period, result.get("child_roles"))
+            if accounting is not None:
+                result["degree_accounting"] = accounting
             return result
     covered = sum(bool(choices_for_leg) for choices_for_leg in choices)
     if 0 < covered < len(choices):
