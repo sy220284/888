@@ -4,7 +4,7 @@ import {
   chanPointName, coverageName, directionName, elliottDegreeName, elliottFamilyName, elliottGrammarStatusName,
   elliottSubtypeName, extensionRelationName, forecastMethodName, gannAngleEventKindName, gannAnglePositionName,
   gannIntradayStatusName, gannSquareKindName, gannWindowStatusName, periodName, priceBasisName,
-  throwOverStatusName, waveDegreeName, wavePathBasisName,
+  doubleRetracementStatusName, throwOverStatusName, waveDegreeName, wavePathBasisName,
 } from './theoryLabels'
 
 describe('theoryLabels 共享与波浪文案', () => {
@@ -59,6 +59,13 @@ describe('theoryLabels 共享与波浪文案', () => {
     expect(extensionRelationName('wave5_equality_with_wave1')).toBe('第 5 浪与第 1 浪等长')
     expect(extensionRelationName('wave5_0.618_of_wave1')).toContain('0.618')
   })
+
+  it('双重回撤跟踪状态用中文展示，未知值原样回退', () => {
+    expect(doubleRetracementStatusName('double_retracement')).toBe('双重回撤（两次经过延长起点）')
+    expect(doubleRetracementStatusName('first_pass')).toBe('已第一次经过延长起点')
+    expect(doubleRetracementStatusName('no_pass')).toBe('尚未经过延长起点')
+    expect(doubleRetracementStatusName('unknown_status')).toBe('unknown_status')
+  }))
 
   it('浪位路径依据区分对账确认与父腿语境', () => {
     expect(wavePathBasisName('reconciled')).toBe('对账确认')

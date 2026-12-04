@@ -26,6 +26,13 @@ the 2-tick channel tolerance) are judged on a declared proxy or left
 unknown -- never silently passed.
 """
 
+# Declared engineering proxy for the proportion guideline: the framework
+# tolerance is 2 ticks, but no tick size reaches this layer, so ratio
+# anchors are judged inside a relative window on the log-length ratio.
+# Named (not inlined) so the truth-layer evaluation can trial alternative
+# windows against held-out outcomes without touching the hard rules.
+PROPORTION_PROXY_TOLERANCE = 0.02
+
 _SHARP = {"锯齿调整"}
 _SIDEWAYS = {"普通平台", "扩张平台", "顺势平台", "收敛三角调整", "扩张三角调整",
              "双重组合调整", "三重组合调整"}
@@ -149,8 +156,8 @@ def _proportion(record):
     """One canonical ratio anchor hit: 0.618 wave-2, 0.382 wave-4, or Z A/C equality.
 
     The framework tolerance is 2 ticks; no tick size reaches this layer,
-    so the declared engineering proxy is a 2% relative window on the
-    log-length ratio.
+    so the declared engineering proxy is the relative window
+    PROPORTION_PROXY_TOLERANCE on the log-length ratio.
     """
     prices = [point["price"] for point in record["points"]]
     hits = []
@@ -158,13 +165,13 @@ def _proportion(record):
         w1 = _log_len(prices[0], prices[1])
         w3 = _log_len(prices[2], prices[3])
         if w1:
-            hits.append(abs(_log_len(prices[1], prices[2]) / w1 - 0.618) <= 0.02)
+            hits.append(abs(_log_len(prices[1], prices[2]) / w1 - 0.618) <= PROPORTION_PROXY_TOLERANCE)
         if w3:
-            hits.append(abs(_log_len(prices[3], prices[4]) / w3 - 0.382) <= 0.02)
+            hits.append(abs(_log_len(prices[3], prices[4]) / w3 - 0.382) <= PROPORTION_PROXY_TOLERANCE)
     elif record["pattern"] == "锯齿调整" and len(prices) == 4:
         a, c = _log_len(prices[0], prices[1]), _log_len(prices[2], prices[3])
         if a:
-            hits.append(abs(c / a - 1.0) <= 0.02)
+            hits.append(abs(c / a - 1.0) <= PROPORTION_PROXY_TOLERANCE)
     if not hits:
         return {"state": "not_applicable", "basis": "no_ratio_anchor_for_pattern"}
     return {"state": "pass" if any(hits) else "fail",

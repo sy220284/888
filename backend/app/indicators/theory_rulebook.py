@@ -20,7 +20,7 @@ class Rule:
     source: str
 
 
-RULEBOOK_VERSION = "theory-rulebook-v4"
+RULEBOOK_VERSION = "theory-rulebook-v5"
 RULES = (
     Rule("CN-VISIBILITY", "shared", "2", "engineering", "exchange_calendar_and_closed_session",
          "docs/three-theories-acceptance.md"),
@@ -62,6 +62,9 @@ RULES = (
          "docs/research/three-theories/gann/framework.md"),
     Rule("EW-CHANNEL", "elliott", "1", "guideline", "frost_prechter_1_3_then_2_4_frozen_on_bar_axis",
          "https://www.elliottwave.com/waveopedia/channeling/"),
+    Rule("EW-DOUBLE-RETRACE", "elliott", "1", "guideline",
+         "extended_fifth_origin_two_pass_tracking_after_subdivision_confirmed_extension",
+         "docs/research/three-theories/elliott/framework.md"),
     Rule("GANN-1949-SWING", "gann", "1", "definition", "three_consecutive_extrema_and_separate_prior_swing_break",
          "docs/research/three-theories/gann/framework.md"),
     Rule("GANN-COUNT", "gann", "2", "definition", "anchor_excluded_cycles_and_ga29_inclusive_calendar",

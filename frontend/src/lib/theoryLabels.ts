@@ -151,6 +151,16 @@ export function throwOverStatusName(status: string): string {
   return throwOverStatusNames[status] ?? status
 }
 
+// 末浪延长后的双重回撤跟踪状态（情景旁证，非判定）：五浪延长经细分
+// 确认后，修正是否两次经过延长起点。
+const doubleRetracementStatusNames: Record<string, string> = {
+  no_pass: '尚未经过延长起点', first_pass: '已第一次经过延长起点',
+  double_retracement: '双重回撤（两次经过延长起点）',
+}
+export function doubleRetracementStatusName(status: string): string {
+  return doubleRetracementStatusNames[status] ?? status
+}
+
 // 层级浪位路径（如 III-[3]）的依据：跨周期对账的精确子浪覆盖，或联立
 // 分析的父腿语境定位。两者强度不同，展示时必须区分。
 const wavePathBasisNames: Record<string, string> = {

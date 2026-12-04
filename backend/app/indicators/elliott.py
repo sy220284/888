@@ -204,6 +204,120 @@ def _extension_evidence(record: dict) -> dict | None:
             "status": "confirmed" if confirmed else "unverified_no_subdivision_evidence"}
 
 
+def _double_retracement_evidence(record: dict, points: Sequence[Pivot],
+                                 bars: Sequence[dict]) -> dict | None:
+    """Track the double retracement that may follow an extended fifth wave.
+
+    Elliott (1938 ch. V; 1946 ch. VI, fig. 48) singles out the correction
+    after a final-wave extension: price first retraces back to near the
+    start of the extension, passing once through the price region the
+    extension covered; an intervening counter-move re-enters that region;
+    then price passes through the extension origin a second time, the
+    three legs forming the A/B/C of the correction.  Framework 3.1 lists
+    this as a sourced scenario annotation to be tracked -- extension
+    degree, origin, first-pass direction, second pass, whether A/B/C has
+    formed -- never as a promise that it must occur, so this is evidence
+    only: it neither confirms nor rejects any scenario (rulebook
+    EW-DOUBLE-RETRACE, guideline kind).
+
+    Only a subdivision-confirmed fifth-wave extension earns the tracker
+    (the same promotion rule as `_extension_evidence`); an amplitude-only
+    candidate has no confirmed extension whose origin could be passed
+    twice.  The scan is a linear pass over the bars after the impulse's
+    last pivot, in the impulse's own window: a pass is a bar trading
+    at-or-through the extension origin against the impulse direction, a
+    leg ends when a close crosses back through the origin the other way,
+    and each leg reports its extreme as of its end (or the window end).
+    If the first pass and the bounce begin on the same bar, their
+    intrabar order is unknowable at this resolution and the bounce is
+    flagged `same_bar` instead of being silently asserted.
+    """
+    extension = record.get("extension") or {}
+    if (record.get("pattern") != "五浪推动" or len(points) != 6
+            or extension.get("leg") != 5
+            or extension.get("basis") != "subdivision_confirmed"):
+        return None
+    end = points[-1].index
+    if end + 1 >= len(bars):
+        return None
+    up = points[1].high
+    sign = 1 if up else -1
+    origin = points[4].price
+
+    def adverse(bar):
+        return bar["low"] if up else bar["high"]
+
+    def favourable(bar):
+        return bar["high"] if up else bar["low"]
+
+    def reached(price):
+        return sign * (price - origin) <= 0
+
+    first_pass = bounce = second_pass = None
+    bounce_same_bar = False
+    first_reach = None
+    adverse_extreme = None
+    favourable_extreme = None
+    phase = "first"
+    for t in range(end + 1, len(bars)):
+        bar = bars[t]
+        adv, fav = adverse(bar), favourable(bar)
+        if phase != "bounce" and (adverse_extreme is None
+                                  or sign * (adv - adverse_extreme[0]) < 0):
+            adverse_extreme = (adv, t)
+        if phase == "first":
+            if first_reach is None and reached(adv):
+                first_reach = t
+            if (adverse_extreme is not None and reached(adverse_extreme[0])
+                    and sign * (bar["close"] - origin) > 0):
+                first_pass = adverse_extreme
+                bounce_same_bar = t == first_reach
+                phase = "bounce"
+                favourable_extreme = (fav, t)
+        elif phase == "bounce":
+            if sign * (fav - favourable_extreme[0]) > 0:
+                favourable_extreme = (fav, t)
+            if sign * (bar["close"] - origin) < 0:
+                bounce = favourable_extreme
+                phase = "second"
+                adverse_extreme = (adv, t)
+        elif reached(adverse_extreme[0]) and sign * (bar["close"] - origin) > 0:
+            second_pass = adverse_extreme
+            break
+    if phase == "first" and adverse_extreme is not None and reached(adverse_extreme[0]):
+        first_pass = adverse_extreme
+    if phase == "bounce":
+        bounce = favourable_extreme
+    if phase == "second" and adverse_extreme is not None and reached(adverse_extreme[0]):
+        second_pass = adverse_extreme
+
+    def leg(extreme, direction):
+        if extreme is None:
+            return None
+        price, t = extreme
+        return {"direction": direction, "extreme_price": price, "date": bars[t]["date"]}
+
+    adverse_word = "down" if up else "up"
+    bounce_row = leg(bounce, "up" if up else "down")
+    if bounce_row is not None:
+        bounce_row["same_bar"] = bounce_same_bar
+    status = ("double_retracement" if second_pass is not None else
+              "first_pass" if first_pass is not None else "no_pass")
+    return {
+        "extension_leg": 5,
+        "degree": record.get("wave_degree"),
+        "extension_start": {"date": bars[points[4].index]["date"], "price": origin},
+        "extension_extreme": {"date": bars[points[5].index]["date"],
+                              "price": points[5].price},
+        "first_pass": leg(first_pass, adverse_word),
+        "bounce": bounce_row,
+        "second_pass": leg(second_pass, adverse_word),
+        "abc_formed": bool(first_pass and bounce and second_pass),
+        "status": status,
+        "basis": "extended_fifth_subdivision_confirmed",
+    }
+
+
 def _wave3_extension_amplitude(points: Sequence[Pivot]) -> tuple[float, float] | None:
     """Log lengths (wave 1, wave 3) when wave 3 is an extension candidate.
 
@@ -560,6 +674,13 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
         for row in record["subdivision"]:
             row["wave_degree"] = describe_degree(period, 1)
         record["extension"] = _extension_evidence(record)
+        # Framework 3.1 annotation: after a confirmed fifth-wave
+        # extension, track whether the correction passes the extension
+        # origin twice (Elliott's double retracement).  Evidence only;
+        # it never alters the record's status or governance marks.
+        double_retracement = _double_retracement_evidence(record, points, bars)
+        if double_retracement is not None:
+            record["double_retracement"] = double_retracement
         # Developing wave 5 after a possibly extended wave 3: the leg-3
         # subdivision check runs only when the amplitude gate passes,
         # and its targets stay a separate labelled basis (see
