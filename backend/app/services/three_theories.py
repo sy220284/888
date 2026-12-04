@@ -15,26 +15,20 @@ import polars as pl
 
 from chan import (
     alignment_series,
-    avg_strength_state,
-    boll_bands,
-    boll_bs1_hints,
-    boll_events,
     boll_state,
     classify_fx,
     classify_gap,
     decompose_levels,
     find_gaps,
-    find_kisses,
-    find_ma_bc,
-    find_ma_points,
     find_xds,
     ma_break_state,
-    ma_point_state,
     ma_strength_class,
     macd_below_zero,
     same_level_decompose,
-    sma_series,
 )
+
+from chan.ma_points import ma_observation_features
+from chan.zhongyin import boll_features
 
 from app.indicators.theory_compute import bind_axis, theory_scope
 from app.indicators.chan_context import compare_chart_states, latest_fractal_formation, tail_state

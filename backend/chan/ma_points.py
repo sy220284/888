@@ -172,7 +172,7 @@ def ma_point_state(bars, as_of, short_period=5, long_period=10, proximity=0.5,
     long = sma_series([r['close'] for r in rows], long_period)
     areas = ma_areas(short, long)
     strength = _avg_strength_from_areas(areas, _diff_series(short, long))
-    kisses = find_kisses(short, long, None, proximity, min_depth, flip_confirm)
+    kisses = find_kisses(short, long, None, proximity, min_depth, flip_confirm) if strength is not None else []
     return _ma_point_state(rows, strength, kisses)
 
 
@@ -320,7 +320,7 @@ def ma_observation_features(bars, as_of, *, volume_known=True):
     displayed volume evidence and second-class points at the service boundary;
     the same price-only kiss transitions apply with or without volume.
     """
-    rows = _ma_rows(bars, as_of)
+    rows = _ma_rows(bars, as_of) if bars else []
     closes = [row["close"] for row in rows]
     short, long = sma_series(closes, 5), sma_series(closes, 10)
     areas = ma_areas(short, long)
