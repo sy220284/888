@@ -323,3 +323,24 @@ def test_frozen_f1_state_resumes_without_replaying_confirmed_movements(monkeypat
     assert freeze_f1(batches[6:], state=state) == expected
     assert calls == [7, 8]
     assert freeze_f1([], state=state) == expected
+
+
+def test_segment_search_stops_after_earliest_proof_but_checks_competing_starts(monkeypatch):
+    from types import SimpleNamespace
+
+    from chan import xd
+
+    prices = [10, 18, 15, 20, 17, 22, 18, 24, 20, 26, 21, 28, 23, 30, 25]
+    strokes = [SimpleNamespace(direction="up" if a < b else "down", start_value=a,
+                               end_value=b, low=min(a, b), high=max(a, b))
+               for a, b in zip(prices, prices[1:], strict=False)]
+    visited = []
+
+    def candidate_end(_bars, _start, candidate, _left, _context, _memo):
+        visited.append(candidate)
+        evidence = {3: 11, 5: 8}.get(candidate)
+        return (candidate, evidence, 1) if evidence is not None else None
+
+    monkeypatch.setattr(xd, "_candidate_end", candidate_end)
+    assert xd._segment_end(strokes, 0) == (5, 8, 1)
+    assert {3, 5, 7} == set(visited)

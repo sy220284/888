@@ -384,7 +384,7 @@ def _candidate_end(bis, start, candidate, left, context=None, memo=None):
                 # 后继证据回填到早先的包含时刻。先检验再撤销假设,
                 # 才能保留端点并非实际极值的古怪线段。
                 if context is None:
-                    following = _segment_end(bis[:i+1], candidate)
+                    following = _segment_end(bis[:i+1], candidate, memo=memo)
                     if following is not None:
                         return candidate, i, 1
                 else:
@@ -460,7 +460,12 @@ def _segment_end(bis, start, context=None, memo=None):
     up = bis[start].direction == "up"
     counter = "down" if up else "up"
     features, endings, gaps, first_kind = [], [], [], []
+    first_evidence = len(bis)
     for i in range(start, len(bis)):
+        # VENDORED-LOCAL-CHANGE: contextless candidates always need evidence
+        # after their own start. Later starts cannot beat an existing proof.
+        if context is None and i >= first_evidence:
+            break
         bi = bis[i]
         if bi.direction != counter:
             continue
@@ -481,10 +486,13 @@ def _segment_end(bis, start, context=None, memo=None):
             end = _candidate_end(bis, start, i, features[-1], context, memo)
             if end is not None:
                 endings.append(end)
+                if context is None:
+                    first_evidence = min(first_evidence, end[1])
             # 原相邻笔穿越起价的条件性工程回退。课67标准序列仍须
             # 保留更高旧顶; 课78特殊状态前提须另证, 不由本分支补足。
             raw = bis[i-2]
-            local = _candidate_end(bis, start, i, (raw.low, raw.high, raw), context, memo)
+            raw_left = (raw.low, raw.high, raw)
+            local = end if raw_left == features[-1] else _candidate_end(bis, start, i, raw_left, context, memo)
             if local is not None:
                 evidence = bis[local[1]]
                 reverse = bis[i:local[1]+1]
@@ -495,6 +503,8 @@ def _segment_end(bis, start, context=None, memo=None):
                            max(u.low for u in first_three) <= min(u.high for u in first_three))
                 if crossed and overlap:
                     endings.append(local)
+                    if context is None:
+                        first_evidence = min(first_evidence, local[1])
         features = _feature_append(features, (bi.low, bi.high, bi), up)
     if context is None:
         result = min(endings, key=lambda r: (r[1], r[0])) if endings else None

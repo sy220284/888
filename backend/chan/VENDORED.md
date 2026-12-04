@@ -10,7 +10,9 @@ an external pip dependency.
 - Vendored on: 2026-12-04
 - Local modifications: `completion.py` can return the exact ordered center
   formation units alongside confirmed movements. The existing partition rule
-  and default response are preserved. Local changes use inline
+  and default response are preserved. `xd.py` reuses prefix-local search
+  results and stops an unqualified search once later starts cannot precede
+  the earliest evidence. Local changes use inline
   `# VENDORED-LOCAL-CHANGE:` comments.
 - Version identity: `chan.__version__` remains `"1.2.6"`; runtime version
   fingerprints (theory checkpoints / algorithm digest) include the local

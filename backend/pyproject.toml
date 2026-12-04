@@ -98,7 +98,7 @@ packages = ["app", "chan"]
 line-length = 100
 target-version = "py311"
 # chan/ is vendored upstream code (chan-lun-core 1.2.6, MIT; see chan/VENDORED.md).
-# It is kept byte-identical to upstream, so it is excluded from local lint rules.
+# Keep upstream formatting and document local changes in chan/VENDORED.md.
 extend-exclude = ["chan"]
 
 [tool.ruff.lint]
