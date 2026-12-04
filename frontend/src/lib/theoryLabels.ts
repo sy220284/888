@@ -338,3 +338,56 @@ const chanOscStrengthNames: Record<string, string> = {
 export function chanOscStrengthName(strength: string): string {
   return chanOscStrengthNames[strength] ?? strength
 }
+
+// ---------- 江恩理论 ----------
+
+// 时间窗口轴状态（自然日/交易日/第 N 根）。
+const gannWindowStatusNames: Record<string, string> = {
+  cancelled: '已取消', pre_confirmation: '确认前', same_bar_order_unknown: '同根待证',
+  elapsed: '已过', pending: '待到期', target_unavailable: '无日期', calendar_uncovered: '锚点日历缺失',
+  beyond_calendar: '超出已公布日历',
+}
+export function gannWindowStatusName(status: string): string {
+  return gannWindowStatusNames[status] ?? status
+}
+
+// 原版时价方正的锚点类型。
+const gannSquareKindNames: Record<string, string> = {
+  high: '高点', low: '低点', range: '价差',
+}
+export function gannSquareKindName(kind: string): string {
+  return gannSquareKindNames[kind] ?? kind
+}
+
+// 日内顺序证据状态。
+const gannIntradayStatusNames: Record<string, string> = {
+  observed: '已观测', no_ambiguous_bars: '无顺序歧义 K 线', unsupported_asset: '该资产不支持',
+  unverified_minute_basis: '分钟口径未核验', insufficient_data: '数据不足',
+  price_coordinates_mismatch: '价格坐标不一致', ordered: '顺序已确定', intrabar_order_unknown: '同根顺序未定',
+}
+export function gannIntradayStatusName(status: string): string {
+  return gannIntradayStatusNames[status] ?? status
+}
+
+// 角度线相对位置与触线事件。
+const gannAnglePositionNames: Record<string, string> = {
+  above: '线之上', below: '线之下', equal: '恰在线上',
+}
+export function gannAnglePositionName(position: string): string {
+  return gannAnglePositionNames[position] ?? position
+}
+const gannAngleEventKindNames: Record<string, string> = {
+  touch: '触线', break_up: '收盘上破', break_down: '收盘下破',
+}
+export function gannAngleEventKindName(kind: string): string {
+  return gannAngleEventKindNames[kind] ?? kind
+}
+
+// 锚点价位事件。
+const gannAnchorEventKindNames: Record<string, string> = {
+  touch: '触价', gap_over: '跳空跨越', break_up: '收盘上破', break_down: '收盘下破',
+  retest_held: '回试守位', retest_failed: '回试失效',
+}
+export function gannAnchorEventKindName(kind: string): string {
+  return gannAnchorEventKindNames[kind] ?? kind
+}

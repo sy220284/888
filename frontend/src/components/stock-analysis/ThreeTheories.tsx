@@ -12,6 +12,8 @@ import {
   classicChannelKindName, classicChannelStatusName, connectorProofStatusName,
   crossPeriodReasonName, crossPeriodStatusName, directionName, elliottCompoundName, elliottFamilyName,
   elliottGrammarStatusName, elliottSubtypeName, extensionRelationName, forecastMethodName,
+  gannAnchorEventKindName, gannAngleEventKindName, gannAnglePositionName, gannIntradayStatusName,
+  gannSquareKindName, gannWindowStatusName,
   guidelineComponentName, guidelineStatusName, moveKindName, periodName, throwOverStatusName, waveDegreeName,
 } from '@/lib/theoryLabels'
 import type { PlotSeries } from '@/lib/lightweight-model'
@@ -23,8 +25,6 @@ type Tab = 'chan' | 'elliott' | 'gann'
 type Point = { date: string; price: number }
 
 const tabs = { chan: '缠论', elliott: '波浪理论', gann: '江恩理论' }
-const moveNames: Record<string, string> = { up: '上涨', down: '下跌', consolidation: '盘整', incomplete: '未形成' }
-const squareNames = { high: '高点', low: '低点', range: '价差' }
 const periods = { day: '日线', week: '周线', month: '月线', minute: '分钟' }
 const formatPrice = (price: number | null) => price == null ? '—' : price.toLocaleString('zh-CN', { maximumFractionDigits: 4 })
 const labelClass = 'flex items-center gap-1.5 text-xs text-muted'
@@ -87,11 +87,6 @@ function WaveTree({ rows }: { rows: WaveSubdivision[] }) {
   </ul>
 }
 
-const windowStatuses: Record<string, string> = {
-  cancelled: '已取消', pre_confirmation: '确认前', same_bar_order_unknown: '同根待证',
-  elapsed: '已过', pending: '待到期', target_unavailable: '无日期', calendar_uncovered: '锚点日历缺失',
-  beyond_calendar: '超出已公布日历',
-}
 function GrammarTree({ node }: { node: GrammarWave }) {
   const subtype = node.subtype ? elliottSubtypeName(node.family, node.subtype) : null
   return <details className="ml-1 border-l border-border pl-2 text-xs">
@@ -564,7 +559,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 </div>
               </> : <p className="text-muted">留后区间内可同时验证的窗口不足。</p>}
             </details>}
-            {data.research?.gann_hilo_holdout && <details className="space-y-1 text-xs"><summary>Krausz 后期衍生 HiLo 指标与留后对照（非江恩原典）</summary><p>{data.research?.gann_hilo_holdout.period} 日 · {data.research?.gann_hilo_holdout.direction ? moveNames[data.research?.gann_hilo_holdout.direction] : "数据不足"} · {formatPrice(data.research?.gann_hilo_holdout.line ?? null)}</p>{data.research?.gann_hilo_holdout.horizons.map(row => <p key={row.horizon}>{row.horizon} 日 · {row.samples} 个完成窗口 · 模型均值 {row.mean_return == null ? "—" : `${(row.mean_return*100).toFixed(2)}%`} · 随机对照 {row.random_mean == null ? "—" : `${(row.random_mean*100).toFixed(2)}%`} · p {row.p_value?.toFixed(3) ?? "—"}</p>)}</details>}
+            {data.research?.gann_hilo_holdout && <details className="space-y-1 text-xs"><summary>Krausz 后期衍生 HiLo 指标与留后对照（非江恩原典）</summary><p>{data.research?.gann_hilo_holdout.period} 日 · {data.research?.gann_hilo_holdout.direction ? moveKindName(data.research?.gann_hilo_holdout.direction) : "数据不足"} · {formatPrice(data.research?.gann_hilo_holdout.line ?? null)}</p>{data.research?.gann_hilo_holdout.horizons.map(row => <p key={row.horizon}>{row.horizon} 日 · {row.samples} 个完成窗口 · 模型均值 {row.mean_return == null ? "—" : `${(row.mean_return*100).toFixed(2)}%`} · 随机对照 {row.random_mean == null ? "—" : `${(row.random_mean*100).toFixed(2)}%`} · p {row.p_value?.toFixed(3) ?? "—"}</p>)}</details>}
             {data.research?.gann_angle_holdout && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs">
               <summary className="cursor-pointer font-medium">1×1 角度留后收益检验</summary>
               {data.research?.gann_angle_holdout.samples > 0 ? <>
@@ -576,22 +571,22 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               </> : <p>历史不足或校准区间无价格变动。</p>}
             </details>}
             {options.period === "day" && <label className={labelClass}><input type="checkbox" checked={options.verify_intraday ?? false} onChange={e => setOptions(old => ({...old, verify_intraday:e.target.checked}))}/>用原始分钟 K 核验双极值顺序</label>}
-            {data.gann_intraday_evidence && <details className="text-xs space-y-1" open><summary>参与摆动计算的日内顺序证据 · {data.gann_intraday_evidence.ordered_count ?? 0}/{data.gann_intraday_evidence.requested_count ?? 0}</summary><p>{data.gann_intraday_evidence.reason ?? data.gann_intraday_evidence.status}</p>{data.gann_intraday_evidence.rows.map(row => <p key={row.date}>{row.date} · {row.order === "high_then_low" ? "先高后低" : row.order === "low_then_high" ? "先低后高" : "顺序未能唯一确定"} · {row.status}</p>)}</details>}
-            {data.gann_weekly_trend && <p className="text-xs">已收盘周线主趋势 · {data.gann_weekly_trend.direction ?? "待确认"} · 结构突破 {data.gann_weekly_trend.structural_break_direction ?? "未确认"}</p>}
+            {data.gann_intraday_evidence && <details className="text-xs space-y-1" open><summary>参与摆动计算的日内顺序证据 · {data.gann_intraday_evidence.ordered_count ?? 0}/{data.gann_intraday_evidence.requested_count ?? 0}</summary><p>{data.gann_intraday_evidence.reason ?? gannIntradayStatusName(data.gann_intraday_evidence.status)}</p>{data.gann_intraday_evidence.rows.map(row => <p key={row.date}>{row.date} · {row.order === "high_then_low" ? "先高后低" : row.order === "low_then_high" ? "先低后高" : "顺序未能唯一确定"} · {gannIntradayStatusName(row.status)}</p>)}</details>}
+            {data.gann_weekly_trend && <p className="text-xs">已收盘周线主趋势 · {data.gann_weekly_trend.direction ? directionName(data.gann_weekly_trend.direction) : "待确认"} · 结构突破 {data.gann_weekly_trend.structural_break_direction ? directionName(data.gann_weekly_trend.structural_break_direction) : "未确认"}</p>}
             {data.gann?.original_tools?.volume_observation && <p className="text-xs">当前量 / 前 {data.gann.original_tools.volume_observation.lookback} 根均量 · {data.gann.original_tools.volume_observation.ratio?.toFixed(2) ?? "数据不足"} 倍</p>}
-            {data.gann?.original_tools?.angle_observations && <details className="space-y-1 text-xs"><summary>投影线触位与突破</summary>{data.gann.original_tools.angle_observations.map(ray => <p key={ray.ratio}>{ray.ratio} · {ray.position} · {ray.events.map(event => `${event.date} ${event.kind}`).join("；") || "暂无已观测事件"}</p>)}</details>}
+            {data.gann?.original_tools?.angle_observations && <details className="space-y-1 text-xs"><summary>投影线触位与突破</summary>{data.gann.original_tools.angle_observations.map(ray => <p key={ray.ratio}>{ray.ratio} · {gannAnglePositionName(ray.position)} · {ray.events.map(event => `${event.date} ${gannAngleEventKindName(event.kind)}`).join("；") || "暂无已观测事件"}</p>)}</details>}
             {data.gann_trend_indicators && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
               <summary className="cursor-pointer font-medium">江恩趋势指示器（日线高低点核心规则）</summary>
               <p className="text-muted">摆动方向与突破已确认顶底的方向分别记录；日内高低顺序不明时标记待确认。快速反转例外尚未接入。</p>
               {(['minor', 'main'] as const).map(key => {
                 const item = data.gann_trend_indicators![key]
                 return <div key={key} className="space-y-1">
-                  <p>{item.reversal_days} 日趋势线 · 摆动 {item.direction ? moveNames[item.direction] : '待确认'} · 结构突破 {item.structural_break_direction ? moveNames[item.structural_break_direction] : '待确认'}</p>
+                  <p>{item.reversal_days} 日趋势线 · 摆动 {item.direction ? moveKindName(item.direction) : '待确认'} · 结构突破 {item.structural_break_direction ? moveKindName(item.structural_break_direction) : '待确认'}</p>
                   <p>最近确认顶 {formatPrice(item.last_top)} · 最近确认底 {formatPrice(item.last_bottom)} · 日内歧义 {item.ambiguous_dates.length} 次</p>
                   {item.reverse_comparison && <p>反向价时对比 · {item.reverse_comparison.status === "observed" ? `价距${item.reverse_comparison.price_exceeded ? "超出" : "未超出"} · 时长${item.reverse_comparison.time_exceeded ? "超出" : "未超出"} · 结构${item.reverse_comparison.structure_broken ? "已破" : "未破"}` : "连续摆动证据不足"}</p>}
                   {item.active_extreme && <p>当前极值 {item.active_extreme.date} · {formatPrice(item.active_extreme.price)}</p>}
                   {item.turns.slice(-4).map(row => <p key={row.confirmed_at}>{row.kind === 'top' ? '顶' : '底'} · {row.date} · {formatPrice(row.price)} · {row.confirmed_at} 确认</p>)}
-                  {item.breaks.slice(-2).map(row => <p key={row.date}>{row.date} · {moveNames[row.direction]}突破 {formatPrice(row.level)} · 极值 {formatPrice(row.price)}</p>)}
+                  {item.breaks.slice(-2).map(row => <p key={row.date}>{row.date} · {moveKindName(row.direction)}突破 {formatPrice(row.level)} · 极值 {formatPrice(row.price)}</p>)}
                 </div>
               })}
             </details>}
@@ -622,21 +617,21 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 <table className="w-full text-left text-xs">
                   <caption className="mb-1 text-left text-sm font-medium">时间窗口</caption>
                   <thead><tr><th>步长</th><th>自然日</th><th>交易日</th><th>第 N 根</th></tr></thead>
-                  <tbody>{gann.time_windows.map(row => <tr key={row.count}><td>{row.count}</td><td>{row.calendar_date ?? "—"}</td><td>{row.session_date ?? windowStatuses[row.session_status ?? ''] ?? '—'}</td><td>{row.bar_date ?? '—'}</td></tr>)}</tbody>
+                  <tbody>{gann.time_windows.map(row => <tr key={row.count}><td>{row.count}</td><td>{row.calendar_date ?? "—"}</td><td>{row.session_date ?? (row.session_status ? gannWindowStatusName(row.session_status) : '—')}</td><td>{row.bar_date ?? '—'}</td></tr>)}</tbody>
                 </table>
               </div>
               {!!gann.original_squares?.length && <details className="space-y-2 text-xs">
                 <summary className="cursor-pointer font-medium">原版三种时价方正</summary>
                 {gann.original_squares.map(square => <div key={square.kind} className="overflow-x-auto">
-                  <p>{squareNames[square.kind]} · {square.anchor_date} · {formatPrice(square.price_points)} 点
+                  <p>{gannSquareKindName(square.kind)} · {square.anchor_date} · {formatPrice(square.price_points)} 点
                     {square.known_at && ` · 锚确认 ${square.known_at}`}{square.breached_at && ` · ${square.breached_at} 越界`}</p>
                   <table className="w-full text-left">
                     <thead><tr><th>倍次</th><th>精确周期</th><th>整周期日期</th>
                       {square.period === 'day' && <><th>自然日</th><th>交易日</th></>}
                     </tr></thead>
                     <tbody>{square.windows.map(w => <tr key={w.multiple}>
-                      <td>{w.multiple}</td><td>{formatPrice(w.exact_periods)}</td><td>{w.date ?? `第 ${w.whole_periods} 根`} {windowStatuses[w.axis_status?.date ?? ""]}</td>
-                      {square.period === 'day' && <><td>{w.calendar_date ?? '—'} {windowStatuses[w.axis_status?.calendar_date ?? ""]}</td><td>{w.session_date ?? '—'} {windowStatuses[w.axis_status?.session_date ?? ""]}</td></>}
+                      <td>{w.multiple}</td><td>{formatPrice(w.exact_periods)}</td><td>{w.date ?? `第 ${w.whole_periods} 根`} {w.axis_status?.date ? gannWindowStatusName(w.axis_status.date) : ''}</td>
+                      {square.period === 'day' && <><td>{w.calendar_date ?? '—'} {w.axis_status?.calendar_date ? gannWindowStatusName(w.axis_status.calendar_date) : ''}</td><td>{w.session_date ?? '—'} {w.axis_status?.session_date ? gannWindowStatusName(w.axis_status.session_date) : ''}</td></>}
                     </tr>)}</tbody>
                   </table>
                 </div>)}
@@ -654,8 +649,8 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 </details>}
                 <p>六角环末 {gann.original_tools.hex_ring_ends.join(' · ')}</p>
                 {gann.original_tools.point_swing.initial_turn && <p>首个已确认摆动锚 · {gann.original_tools.point_swing.initial_turn.date} · {gann.original_tools.point_swing.initial_turn.confirmed_at} 确认</p>}
-                <p>适配版收盘价点数摆动 · {formatPrice(gann.original_tools.point_swing.reversal_points ?? null)} 点 · {moveNames[gann.original_tools.point_swing.direction ?? 'incomplete'] ?? '待确认'}</p>
-                {gann.original_tools.anchor_events.slice(-5).map((event, i) => <p key={i}>{event.date} · {event.level} · {({touch: '触价', gap_over: '跳空跨越', break_up: '收盘上破', break_down: '收盘下破', retest_held: '回试守位', retest_failed: '回试失效'} as Record<string, string>)[event.kind]}</p>)}
+                <p>适配版收盘价点数摆动 · {formatPrice(gann.original_tools.point_swing.reversal_points ?? null)} 点 · {moveKindName(gann.original_tools.point_swing.direction ?? 'incomplete')}</p>
+                {gann.original_tools.anchor_events.slice(-5).map((event, i) => <p key={i}>{event.date} · {event.level} · {gannAnchorEventKindName(event.kind)}</p>)}
                 <div className="max-h-28 overflow-auto">{gann.original_tools.anniversaries.map(row => <p key={row.basis + row.count}>{row.count} {({calendar_years: '日历年', calendar_months: '日历月', calendar_days: '自然日'} as Record<string, string>)[row.basis]} · {row.date}</p>)}</div>
                 <p className="text-muted">1941 首版商品专法与未校定外围刻度保持资料待核状态。</p>
               </details>}

@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   chanBollStateName, chanDiseaseStageName, chanLevelName, chanMaPointKindName, chanPointKindName,
   chanPointName, coverageName, directionName, elliottDegreeName, elliottFamilyName, elliottGrammarStatusName,
-  elliottSubtypeName, extensionRelationName, forecastMethodName, periodName, priceBasisName,
+  elliottSubtypeName, extensionRelationName, forecastMethodName, gannAngleEventKindName, gannAnglePositionName,
+  gannIntradayStatusName, gannSquareKindName, gannWindowStatusName, periodName, priceBasisName,
   throwOverStatusName, waveDegreeName,
 } from './theoryLabels'
 
@@ -82,5 +83,21 @@ describe('theoryLabels 缠论文案', () => {
     expect(chanDiseaseStageName('turn_window')).toBe('转机窗口')
     expect(chanBollStateName('super_up')).toContain('超强')
     expect(chanMaPointKindName('ma_buy1_candidate')).toBe('均线辅助一买候选')
+  })
+})
+
+describe('theoryLabels 江恩文案', () => {
+  it('时间窗口与方正锚点用中文展示', () => {
+    expect(gannWindowStatusName('pending')).toBe('待到期')
+    expect(gannWindowStatusName('same_bar_order_unknown')).toBe('同根待证')
+    expect(gannSquareKindName('high')).toBe('高点')
+    expect(gannSquareKindName('range')).toBe('价差')
+  })
+
+  it('日内顺序证据与角度线位置/事件用中文展示', () => {
+    expect(gannIntradayStatusName('ordered')).toBe('顺序已确定')
+    expect(gannIntradayStatusName('intrabar_order_unknown')).toBe('同根顺序未定')
+    expect(gannAnglePositionName('above')).toBe('线之上')
+    expect(gannAngleEventKindName('break_down')).toBe('收盘下破')
   })
 })

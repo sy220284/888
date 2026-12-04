@@ -3,6 +3,7 @@ import { useMutation } from '@tanstack/react-query'
 import { Download } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { EngineResearchReport } from '@/lib/engineJobTypes'
+import { coverageName, periodName } from '@/lib/theoryLabels'
 import { Button, ErrorNotice, inputClass } from './ui'
 import { decimalLabel, downloadFile, downloadReport, list, priceLabel, record, text } from './viewModel'
 
@@ -204,7 +205,7 @@ function TheoryScanReport({ summary }: { summary: Record<string, unknown> }) {
     <p className="text-sm text-secondary">匹配 {filtered.length} 个截面。结构与方向条件仅作研究筛选。</p>
     <div className="overflow-x-auto"><table className="w-full text-left text-sm">
       <thead><tr>{['证券','截面','周期','最新K线','覆盖状态','结构概览'].map(x => <th key={x} className="px-2 py-2 whitespace-nowrap">{x}</th>)}</tr></thead>
-      <tbody>{filtered.slice(page*25,(page+1)*25).map((r,i) => <tr key={text(r.evidence,String(i))} className="border-t border-border">{[r.symbol,r.cutoff,r.period,r.latest_bar,r.coverage].map((v,j) => <td key={j} className="px-2 py-2 whitespace-nowrap">{text(v)}</td>)}<td className="px-2 py-2"><details><summary>查看结构</summary><pre className="whitespace-pre-wrap break-all">{JSON.stringify({...record(r.overview),directions:r.directions,wave_lifecycle:r.wave_lifecycle},null,2)}</pre></details></td></tr>)}</tbody>
+      <tbody>{filtered.slice(page*25,(page+1)*25).map((r,i) => <tr key={text(r.evidence,String(i))} className="border-t border-border">{[r.symbol,r.cutoff,periodName(text(r.period)),r.latest_bar,coverageName(text(r.coverage))].map((v,j) => <td key={j} className="px-2 py-2 whitespace-nowrap">{text(v)}</td>)}<td className="px-2 py-2"><details><summary>查看结构</summary><pre className="whitespace-pre-wrap break-all">{JSON.stringify({...record(r.overview),directions:r.directions,wave_lifecycle:r.wave_lifecycle},null,2)}</pre></details></td></tr>)}</tbody>
     </table></div>
     {!filtered.length && <p className="text-sm text-secondary">无匹配截面。</p>}
     <div className="flex items-center gap-3"><Button disabled={!page} onClick={() => setPage(page-1)}>上一页</Button><span>{page+1} / {Math.max(1,Math.ceil(filtered.length/25))}</span><Button disabled={(page+1)*25>=filtered.length} onClick={() => setPage(page+1)}>下一页</Button></div>
