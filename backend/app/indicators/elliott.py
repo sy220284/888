@@ -354,19 +354,24 @@ def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, dia
 
 def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], bars: Sequence[dict],
                  radius: int, fine_by_radius: dict[int, list[Pivot]], *,
-                 budget: SearchBudget | None = None, memo=None) -> list[dict]:
+                 budget: SearchBudget | None = None, memo=None, observed_prefix=False) -> list[dict]:
     expected = _SUBDIVISIONS.get(pattern)
     if pattern == "终结倾斜三角":
         expected = (3, 3, 3, 3, 3)
     elif pattern == "领先倾斜三角":
         expected = (5, 3, 5, 3, 5)
-    if expected is None or radius not in fine_by_radius:
+    if observed_prefix:
+        # Only the explicit 0-4 impulse prefix is a valid unfinished fifth
+        # wave. Preserve completed-pattern cardinality for all other callers.
+        if pattern != "五浪推动" or tuple(labels) != ("0", "1", "2", "3", "4") or len(points) != 5:
+            raise ValueError("进行中第五浪须提供完整的0至4浪端点")
+        expected = expected[:4]
+    if expected is None:
         return []
-    # A developing structure has fewer legs than the completed pattern
-    # (a five-pivot developing impulse has four completed legs); only
-    # the legs that exist can be checked, each against the expected
-    # count of its own position in the completed pattern.
-    expected = expected[:len(points) - 1]
+    if len(points) != len(expected) + 1 or len(labels) != len(points):
+        raise ValueError("完整浪型端点数与细分模板不一致")
+    if radius not in fine_by_radius:
+        return []
     if budget is None:
         budget = SearchBudget(60_000)
     if memo is None:
@@ -553,6 +558,7 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
             leg_rows = _subdivision(
                 "五浪推动", points, [p["label"] for p in record["points"]], bars,
                 record["radius"] // 2, fine_by_radius, budget=budget, memo=subdivision_memo,
+                observed_prefix=True,
             )
             outcome = _active_extension_targets(points, leg_rows, bars, post_bars)
             record["active_extension_evidence"] = outcome["evidence"]

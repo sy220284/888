@@ -148,3 +148,20 @@ def test_down_impulse_targets_project_below_wave4_endpoint():
                     if row["relation"] == "wave5_equality_with_wave1")
     assert round(equality["price"], 6) == 130.5  # 145 * (180/200), log-space equality
     assert all(row["price"] < 145.0 for row in out["targets"])
+
+
+def test_developing_impulse_prefix_does_not_weaken_completed_pattern():
+    import pytest
+    from app.indicators.elliott import _subdivision
+    points = _up_points()
+    bars = _bars(11, {})
+    labels = ("0", "1", "2", "3", "4")
+    rows = _subdivision("五浪推动", points, labels, bars, 1, {1:points},
+                        observed_prefix=True)
+    assert [row["leg"] for row in rows] == ["1", "2", "3", "4"]
+    assert [row["expected"] for row in rows] == [5, 3, 5, 3]
+    with pytest.raises(ValueError, match="端点数"):
+        _subdivision("五浪推动", points, labels, bars, 1, {1:points})
+    with pytest.raises(ValueError, match="0至4"):
+        _subdivision("五浪推动", points[:-1], labels[:-1], bars, 1, {1:points},
+                     observed_prefix=True)

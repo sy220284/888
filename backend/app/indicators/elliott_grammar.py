@@ -427,15 +427,18 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         return (min(prices[a], prices[b], units(_exact_price(lo))),
                 max(prices[a], prices[b], units(_exact_price(hi))))
 
+    @lru_cache(maxsize=8192)
+    def partition_coordinates(indices):
+        # Families sharing a partition must use precisely the same immutable
+        # price/interval coordinates. No search step or budget charge is skipped.
+        start = bar_indices[indices[0]]
+        return (tuple(prices[i] for i in indices),
+                tuple(bar_indices[i] - start for i in indices),
+                tuple(interval(a, b) for a, b in pairwise(indices)))
+
     def check_geometry(kind, indices):
-        times = None
-        # Only the wedge and triangle rules use time spacing. Parsed pivots
-        # are already strictly ordered, so other cells share price-only keys.
-        if kind in ("T", "L", "E"):
-            start = bar_indices[indices[0]]
-            times = tuple(bar_indices[i] - start for i in indices)
-        return _geometry_cached(kind, tuple(prices[i] for i in indices),
-                                times, tuple(interval(a, b) for a, b in pairwise(indices)))
+        points, times, extrema = partition_coordinates(indices)
+        return _geometry_cached(kind, points, times if kind in ("T", "L", "E") else None, extrema)
 
     @lru_cache(maxsize=4096)
     def partition_count(span, n, min_leg):
