@@ -360,3 +360,48 @@ def test_incremental_partition_gate_matches_full_prefix_oracle():
             assert _partition_extension_possible(kind, prefix, prices[-1]) == expected
             if not expected:
                 break
+
+
+def test_partition_plan_replay_is_offset_safe_bounded_and_complete():
+    from app.indicators.elliott_grammar import _PartitionPlans
+
+    plans = _PartitionPlans(max_bytes=10000, max_rows=3)
+    key = ("I", (1, 2, 1, 3), 3, 1, None)
+    def walk():
+        yield (10, 11, 12, 13), 1
+        yield None, 7
+    stream = plans.stream(key, 10, walk)
+    assert next(stream) == ((10, 11, 12, 13), 1)
+    stream.close()
+    assert plans.get(key) is None
+    assert list(plans.stream(key, 10, walk)) == [((10, 11, 12, 13), 1), (None, 7)]
+    def fail():
+        pytest.fail("complete plan should be replayed")
+    assert list(plans.stream(key, 20, fail)) == [((20, 21, 22, 23), 1), (None, 7)]
+    oversized = ("Z", (1, 2, 1, 3), 3, 1, None)
+    assert len(list(plans.stream(oversized, 0, lambda: iter([(None, 1)]*4)))) == 4
+    assert plans.get(oversized) is None
+    for i in range(100):
+        plans.put(("T", (i,), 3, 3, None), [(None, 1)])
+    assert plans.bytes <= plans.max_bytes
+
+
+def test_partition_plan_replay_matches_cold_grammar_across_sliding_windows(monkeypatch):
+    from datetime import date, timedelta
+    from random import Random
+    from app.indicators import elliott_grammar as grammar
+
+    rng = Random(12244)
+    bars = [{"date": (date(2025,1,1)+timedelta(days=i)).isoformat(),
+             "high": p+.1, "low": p-.1, "close": p}
+            for i in range(100) for p in [100+(-1)**i*rng.randrange(5,35)]]
+    windows = [bars[0:70], bars[1:71], bars[2:72], bars[2:73]]
+    budgets = (47, 700, 18000)
+    grammar._PARTITION_PLANS.clear()
+    replay = [[grammar.parse_wave_grammar(window,budget=n) for n in budgets] for window in windows]
+    assert grammar._PARTITION_PLANS.entries
+    with monkeypatch.context() as patch:
+        patch.setattr(grammar._PartitionPlans, "stream", lambda self,key,offset,walk: walk())
+        cold = [[grammar.parse_wave_grammar(window,budget=n) for n in budgets] for window in windows]
+    assert replay == cold
+    grammar._PARTITION_PLANS.clear()

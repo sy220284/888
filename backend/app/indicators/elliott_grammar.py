@@ -5,10 +5,12 @@ memoizes interval/family states (NexusHero WaveGrammarParser approach).
 The root is conditional until its parent position is supplied.
 """
 from bisect import bisect_left, bisect_right
+from collections import OrderedDict
+from threading import Lock
 from fractions import Fraction
 from functools import lru_cache
 from itertools import pairwise, product
-from math import lcm
+from math import comb, lcm
 
 from app.indicators.elliott_guidelines import guideline_score
 from app.indicators.theory_rulebook import EW
@@ -405,6 +407,75 @@ def validate_pattern(kind, prices, children, parent_role=None, times=None, extre
             "reason":None if parent_role is not None else "parent_role_unknown"}
 
 
+@lru_cache(maxsize=4096)
+def _partition_count(span, n, min_leg):
+    remaining = span - n * min_leg
+    return comb(remaining//2+n-1,n-1) if remaining >= 0 and remaining % 2 == 0 else 0
+
+
+class _PartitionPlans:
+    """Bounded, immutable price-only partition plans, independent of bar dates.
+
+    These are candidate-enumeration plans, not confirmed waves. Every replay
+    still charges the original logical budget and verifies full OHLC geometry.
+    Only a completely consumed stream is admitted; interrupted or very large
+    streams remain uncached. Absolute pivot coordinates are translated on use.
+    """
+    def __init__(self, max_bytes=8*1024**2, max_rows=256):
+        self.max_bytes = max_bytes
+        self.max_rows = max_rows
+        self.entries = OrderedDict()
+        self.bytes = 0
+        self.lock = Lock()
+
+    def get(self, key):
+        with self.lock:
+            entry = self.entries.get(key)
+            if entry is not None:
+                self.entries.move_to_end(key)
+                return entry[0]
+        return None
+
+    def put(self, key, rows):
+        # Account conservatively for tuple headers, integers and price keys.
+        weight = 256 + len(key[1])*80 + len(rows)*192
+        if weight > self.max_bytes:
+            return
+        with self.lock:
+            if key in self.entries:
+                self.bytes -= self.entries.pop(key)[1]
+            self.entries[key] = (tuple(rows), weight)
+            self.bytes += weight
+            while self.bytes > self.max_bytes:
+                _, (_, size) = self.entries.popitem(last=False)
+                self.bytes -= size
+
+    def clear(self):
+        with self.lock:
+            self.entries.clear()
+            self.bytes = 0
+
+    def stream(self, key, offset, walk):
+        cached = self.get(key)
+        if cached is not None:
+            for indices, count in cached:
+                yield (None if indices is None else tuple(i+offset for i in indices)), count
+            return
+        rows = []
+        for indices, count in walk():
+            if rows is not None:
+                if len(rows) >= self.max_rows:
+                    rows = None
+                else:
+                    rows.append((None if indices is None else tuple(i-offset for i in indices), count))
+            yield indices, count
+        if rows is not None:
+            self.put(key, rows)
+
+
+_PARTITION_PLANS = _PartitionPlans()
+
+
 def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True, beam_width=4,
                        confirmed_lattice=None, confirmed_events=None, event_coordinates=None, event_indices=None,
                        interior_events=None, lattice_radius=1, max_depth=None):
@@ -546,13 +617,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         times, extrema = partition_coordinates(indices)
         return _geometry_cached(kind, points, times if kind in ("T", "L", "E") else None, extrema)
 
-    @lru_cache(maxsize=4096)
-    def partition_count(span, n, min_leg):
-        from math import comb
-        remaining = span - n * min_leg
-        return comb(remaining//2+n-1,n-1) if remaining >= 0 and remaining % 2 == 0 else 0
-
-    def partitions(kind,a,b,n,min_leg,prefix=()):
+    def walk_partitions(kind,a,b,n,min_leg,prefix=()):
         # Branch-and-bound on the partial assignment. A rejected subtree
         # contributes its exact combinatorial size to the existing logical
         # search ledger, so finite-budget coverage and tie ordering stay
@@ -563,14 +628,24 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                 yield (*prefix,b),1
             return
         for mid in range(a+min_leg,b-min_leg*(n-1)+1,2):
-            count=partition_count(b-mid,n-1,min_leg)
+            count=_partition_count(b-mid,n-1,min_leg)
             if not count:
                 continue
             partial=(*prefix,mid)
             if not _partition_extension_possible(kind, partition_prices(partial), prices[b]):
                 yield None,count
                 continue
-            yield from partitions(kind,mid,b,n-1,min_leg,prefix)
+            yield from walk_partitions(kind,mid,b,n-1,min_leg,prefix)
+
+    def partitions(kind,a,b,n,min_leg):
+        if min_leg == 1 or b-a < 9:
+            yield from walk_partitions(kind,a,b,n,min_leg)
+            return
+        # The exact endpoint rules depend only on the price lattice.
+        # The function identity also isolates explicit rule-oracle tests.
+        key = (kind, prices[a:b+1], n, min_leg, _partition_extension_possible)
+        yield from _PARTITION_PLANS.stream(key, a,
+                                           lambda: walk_partitions(kind,a,b,n,min_leg))
 
     def rank(candidate):
         return (candidate["status"]!="recursive_pass",candidate["status"]=="review_only",
@@ -633,7 +708,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             if b-a!=count and b-a<3*count:
                 continue
             min_leg=1 if b-a==count else 3
-            if not partition_count(b-a, count, min_leg):
+            if not _partition_count(b-a, count, min_leg):
                 continue
             for indices,logical_count in partitions(kind,a,b,count,min_leg):
                 remaining=budget-examined-combinations
