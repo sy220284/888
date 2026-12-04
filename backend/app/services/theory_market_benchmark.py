@@ -210,6 +210,13 @@ def run(args):
     receipt_sha = _label_receipt(args)
     archive=Archive(args.data)
     labels=load_labels(args.labels)
+    label_inputs = {}
+    if args.labels:
+        for line in Path(args.labels).read_text().splitlines():
+            if line.strip():
+                record = json.loads(line)
+                if record.get("input_bars_sha256"):
+                    label_inputs[(record["symbol"], record["period"], date.fromisoformat(record["cutoff"]))] = record["input_bars_sha256"]
     label_sha=sha256(Path(args.labels).read_bytes()).hexdigest() if args.labels else None
     market_symbol=next((s for s in ("SH000001","SH000300") if s in archive.instruments),None)
     market_rows,_=archive.load(market_symbol) if market_symbol else ([],[])
@@ -303,7 +310,10 @@ def run(args):
                                     state="first_observed" if previous is None else "withdrawn" if identity is None else "unchanged" if identity==previous else "replaced"
                                     coverage["lifecycle_"+theory+"_"+state]+=1
                                 last_forecasts[life_key]=identity
-                        case_labels=labels.get((symbol,period,cutoff))
+                        label_key = (symbol,period,cutoff)
+                        case_labels=labels.get(label_key) if basis == "qfq" else None
+                        if case_labels and label_key in label_inputs and label_inputs[label_key] != payload["provenance"]["input_bars_sha256"]:
+                            raise ValueError("盲标行情摘要与回放行情不一致")
                         if case_labels and basis=="qfq" and split(cutoff)=="retrospective_holdout":
                             for name in case_labels:
                                 coverage["labeled_qfq_holdout_"+name]+=1

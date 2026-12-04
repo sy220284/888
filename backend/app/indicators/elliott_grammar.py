@@ -418,6 +418,12 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         return _geometry_cached(kind, tuple(prices[i] for i in indices),
                                 times, tuple(interval(a, b) for a, b in pairwise(indices)))
 
+    @lru_cache(maxsize=4096)
+    def partition_count(span, n, min_leg):
+        from math import comb
+        remaining = span - n * min_leg
+        return comb(remaining//2+n-1,n-1) if remaining >= 0 and remaining % 2 == 0 else 0
+
     def partitions(a,b,n,min_leg):
         if n==1:
             if b-a>=min_leg and (b-a)%2==1:
@@ -478,6 +484,8 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             if b-a!=count and b-a<3*count:
                 continue
             min_leg=1 if b-a==count else 3
+            if not partition_count(b-a, count, min_leg):
+                continue
             for indices in partitions(a,b,count,min_leg):
                 if examined+combinations>=budget:
                     exhausted=True
@@ -599,10 +607,14 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         bounded=True
         if displayed:
             endpoint_status="adaptive_scale_geometry"
+    def tree_depth(candidate):
+        return 1 + max((tree_depth(child) for child in candidate["children"]), default=0)
     if shared_budget is not None:
         shared_budget.record(examined+combinations, exhausted)
     return {"profile":PROFILE,"pivot_radius":lattice_radius,"pivot_count":len(pivots),
             "max_depth":max_depth,"depth_limited":depth_limited,
+            "proven_tree_depth":max((tree_depth(row) for row in displayed if row["status"]=="recursive_pass"), default=0),
+            "completed_subproblems":len(complete_cells),
             "search_bounded":bounded or exhausted or beam_pruned or depth_limited,"partitions_examined":examined,
             "combinations_examined":combinations,"beam_width":beam_width,"beam_pruned":beam_pruned,
             "budget_exhausted":exhausted, "endpoint_status": endpoint_status,

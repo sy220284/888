@@ -4,6 +4,7 @@ on:
     branches: [feat/three-theory-analysis]
     paths:
       - backend/scripts/benchmark_theory_batch.py
+      - backend/app/services/theory_label_review.py
       - .github/workflows/three-theory-batch-perf.yml
   workflow_dispatch:
     inputs:

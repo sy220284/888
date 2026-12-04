@@ -123,6 +123,17 @@ jobs:
           # The archive identity was already audited on upload; exact digest
           # ensures this extraction receives that same trusted archive.
           tar -xzf qlib_bin.tar.gz --no-same-owner --no-same-permissions
+      - name: 生成独立盲标题包（行情摘要绑定）
+        if: matrix.shard == 0 && needs.plan.outputs.profile == 'sample150'
+        working-directory: backend
+        run: |
+          uv run --frozen python -m app.services.theory_label_review build-pack --data "$RUNNER_TEMP/market-input/qlib_bin" --archive-sha "$ARCHIVE_SHA" --output "$RUNNER_TEMP/blind-pack.json"
+      - uses: actions/upload-artifact@v4
+        if: matrix.shard == 0 && needs.plan.outputs.profile == 'sample150'
+        with:
+          name: independent-blind-label-pack
+          path: ${{ runner.temp }}/blind-pack.json
+          if-no-files-found: error
       - name: 冻结观察日并运行真实行情分析
         working-directory: backend
         run: |

@@ -67,6 +67,14 @@ def freeze_labels(pack, pack_sha, first, second, decisions=None):
             "symbol": symbol, "period": period, "cutoff": cutoff, "reviewer": ", ".join(reviewers),
             "evidence": f"locked_pack_sha256:{pack_sha}", "reviewed_cases": {},
         })
+        if "input_bars_sha256" in case:
+            digest = case["input_bars_sha256"]
+            chart = pack["charts"][case["chart_id"]]
+            if (not re.fullmatch("[a-f0-9]{64}", digest)
+                    or sha256(json.dumps(chart["bars"], sort_keys=True, allow_nan=False).encode()).hexdigest() != digest
+                    or row.get("input_bars_sha256", digest) != digest):
+                raise ValueError("盲标案例的行情坐标摘要不一致")
+            row["input_bars_sha256"] = digest
         if theory in row["reviewed_cases"]:
             raise ValueError("同一证券周期时点和理论重复登记")
         chosen = arbitration.get(key, a[key])
@@ -90,7 +98,79 @@ def check_receipt(labels_path, receipt_path, archive_sha):
     return receipt_sha
 
 
+def build_blind_pack(data, archive_sha, *, per_exchange=3):
+    """Generate blind cases from actual archive prefixes, never model outputs."""
+    from datetime import datetime, timedelta
+    from app.services.theory_archive import Archive, ReplayRepo, archive_symbol
+    from app.services.theory_market_benchmark import sample_symbols, observation_dates, TZ
+    from app.services.three_theories import _prepare_history, _complete_input, _aggregate, CLOSE_READY
+
+    if not re.fullmatch("[a-f0-9]{64}", archive_sha) or not 1 <= per_exchange <= 50:
+        raise ValueError("无效的档案摘要或样本规模")
+    archive = Archive(data)
+    selected = sample_symbols(archive.instruments, 50)
+    cutoffs = observation_dates(archive.sessions, "sample150", 2024, 2026)
+    cases, charts = [], {}
+    for exchange in ("SH", "SZ", "BJ"):
+        found = 0
+        for source in (s for s in selected if s.startswith(exchange)):
+            rows, events = archive.load(source)
+            available = {r["date"] for r in rows}
+            cutoff = next((d for d in reversed(cutoffs) if d in available), None)
+            if cutoff is None:
+                continue
+            symbol = archive_symbol(source)
+            repo = ReplayRepo(symbol, rows, events, cutoff)
+            start = (cutoff - timedelta(days=9000)).replace(day=1)
+            try:
+                sessions, status, _, _, history, *_ = _prepare_history(
+                    repo, symbol, start, cutoff, datetime.combine(cutoff, CLOSE_READY, tzinfo=TZ), "qfq")
+            except ValueError:
+                continue
+            prepared = []
+            for period, lookback in (("day",1100),("week",3000),("month",9000)):
+                first = cutoff - timedelta(days=lookback)
+                if period == "week":
+                    first -= timedelta(days=first.weekday())
+                elif period == "month":
+                    first = first.replace(day=1)
+                complete, _ = _complete_input([r for r in history if r["date"] >= first], period, cutoff, sessions, status)
+                bars = [{**r,"date":r["date"].isoformat()} for r in _aggregate(complete, period, cutoff, sessions)[-420:]]
+                if len(bars) < 30:
+                    break
+                prepared.append((period,bars))
+            if len(prepared) != 3:
+                continue
+            for period,bars in prepared:
+                identity = f"{symbol}:{period}:{cutoff.isoformat()}"
+                digest = sha256(json.dumps(bars, sort_keys=True, allow_nan=False).encode()).hexdigest()
+                charts[identity] = {"bars": bars, "input_bars_sha256": digest}
+                for theory in FIELDS:
+                    cases.append({"case_id": f"{identity}:{theory}", "chart_id": identity,
+                                  "symbol": symbol, "period": period, "cutoff": cutoff.isoformat(),
+                                  "theory": theory, "input_bars_sha256": digest})
+            found += 1
+            if found >= per_exchange:
+                break
+        if found < per_exchange:
+            raise ValueError(f"{exchange} 不足指定数量的合格盲标样本")
+    return {"schema":"three-theory-blind-pack-v1","archive_sha256":archive_sha,
+            "price_basis":"qfq","cases":cases,"charts":charts}
+
+
 def main():
+    import sys
+    if len(sys.argv) > 1 and sys.argv[1] == "build-pack":
+        parser = argparse.ArgumentParser()
+        parser.add_argument("command")
+        parser.add_argument("--data", required=True)
+        parser.add_argument("--archive-sha", required=True)
+        parser.add_argument("--output", required=True)
+        parser.add_argument("--per-exchange", type=int, default=3)
+        args = parser.parse_args()
+        pack = build_blind_pack(args.data, args.archive_sha, per_exchange=args.per_exchange)
+        Path(args.output).write_text(json.dumps(pack, ensure_ascii=False, sort_keys=True, allow_nan=False))
+        return
     parser = argparse.ArgumentParser()
     for name in ("pack", "review-1", "review-2", "labels", "receipt"):
         parser.add_argument("--" + name, required=True)

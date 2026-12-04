@@ -31,11 +31,12 @@ def observe_wave_lifecycle(payload, previous=None):
                                  "targets": item["targets"], "invalidation": item["invalidation"],
                                  "known_at": item["evidence_known_at"]}
     before = {row["scenario_id"]: row for row in previous["scenarios"]} if previous else {}
+    seen = dict(previous.get("first_observations", {})) if previous else {}
     events = []
     for key, row in current.items():
         old = before.get(key)
         if old is None:
-            status = "first_observed"
+            status = "reobserved" if key in seen else "first_observed"
         elif row["points"] != old["points"] or row["invalidation"] != old["invalidation"]:
             status = "coordinates_revised"
         elif row["role"] != old["role"]:
@@ -44,7 +45,7 @@ def observe_wave_lifecycle(payload, previous=None):
             status = "targets_revised"
         else:
             status = "retained"
-        row["first_observed"] = old["first_observed"] if old else cutoff
+        row["first_observed"] = seen.setdefault(key, old["first_observed"] if old else cutoff)
         events.append({"scenario_id": key, "status": status, "previous_role": old["role"] if old else None,
                        "role": row["role"]})
     for key, old in before.items():
@@ -54,4 +55,4 @@ def observe_wave_lifecycle(payload, previous=None):
     return {"version": "wave-observation-ledger-v1", "cutoff": cutoff,
             "previous_cutoff": previous["cutoff"] if previous else None,
             "scope": "observed_candidates_not_proof_of_invalidation",
-            "scenarios": list(current.values()), "events": events}
+            "scenarios": list(current.values()), "events": events, "first_observations": seen}
