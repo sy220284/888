@@ -1,9 +1,10 @@
 """Shared multi-security closed-market calculation for screening and snapshots."""
-from concurrent.futures import ProcessPoolExecutor, TimeoutError as FutureTimeout
+from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-import multiprocessing as mp
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import polars as pl
@@ -14,6 +15,7 @@ from app.services import three_theories as svc
 from app.services.theory_price_basis import TheoryInputError
 from app.services.theory_structure_store import structure_cache_session
 from app.services.theory_checkpoints import cache_write_batch
+from app.services.resident_compute_pool import ResidentComputePool
 
 CHUNK_SIZE = 64
 RAW_SCHEMA = {"date":pl.Date, **{f"raw_{k}":pl.Float64 for k in ("open","high","low","close","volume")}}
@@ -60,6 +62,46 @@ class FrozenMarketChunk:
     def get_daily_nontrading_evidence(self,symbol,start,end):
         return {day:dict(value) for day,value in self.status.get(symbol,{}).items() if start<=day<=end}
 
+
+
+@dataclass(frozen=True)
+class MappedMarketShard:
+    """Small descriptor referencing a single read-only Arrow IPC panel."""
+    raw_path: str
+    factor_path: str
+    assets: dict
+    status: dict
+    root: object
+
+    def open(self):
+        symbols = list(self.assets)
+        raw = pl.read_ipc(self.raw_path, memory_map=True, rechunk=False).filter(pl.col("symbol").is_in(symbols))
+        factors = pl.read_ipc(self.factor_path, memory_map=True, rechunk=False).filter(pl.col("symbol").is_in(symbols))
+        def split(frame,schema):
+            return {symbol: rows.select(*schema) for (symbol,),rows in frame.partition_by("symbol",as_dict=True).items()}
+        return FrozenMarketChunk(self.assets,split(raw,RAW_SCHEMA),split(factors,FACTOR_SCHEMA),self.status,
+                                 SimpleNamespace(data_dir=self.root) if self.root is not None else None)
+
+
+@contextmanager
+def mapped_market_chunk(chunk):
+    """Write each bounded panel once; all workers map the same immutable bytes."""
+    with TemporaryDirectory(prefix="theory-market-") as directory:
+        path = Path(directory)
+        raw_path, factor_path = path/"raw.arrow", path/"factors.arrow"
+        def write(frames,schema,target):
+            panel = (pl.concat([frame.with_columns(pl.lit(symbol).alias("symbol")).select("symbol",*schema)
+                                for symbol,frame in frames.items()],how="vertical")
+                     if frames else pl.DataFrame(schema={"symbol":pl.String,**schema}))
+            panel.write_ipc(target,compression="uncompressed")
+        write(chunk.raw,RAW_SCHEMA,raw_path)
+        write(chunk.factors,FACTOR_SCHEMA,factor_path)
+        root = getattr(chunk.store,"data_dir",None)
+        def shard(members):
+            return MappedMarketShard(str(raw_path),str(factor_path),
+                {s:chunk.assets[s] for s in members},
+                {s:chunk.status[s] for s in members if s in chunk.status},root)
+        yield shard
 
 
 class MarketChunk(FrozenMarketChunk):
@@ -185,6 +227,8 @@ def _init_market_worker(stop):
 def _run_shard(chunk, members, *args):
     # Error identity is data across the process boundary. Arbitrary exception
     # classes need not be pickleable; MemoryError still propagates.
+    if isinstance(chunk, MappedMarketShard):
+        chunk = chunk.open()
     with cache_write_batch(chunk):
         return [(s, p, value, None if exc is None else (type(exc).__name__, str(exc)))
                 for s, p, value, exc in _calculate_chunk(
@@ -206,19 +250,18 @@ def _worker_count(size, requested=None):
 
 
 @contextmanager
-def _market_executor(workers):
-    if workers == 1:
-        yield None
-        return
-    context = mp.get_context("spawn")
-    stop = context.Event()
-    executor = ProcessPoolExecutor(max_workers=workers, mp_context=context,
-                                   initializer=_init_market_worker, initargs=(stop,))
+def _market_executor(repo, workers, cancelled):
+    store = getattr(repo,"store",None)
+    owner = getattr(store,"theory_compute_pool",None)
+    # Research adapters without a store lifetime use a scoped owner.
+    local = owner is None
+    owner = ResidentComputePool() if local else owner
     try:
-        yield executor
+        with owner.lease(workers,_init_market_worker,cancelled) as lease:
+            yield lease
     finally:
-        stop.set()
-        executor.shutdown(wait=True, cancel_futures=True)
+        if local:
+            owner.close()
 
 
 def _wait_shard(future, cancelled):
@@ -238,8 +281,8 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
     """Bounded matrix batches with independent, ordered process shards.
 
     Each source chunk is read once by the owner. Workers receive only frozen
-    columns, never a live repository. Processes live for the entire scan.
-    Results retain symbol/period order; cancellation joins all workers.
+    columns, never a live repository. Store-owned processes survive sequential scans.
+    Results retain symbol/period order; cancellation drains all tasks before unmapping.
     """
     def report(record, original=None):
         if on_error is None and on_error_record is None:
@@ -265,7 +308,7 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
     count = _worker_count(len(symbols), workers)
     args = (periods, now, as_of, start, end, calendar_now, price_basis,
             bi_standard, screen_only, wave_observations)
-    with structure_cache_session(repo), _market_executor(count) as executor:
+    with structure_cache_session(repo), _market_executor(repo, count, cancelled) as executor:
         for offset in range(0, len(symbols), chunk_size):
             if cancelled and cancelled():
                 return
@@ -289,15 +332,19 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
             # More shards than workers balance dense and sparse Elliott trees.
             width = max(1, min(4, (len(members) + count - 1) // count))
             groups = [members[i:i + width] for i in range(0, len(members), width)]
-            futures = [executor.submit(_run_shard, chunk.shard(group), group, *args) for group in groups]
-            for future in futures:
-                rows = _wait_shard(future, cancelled)
-                if rows is None:
-                    return
-                for symbol, period, payload, error in rows:
-                    if cancelled and cancelled():
-                        return
-                    if error is not None:
-                        report(TheoryBatchError(symbol, *error, period=period))
-                    else:
-                        yield symbol, period, payload
+            with mapped_market_chunk(chunk) as shard:
+                try:
+                    futures = [executor.submit(_run_shard, shard(group), group, *args) for group in groups]
+                    for future in futures:
+                        rows = _wait_shard(future, cancelled)
+                        if rows is None:
+                            return
+                        for symbol, period, payload, error in rows:
+                            if cancelled and cancelled():
+                                return
+                            if error is not None:
+                                report(TheoryBatchError(symbol, *error, period=period))
+                            else:
+                                yield symbol, period, payload
+                finally:
+                    executor.drain()

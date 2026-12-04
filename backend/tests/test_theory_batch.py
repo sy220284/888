@@ -388,3 +388,39 @@ def test_columnar_raw_validation_preserves_suspension_and_error_order():
     rows[0]["raw_low"] = 10.
     with pytest.raises(TheoryInputError, match=f"{days[6]} 日 K 成交量无效"):
         _read_bars(repo, "600000.SH", days[0], days[-1], evidence)
+
+
+def test_mapped_market_shard_preserves_nulls_and_exact_prices(tmp_path):
+    from app.services.theory_batch import FrozenMarketChunk,mapped_market_chunk
+    from types import SimpleNamespace
+    symbols = ["600000.SH","000001.SZ"]
+    raw = {s:pl.DataFrame({"date":[date(2025,1,2),date(2025,1,3)],
+          **{f"raw_{k}":[10.12345678901234,11.1] for k in ("open","high","low","close")},
+          "raw_volume":[None,-0.0]}) for s in symbols}
+    factors = {symbols[0]:pl.DataFrame({"trade_date":[date(2025,1,2)],"ex_factor":[1.12345678901234]})}
+    chunk=FrozenMarketChunk(dict.fromkeys(symbols,"stock"),raw,factors,{},SimpleNamespace(data_dir=tmp_path))
+    with mapped_market_chunk(chunk) as shard:
+        mapped=shard(symbols[:1]).open()
+        assert mapped.assets=={symbols[0]:"stock"}
+        assert mapped.raw[symbols[0]].equals(raw[symbols[0]])
+        import math
+        assert math.copysign(1,mapped.raw[symbols[0]]["raw_volume"][1])==-1
+        assert mapped.factors[symbols[0]].equals(factors[symbols[0]])
+        assert mapped.store.data_dir==tmp_path
+
+
+def test_resident_process_pool_reuses_worker_and_closes():
+    import os
+    from app.services.resident_compute_pool import ResidentComputePool
+    from app.services.theory_batch import _init_market_worker
+    pool=ResidentComputePool()
+    try:
+        with pool.lease(2,_init_market_worker) as lease:
+            first=lease.submit(os.getpid).result(timeout=20)
+            executor=lease.executor
+        with pool.lease(2,_init_market_worker) as lease:
+            assert lease.executor is executor
+            assert lease.submit(os.getpid).result(timeout=20)==first
+    finally:
+        pool.close()
+    assert pool.executor is None

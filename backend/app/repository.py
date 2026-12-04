@@ -172,6 +172,8 @@ class DataStore:
             (self.data_dir / "financials" / sub).mkdir(parents=True, exist_ok=True)
 
         self._db_lock = threading.Lock()
+        from app.services.resident_compute_pool import ResidentComputePool
+        self.theory_compute_pool = ResidentComputePool()
         self._db = None if defer_database else self._open_database()
 
     def _open_database(self) -> duckdb.DuckDBPyConnection:
@@ -195,6 +197,7 @@ class DataStore:
         return self._db
 
     def close(self) -> None:
+        self.theory_compute_pool.close()
         with self._db_lock:
             if self._db is not None:
                 self._db.close()
