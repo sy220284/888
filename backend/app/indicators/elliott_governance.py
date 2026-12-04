@@ -62,6 +62,83 @@ def _alternation(record):
             "basis": "subdivision_child_families"}
 
 
+def _leg_durations_days(record):
+    """Elapsed days of legs 2 and 4 from the endpoint dates, or None."""
+    from datetime import datetime
+    points = record["points"]
+    try:
+        stamps = [datetime.fromisoformat(str(point["date"])) for point in points]
+    except ValueError:
+        return None
+    spans = []
+    for a, b in ((stamps[1], stamps[2]), (stamps[3], stamps[4])):
+        days = (b - a).total_seconds() / 86400
+        if days <= 0:
+            return None
+        spans.append(days)
+    return spans
+
+
+def _alternation_dimensions(record):
+    """Alternation sub-evidence beyond the family classification.
+
+    The framework (4.3) names three dimensions on which waves 2 and 4
+    can differ: form (the family item in `evidence.alternation`), time
+    and complexity.  It fixes no numeric threshold for the latter two,
+    so both are DISCLOSED engineering proxies, in the same spirit as
+    the channel collinearity proxy: time contrasts when the longer
+    corrective leg lasts at least 1.5x the shorter one, and complexity
+    contrasts when the two legs' proven subdivision component counts
+    differ.  States stay inside the closed vocabulary
+    (contrast / similar / unknown / not_applicable); the dimensions are
+    reported evidence only and never feed the evidence score.
+    """
+    if record["pattern"] not in _MOTIVE or len(record["points"]) != 6:
+        na = {"state": "not_applicable", "basis": "not_a_six_point_motive"}
+        return {"family": dict(na), "time": dict(na), "complexity": dict(na)}
+    rows = {row["leg"]: row for row in record.get("subdivision", ())}
+
+    def family_of(leg):
+        row = rows.get(leg)
+        if row is None or row["status"] != "细分符合":
+            return None
+        return _family(row.get("pattern"))
+
+    kinds = [family_of("2"), family_of("4")]
+    if any(kind is None for kind in kinds):
+        family = {"state": "unknown", "basis": "subdivision_unresolved_or_unclassified",
+                  "wave2": kinds[0], "wave4": kinds[1]}
+    else:
+        family = {"state": "contrast" if kinds[0] != kinds[1] else "similar",
+                  "basis": "subdivision_child_families",
+                  "wave2": kinds[0], "wave4": kinds[1]}
+
+    spans = _leg_durations_days(record)
+    if spans is None:
+        time = {"state": "unknown", "basis": "endpoint_dates_unusable"}
+    else:
+        ratio = max(spans) / min(spans)
+        time = {"state": "contrast" if ratio >= 1.5 else "similar",
+                "basis": "leg_duration_ratio_proxy_threshold_1.5",
+                "wave2_days": spans[0], "wave4_days": spans[1],
+                "ratio": round(ratio, 6)}
+
+    counts = []
+    for leg in ("2", "4"):
+        row = rows.get(leg)
+        if row is None or row["status"] != "细分符合":
+            counts = None
+            break
+        counts.append(len(row.get("points", ())) + len(row.get("children", ())))
+    if counts is None:
+        complexity = {"state": "unknown", "basis": "subdivision_unresolved"}
+    else:
+        complexity = {"state": "contrast" if counts[0] != counts[1] else "similar",
+                      "basis": "subdivision_component_count_proxy",
+                      "wave2_components": counts[0], "wave4_components": counts[1]}
+    return {"family": family, "time": time, "complexity": complexity}
+
+
 def _log_len(a, b):
     from math import log
     high, low = (a, b) if a >= b else (b, a)
@@ -153,6 +230,7 @@ def govern_scenarios(records, personalities=None):
             "evidence_score": score, "evidence": evidence,
             "research_marks": _research_marks(record),
             "component_count": _component_count(record),
+            "alternation_dimensions": _alternation_dimensions(record),
         })
     result = []
     for (direction, start, end, degree), rows in sorted(
