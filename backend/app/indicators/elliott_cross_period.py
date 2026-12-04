@@ -1,24 +1,12 @@
 """Exact coarse/fine endpoint evidence on the original daily price axis."""
 from datetime import date
-from dataclasses import dataclass
 from itertools import pairwise
 
 from app.indicators.elliott import pivot_events
-from app.indicators.elliott_grammar import child_templates, parse_wave_grammar
+from app.indicators.elliott_grammar import child_templates, compound_identity, parse_wave_grammar
 
 
-@dataclass
-class _SearchBudget:
-    limit: int
-    remaining: int
-
-    @classmethod
-    def start(cls, limit):
-        return cls(limit, limit)
-
-    @property
-    def spent(self):
-        return self.limit - self.remaining
+from app.indicators.theory_search_budget import SearchBudget
 
 
 def bucket(day, period):
@@ -106,6 +94,7 @@ def reconcile_period(parent, period, daily_bars, searcher=None, *, mapped=None, 
     if mapped is None:
         mapped = source_endpoints(parent, period, daily_bars)
     result = {"period": period, "family": parent["family"], "endpoints": mapped,
+              **compound_identity(parent["family"], len(mapped) - 1),
               "status": "unresolved", "legs": [], "bounded": False,
               "confirmed_at": parent["confirmed_at"], "combinations_examined": 0}
     if parent.get("status") == "review_only" or parent.get("subtype") == "unresolved":
@@ -154,7 +143,7 @@ def reconcile_period(parent, period, daily_bars, searcher=None, *, mapped=None, 
         budget = min(combination_budget, shared_budget.remaining) if shared_budget is not None else combination_budget
         children, examined, exhausted = _best_children(parent, templates, choices, proofs, budget)
         if shared_budget is not None:
-            shared_budget.remaining -= examined
+            shared_budget.record(examined, exhausted)
         result["combinations_examined"] = examined
         if exhausted:
             result.update(status="budget_exhausted", reason="child_combination_budget_exhausted", bounded=True)
@@ -200,7 +189,7 @@ def reconcile_candidates(candidates,period,daily_bars,budget=24000):
         raise ValueError("跨周期搜索预算必须为正")
     if not candidates:
         return None
-    shared = _SearchBudget.start(budget)
+    shared = SearchBudget(budget)
     search = _shared_search(daily_bars, shared)
     evaluated=[]
     groups = _groups(daily_bars, period)
@@ -226,6 +215,7 @@ def reconcile_candidates(candidates,period,daily_bars,budget=24000):
                           for r in evaluated]
     best["search_evaluations"] = shared.spent
     best["search_budget"]=budget
+    best["budget_exhausted"] = shared.exhausted or any(r["status"] == "budget_exhausted" for r in evaluated)
     best["bounded"]=any(r["bounded"] for r in evaluated)
     return best
 
@@ -241,6 +231,7 @@ def _shared_search(bars, budget):
         key = (a["date"], a["price"], b["date"], b["price"], kinds, final)
         if key not in cache:
             if budget.remaining <= 0:
+                budget.exhausted = True
                 return {"search_bounded": True, "candidates": [], "endpoint_status": "shared_budget_exhausted"}
             query_budget=min(4000,budget.remaining)
             def query(radius, lattice=None):
@@ -252,7 +243,7 @@ def _shared_search(bars, budget):
                     **({"interior_events":lattice,"lattice_radius":radius} if radius>1 else {}),
                 )
                 spent=parsed["partitions_examined"]+parsed["combinations_examined"]
-                budget.remaining -= spent
+                budget.record(spent, bool(parsed.get("budget_exhausted")))
                 query_budget-=spent
                 return parsed
             parsed=query(1)
@@ -262,6 +253,7 @@ def _shared_search(bars, budget):
             if parsed.get("endpoint_status")=="pivot_limit":
                 for radius in (2,4,8,16,32):
                     if budget.remaining<=0 or query_budget<=0:
+                        budget.exhausted = True
                         break
                     if radius not in scales:
                         scales[radius]=list(pivot_events(bars,radius))
@@ -288,8 +280,8 @@ def reconcile_month_through_weeks(candidates, daily_bars, weekly_bars, budget=24
     weekly = {bucket(date.fromisoformat(row["date"]), "week"): row for row in weekly_bars}
     daily_by_week = _groups(daily_bars, "week")
     daily_by_month = _groups(daily_bars, "month")
-    week_budget = _SearchBudget.start(budget // 2)
-    day_budget = _SearchBudget.start(budget - budget // 2)
+    week_budget = SearchBudget(budget // 2)
+    day_budget = SearchBudget(budget - budget // 2)
     week_search = _shared_search(weekly_bars, week_budget)
     day_search = _shared_search(daily_bars, day_budget)
 
@@ -331,4 +323,6 @@ def reconcile_month_through_weeks(candidates, daily_bars, weekly_bars, budget=24
     best = max(evaluated, key=lambda row: (row["status"] == "exact_month_week_day", row["verified_legs"],
                                           row["status"] == "weekly_children_daily_unproved", row["parent_score"]))
     return {**best, "search_evaluations": week_budget.spent + day_budget.spent, "search_budget": budget,
-            "bounded": any(row["bounded"] for row in evaluated), "tested_parents": len(evaluated)}
+            "bounded": any(row["bounded"] for row in evaluated), "tested_parents": len(evaluated),
+            "budget_exhausted": week_budget.exhausted or day_budget.exhausted
+            or any(row["weekly_status"] == "budget_exhausted" for row in evaluated)}

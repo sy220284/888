@@ -1,3 +1,4 @@
+import { ChanCenterTransitions } from './ChanCenterTransitions'
 import { useState } from 'react'
 import { ChanCenterExitEvidence } from './ChanCenterExitEvidence'
 import { api, type StrictChanResult } from '@/lib/api'
@@ -60,6 +61,7 @@ export function StrictChanEvidence({ symbol }: { symbol: string }) {
       </p>)}
       {result.point_chain && <p>确认走势条件点位 · 一类辅助候选 {result.point_chain.first_points.length} · 二类 {result.point_chain.second_points.length} · 三类 {result.point_chain.third_points.length} · 反转轮次 {result.rounds?.rounds.length ?? 0}</p>}
       {result.turns?.map(turn => <p key={turn.divergence_id}>背驰转折定理 · {turn.result?.note ?? "等待首个已完成回抽走势"}</p>)}
+      <ChanCenterTransitions rows={result.center_transitions} />
       <ChanCenterExitEvidence evidence={result.center_exit_evidence} />
       {result.center_lineage && <p>中枢谱系 · {result.center_lineage.centers.length} 个快照 · {result.center_lineage.events.length} 个演化事件（完整证据见下载）</p>}
       {result.zhongyin && <div>

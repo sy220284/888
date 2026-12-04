@@ -23,6 +23,10 @@ on:
         description: 观察结束年（2000—2026）
         type: string
         default: '2026'
+      min_manual_labels:
+        description: 正式形态验收每理论最低双标截面数，空值只跑行情诊断
+        type: string
+        default: ""
       baseline_run_id:
         description: 可选，同口径旧版 Actions 运行编号，用于报告差异
         type: string
@@ -127,6 +131,9 @@ jobs:
           options=()
           if [[ -f ../docs/three-theory-market-labels.jsonl ]]; then
             options+=(--labels ../docs/three-theory-market-labels.jsonl)
+            if [[ -f ../docs/three-theory-market-labels.receipt.json ]]; then
+              options+=(--label-receipt ../docs/three-theory-market-labels.receipt.json)
+            fi
           fi
           uv run --frozen python -m app.services.theory_market_benchmark run \
             --data "$RUNNER_TEMP/market-input/qlib_bin" --profile "$PROFILE" \
@@ -189,9 +196,15 @@ jobs:
           path: reports
       - name: 汇总并验证所有分片
         working-directory: backend
+        env:
+          MIN_MANUAL_LABELS: ${{ inputs.min_manual_labels }}
         run: |
           uv sync --extra dev --frozen
-          uv run --frozen python -m app.services.theory_market_benchmark merge --reports ../reports --output ../benchmark-summary.json
+          options=()
+          if [[ -n "$MIN_MANUAL_LABELS" ]]; then
+            options+=(--require-label-receipt --min-manual-labels "$MIN_MANUAL_LABELS")
+          fi
+          uv run --frozen python -m app.services.theory_market_benchmark merge --reports ../reports --output ../benchmark-summary.json "${options[@]}"
       - uses: actions/download-artifact@v4
         if: needs.plan.outputs.paired_base != ''
         with:
@@ -225,7 +238,7 @@ jobs:
               echo '| 模块 | 拐点精确率 | 拐点召回率 | 方向正确率 | 动量基线 | 目标命中率 |'
               echo '| --- | ---: | ---: | ---: | ---: | ---: |'
               jq -r '.primary_holdout_daily_qfq_h5 | to_entries[] | select(.key == "chan" or .key == "elliott" or .key == "gann" or (.key | startswith("forecast_"))) | "| \(.key) | \(.value.point_precision // "无样本") | \(.value.point_recall // "无样本") | \(.value.direction_accuracy // "无样本") | \(.value.momentum_accuracy // "无样本") | \(.value.target_hit_rate // "无样本") |"' benchmark-summary.json
-              echo '方向为明确目标或延续研究代理；真实原著形态标签、历史数据版本、分钟行情不在本次自动确认范围内。'
+              echo '方向为明确目标或延续研究代理；形态双标验收以报告中的有效数量与留痕摘要为准，历史实际行情版本与分钟行情未自动确认。'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
       - uses: actions/upload-artifact@v4

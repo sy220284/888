@@ -47,6 +47,14 @@ def child_templates(kind, count, final=True):
 _GEOMETRY_LEGS = {kind: tuple(n for n in (3, 5) if child_templates(kind, n)) for kind in FAMILIES}
 
 
+def compound_identity(kind, legs):
+    if kind in ("MZ", "CMB") and legs in (3, 5):
+        return {"structure_id": ("zigzag" if kind == "MZ" else "combination")
+                                + ("_double" if legs == 3 else "_triple"),
+                "child_roles": ["W", "X", "Y"] if legs == 3 else ["W", "X1", "Y", "X2", "Z"]}
+    return {}
+
+
 def valid_children(kind, children, final=True):
     if not any(all(c in options for c, options in zip(children, template, strict=True))
                for template in child_templates(kind, len(children), final)):
@@ -79,7 +87,7 @@ def allowed_parent(kind, role):
     if parent in ("MZ","CMB"):
         if slot in ("X1","X"):
             return kind in NO_T
-        if slot == "Xfinal":
+        if slot in ("X2", "Xfinal"):
             return kind in R
         if parent == "MZ":
             return slot in ("W","Y","Z") and kind == "Z"
@@ -358,6 +366,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         child_score=sum(c["score"] for c in children)/len(children) if children else .5
         score=.7*own+.3*child_score
         return {"family":kind,"status":result["status"],"subtype":result["subtype"],
+                **compound_identity(kind, len(indices)-1),
                 "score":round(score,6),"own_score":own,"child_score":child_score,
                 "degree": {"first_index":points[0].index,"last_index":points[-1].index,"pivot_span":indices[-1]-indices[0]},
                 "confirmed_at":max([date_label(bars[max(x.confirmed_at for x in points)]["date"]),

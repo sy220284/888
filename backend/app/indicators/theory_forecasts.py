@@ -14,7 +14,7 @@ from app.indicators.gann import gann_geometry, gann_swing_indicator, price_time_
 from app.indicators.gann_original import anniversaries, price_divisions
 
 
-def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=(),swing_states=None,include_gann=True):
+def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=(),swing_states=None,include_gann=True,screen_only=False):
     bars=payload["bars"]
     period=payload["period"]
     cutoff=payload["cutoff"]
@@ -137,6 +137,15 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
                         invalidation=invalid,scope="trend_state_proxy")
             if item:
                 gs.append(item)
+    # Do not manufacture agreement by converting level-only geometry to a
+    # directional vote. Preserve individual directions and conflicts.
+    selected={"chan":candidates[0] if candidates else None,"elliott":waves[0] if waves else None,"gann":gs[0] if gs else None}
+    directions={name:item["direction"] for name,item in selected.items() if item}
+    votes=list(directions.values())
+    verdict="unanimous" if len(votes)==3 and len(set(votes))==1 else "conflict" if len(set(votes))>1 else "partial_agreement" if len(votes)>=2 else "insufficient"
+    if screen_only:
+        return {"status": "available", "observed_at": observed_at, "origin_date": origin["date"],
+                "selected": selected, "agreement": {"directions": directions, "status": verdict}}
     g=payload.get("gann")
     timing=[]
     geometry=[]
@@ -201,12 +210,6 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
                 add_time("anniversary_"+row["basis"],"calendar_date",row["date"],anchor["date"],known,profile)
     timing=list({(r["method"],r["axis"],r["date"],r["anchor_date"],r["anchor_profile"]):r for r in timing}.values())
     timing.sort(key=lambda r:(r["date"],r["method"],r["axis"],r["anchor_profile"]))
-    # Do not manufacture agreement by converting level-only geometry to a
-    # directional vote. Preserve individual directions and conflicts.
-    selected={"chan":candidates[0] if candidates else None,"elliott":waves[0] if waves else None,"gann":gs[0] if gs else None}
-    directions={name:item["direction"] for name,item in selected.items() if item}
-    votes=list(directions.values())
-    verdict="unanimous" if len(votes)==3 and len(set(votes))==1 else "conflict" if len(set(votes))>1 else "partial_agreement" if len(votes)>=2 else "insufficient"
     # Independent roles: Chan structure, Elliott path, Gann price/time.
     # Fixed geometry tolerance, never tuned on the holdout.
     joint_paths=[]

@@ -14,15 +14,16 @@ from __future__ import annotations
 import logging
 import math
 from datetime import date, timedelta
-from typing import Literal
+from typing import Annotated, Literal
 
 import polars as pl
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.indicators.chan_strict import StrictChanRequest, analyze_strict_chan
 from app.indicators.chan_strokes import BiStandard
+from app.indicators.gann_original import calibrated_chart_cell, calibrated_chart_price
 from app.indicators.levels import compute_levels, summarize_levels
 from app.market_time import cn_now, cn_today
 from app.services import stock_reports
@@ -198,6 +199,44 @@ def get_strict_chan(req: StrictChanRequest):
         return analyze_strict_chan(req)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+GridPrice = Annotated[str, Field(max_length=32, pattern=r"^[+-]?[0-9]+(\.[0-9]+)?$")]
+
+
+class GannGridRequest(BaseModel):
+    profile: Literal["m402-spiral-v1", "m403-column9-v1", "m405-column19-v1", "m400-master12-v1"]
+    origin_price: GridPrice
+    price_per_cell: GridPrice
+    price: GridPrice | None = None
+    x: Annotated[int, Field(ge=-18, le=18, strict=True)] | None = None
+    y: Annotated[int, Field(ge=-18, le=18, strict=True)] | None = None
+
+
+@router.post("/theories/gann-grid")
+def gann_grid(req: GannGridRequest):
+    calibration = {"origin_price": req.origin_price, "price_per_cell": req.price_per_cell}
+    if req.price is not None and req.x is None and req.y is None:
+        try:
+            return calibrated_chart_cell(req.profile, req.price, **calibration)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    if req.price is not None or req.x is None or req.y is None:
+        raise HTTPException(422, "请输入价格，或同时输入横纵格位坐标")
+    try:
+        price = calibrated_chart_price(req.profile, req.x, req.y, **calibration)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if price is None:
+        return {"profile_id": req.profile, "status": "out_of_domain"}
+    # Price input is decimal and the grid number an integer: exact finite decimal.
+    from decimal import Decimal, localcontext
+    with localcontext() as ctx:
+        ctx.prec = 80
+        value = format(Decimal(price.numerator) / Decimal(price.denominator), "f")
+    return {"profile_id": req.profile, "status": "exact_calibrated_price",
+            "x": req.x, "y": req.y, "price": value, **calibration,
+            "scope": "explicit_price_grid_adapter"}
 
 
 class AnalyzeRequest(BaseModel):

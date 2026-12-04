@@ -35,6 +35,7 @@ def spiral_grid() -> dict[int, tuple[int, int]]:
 
 
 _SPIRAL = spiral_grid()
+_SPIRAL_BY_COORD = {xy: number for number, xy in _SPIRAL.items()}
 
 
 def chart_cell(profile: str, value: int) -> dict:
@@ -63,6 +64,41 @@ def chart_cell(profile: str, value: int) -> dict:
             "x": x, "y": y, "ray": ray, "source": page}
 
 
+def chart_value(profile: str, x: int, y: int) -> int | None:
+    """Invert the original chart coordinate without extrapolating missing rings."""
+    if type(x) is not int or type(y) is not int:
+        raise ValueError("江恩格位坐标必须为整数")
+    if profile == "m402-spiral-v1":
+        return _SPIRAL_BY_COORD.get((x, y))
+    if (n := COLUMN_PROFILES.get(profile)) is not None and 0 <= x < n and 0 <= y < n:
+        return n * x + y + 1
+    return None
+
+
+def calibrated_chart_cell(profile: str, price: str, *, origin_price: str, price_per_cell: str) -> dict:
+    """Research-only price adapter. Callers must state the price of cell 1 and a positive step.
+
+    Prices between cells have no exact coordinate; never round or wrap across an original sheet.
+    """
+    origin, step = Fraction(origin_price), Fraction(price_per_cell)
+    if step <= 0:
+        raise ValueError("每格价格必须为正")
+    offset = (Fraction(price) - origin) / step
+    flags = {"scope": "explicit_price_grid_adapter", "origin_price": origin_price,
+             "price_per_cell": price_per_cell}
+    if offset.denominator != 1:
+        return {"profile_id": profile, "status": "between_cells", **flags}
+    return {**chart_cell(profile, offset.numerator + 1), **flags}
+
+
+def calibrated_chart_price(profile: str, x: int, y: int, *, origin_price: str, price_per_cell: str) -> Fraction | None:
+    step = Fraction(price_per_cell)
+    if step <= 0:
+        raise ValueError("每格价格必须为正")
+    number = chart_value(profile, x, y)
+    return None if number is None else Fraction(origin_price) + step * (number - 1)
+
+
 def chart_profiles() -> list[dict]:
     result = []
     for profile, n in COLUMN_PROFILES.items():
@@ -70,7 +106,7 @@ def chart_profiles() -> list[dict]:
                        "rows": [[n * x + y + 1 for x in range(n)] for y in range(n - 1, -1, -1)],
                        "coordinate_basis": "bottom_left_zero"})
     result.append({"profile_id": "m402-spiral-v1", "size": 19,
-                   "rows": [[next(k for k, xy in _SPIRAL.items() if xy == (x, y))
+                   "rows": [[_SPIRAL_BY_COORD[x, y]
                              for x in range(-9, 10)] for y in range(9, -10, -1)],
                    "coordinate_basis": "center_zero"})
     return result

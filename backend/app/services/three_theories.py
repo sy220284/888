@@ -42,8 +42,10 @@ from app.indicators.elliott import confirmed_pivots, wave_scenarios
 from app.indicators.theory_forecasts import build_forecast
 from app.indicators.elliott_cross_period import reconcile_candidates, reconcile_month_through_weeks
 from app.indicators.elliott_grammar import parse_wave_grammar
+from app.indicators.theory_search_budget import SearchLedger
 from app.indicators.elliott_top_down import top_down_analysis
 from app.indicators.gann import (
+    frozen_atr_fan,
     gann_calendar_replay,
     gann_geometry,
     gann_swing_indicator,
@@ -291,6 +293,10 @@ def _gann(
             anchor_prices.setdefault("high" if p.high else "low", {"index": p.index, "price": p.price, "known_index": p.confirmed_at})
     result["original_squares"] = price_time_squares(bars, anchor_prices, sessions, period)
     result["original_tools"] = original_analysis(bars, result)
+    if anchor is None:
+        result["research_atr_fans"] = {kind: frozen_atr_fan(
+            bars, a["index"], a["known_index"], a["price"], -1 if kind == "high" else 1)
+            for kind, a in anchor_prices.items()}
     return result
 
 
@@ -574,13 +580,15 @@ def _calculate_chan(repo, symbol, period, end, bi_standard, price_basis, history
     return {**chan, "bi_standard": bi_standard, "signal_mode": "笔级候选"}
 
 
-def _cross_period_wave(payload, period, symbol, end, price_basis, history, sessions, nontrading):
+def _cross_period_wave(payload, period, symbol, end, price_basis, history, sessions, nontrading, ledger):
     if period != "day" and payload["elliott_grammar"]["candidates"]:
         daily_rows, axis_coverage = _complete_input(history, "day", end, sessions, nontrading)
         daily_axis = [{**row, "date": row["date"].isoformat()} for row in daily_rows]
         bind_axis(daily_axis, symbol)
         candidates = payload["elliott_grammar"]["candidates"]
-        cross = reconcile_candidates(candidates, period, daily_axis)
+        lane = ledger.reserve("cross:direct", 24_000)
+        cross = reconcile_candidates(candidates, period, daily_axis, budget=lane.limit)
+        lane.record(cross["search_evaluations"], cross["budget_exhausted"])
         cross["price_basis"] = price_basis
         cross["daily_axis"] = {**axis_coverage, "start": daily_axis[0]["date"] if daily_axis else None,
                                "end": daily_axis[-1]["date"] if daily_axis else None}
@@ -588,7 +596,10 @@ def _cross_period_wave(payload, period, symbol, end, price_basis, history, sessi
             weekly = _aggregate(daily_rows, "week", end, sessions)
             weekly_axis = [{**row, "date": row["date"].isoformat()} for row in weekly]
             bind_axis(weekly_axis, symbol)
-            cross["adjacent_period"] = reconcile_month_through_weeks(candidates, daily_axis, weekly_axis)
+            lane = ledger.reserve("cross:adjacent", 24_000)
+            adjacent = reconcile_month_through_weeks(candidates, daily_axis, weekly_axis, budget=lane.limit)
+            lane.record(adjacent["search_evaluations"], adjacent["budget_exhausted"])
+            cross["adjacent_period"] = adjacent
         payload["elliott_cross_period"] = cross
 
 
@@ -598,8 +609,8 @@ def _calculate_gann(payload, repo, symbol, period, now, anchor, side, unit, pric
         payload["gann"] = _gann(bars, None, None, unit, [], period)
         payload["gann_timing_replay"] = gann_timing_replay(bars)
         return
-    payload["gann"] = _gann(bars, anchor, side, unit, sessions, period)
     if not screen_only:
+        payload["gann"] = _gann(bars, anchor, side, unit, sessions, period)
         payload["gann_timing_replay"] = gann_timing_replay(bars)
     if period == "day":
         if not screen_only:
@@ -682,22 +693,34 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
     if want_elliott:
         period_counts = {}
         subdivision_search = {}
-        for target in (period, *other_periods):
+        targets = (period, *other_periods)
+        ledger = SearchLedger(60_000 * len(targets) + 18_000
+                              + 24_000 * {"week": 1, "month": 2}.get(period, 0))
+        for target in targets:
             _, chart = get_chart(target)
             suffix = closed_suffix(chart)
             intraday = period == "minute"
-            scenarios = _cached_chart(chart, "wave_scenarios",
-                lambda: wave_scenarios(chart, intraday=intraday, post_bars=suffix), intraday, _content_digest(suffix))
+            lane = ledger.reserve(f"subdivision:{target}", 60_000)
+            scenarios = _cached_chart(chart, "wave_scenarios", lambda: wave_scenarios(
+                chart, intraday=intraday, post_bars=suffix, subdivision_budget=lane.limit),
+                intraday, _content_digest(suffix), lane.limit)
             period_counts[target], active_counts[target] = scenarios["recognition"], scenarios["active"]
             if "subdivision_search" in scenarios:
-                subdivision_search[target] = scenarios["subdivision_search"]
+                report = scenarios["subdivision_search"]
+                lane.record(report["spent"], report["exhausted"])
+                subdivision_search[target] = report
         payload["elliott_subdivision_search"] = subdivision_search
         payload["elliott"] = period_counts[period]
-        payload["elliott_grammar"] = _cached_chart(bars, "grammar", lambda: parse_wave_grammar(bars))
+        lane = ledger.reserve("grammar", 18_000)
+        grammar = _cached_chart(bars, "grammar", lambda: parse_wave_grammar(bars, budget=lane.limit), lane.limit)
+        payload["elliott_grammar"] = grammar
+        lane.record(grammar.get("partitions_examined", 0) + grammar.get("combinations_examined", 0),
+                    grammar.get("budget_exhausted", False))
         if other_periods:
             payload["elliott_top_down"] = top_down_analysis(period_counts)
             forecast_context = top_down_analysis(active_counts)
-            _cross_period_wave(payload, period, symbol, end, price_basis, history, sessions, nontrading)
+            _cross_period_wave(payload, period, symbol, end, price_basis, history, sessions, nontrading, ledger)
+        payload["elliott_search_budget"] = ledger.snapshot()
 
     if want_gann:
         _calculate_gann(payload, repo, symbol, period, now, anchor, side, unit, price_basis,
@@ -715,7 +738,7 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
         swing_states = {name: cached_gann_swing(bars, days, (symbol, period, price_basis, False))
                         for name, days in (("minor", 1), ("main", 3))}
     payload["forecast"] = build_forecast(payload, active_counts, forecast_context, suffix, gap=gap,
-                                         sessions=sessions, swing_states=swing_states, include_gann=want_gann)
+                                         sessions=sessions, swing_states=swing_states, include_gann=want_gann, screen_only=screen_only)
     return payload
 
 

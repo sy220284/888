@@ -1,3 +1,5 @@
+import { GannGridResearch } from './GannGridResearch'
+import { ChanCenterTransitions } from './ChanCenterTransitions'
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { SeriesMarker, Time, UTCTimestamp } from 'lightweight-charts'
@@ -126,13 +128,15 @@ const f1OriginLimits: Record<string, string> = {
 }
 const grammarNames: Record<string, string> = { recursive_pass: '可观测递归语法通过', leaf_grain: '最细粒度价格结构', scale_geometry:'多尺度几何 · 细浪待证', review_only: '研究待核' }
 const flatSubtypeNames: Record<string, string> = { regular: '普通', expanded: '扩张', running: '顺势', unresolved: '子型待定' }
+const compoundNames: Record<string, string> = { zigzag_double: "双锯齿", zigzag_triple: "三锯齿", combination_double: "双重联合", combination_triple: "三重联合" }
+
 function GrammarTree({ node }: { node: GrammarWave }) {
   const subtype = node.family === 'F' && node.subtype ? flatSubtypeNames[node.subtype] ?? node.subtype : node.subtype
   return <details className="ml-1 border-l border-border pl-2 text-xs">
-    <summary className="cursor-pointer">{familyNames[node.family] ?? node.family} · {subtype ?? '未分型'} · {grammarNames[node.status] ?? node.status}{node.score != null ? ` · 排序 ${(node.score*100).toFixed(1)}` : ""} · {node.endpoints[0]?.date}—{node.endpoints.at(-1)?.date}</summary>
+    <summary className="cursor-pointer">{compoundNames[node.structure_id ?? ""] ?? familyNames[node.family] ?? node.family} · {subtype ?? '未分型'} · {grammarNames[node.status] ?? node.status}{node.score != null ? ` · 排序 ${(node.score*100).toFixed(1)}` : ""} · {node.endpoints[0]?.date}—{node.endpoints.at(-1)?.date}</summary>
     <p className="text-muted">证据就绪 {node.confirmed_at}{node.lattice_radius ? ` · 搜索半径 ${node.lattice_radius}` : ""}{node.status !== 'review_only' && node.compatible_parent_roles.length > 0 ? ` · 可用父位 ${node.compatible_parent_roles.join(' / ')}` : ""}</p>
     <p>{node.endpoints.map(p => `${p.date} ${formatPrice(p.price)}`).join(' → ')}</p>
-    {node.children.map((child, i) => <GrammarTree key={i} node={child} />)}
+    {node.children.map((child, i) => <div key={i}>{node.child_roles?.[i] && <span className="text-muted">{node.child_roles[i]}</span>}<GrammarTree node={child} /></div>)}
   </details>
 }
 const crossPeriodStatuses: Record<string, string> = {
@@ -477,6 +481,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 {level.movements.map(move => <p key={move.move_id}>{moveNames[move.kind] ?? move.kind} · {move.start_dt.slice(0,10)}—{move.end_dt.slice(0,10)} · 确认 {move.confirmed_dt.slice(0,10)} · 中枢 {move.centers.map(c => c.map(formatPrice).join('—')).join(' / ')}</p>)}
                 {level.next_level_scan && <p>上一级结构与行程力度研究候选 {level.next_level_scan.results.filter(r => r.status === 'confirmed').length} 项</p>}
                 {level.automatic_chains?.map(chain => <p key={chain.divergence_id}>自动区间套 · {chain.nested?.levels.map(item => `${item.level} ${item.status}`).join(" / ") || "证据不足"} · 完成级联 {chain.completion.complete ? "通过" : "待证"}（窗口起点条件、行程力度）</p>)}
+                <ChanCenterTransitions rows={level.next_level_center_transitions} />
                 {level.next_level_lineage && <p>上级中枢谱系 · {level.next_level_lineage.centers.length} 个快照 · {level.next_level_lineage.events.length} 个演化事件</p>}
                 <ChanCenterExitEvidence evidence={level.next_level_exit_evidence} />
                 {level.next_level_points && <div><p>条件点位（MACD 辅助一类锚点）</p>{[...level.next_level_points.first_points, ...level.next_level_points.second_points, ...level.next_level_points.third_points].map((point, i) => <p key={i}>{point.kind} · {point.dt.slice(0, 10)} · {formatPrice(point.price)}</p>)}</div>}
@@ -503,6 +508,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
             <p className="text-xs text-muted">蓝线为笔，橙线为线段，橙色虚线为未完成线段，紫色上下沿为中枢。</p>
           </div>}
           {tab === 'elliott' && <div className="space-y-3 text-sm">
+            {data.elliott_search_budget && <p className="text-xs text-muted">本次波浪搜索 {data.elliott_search_budget.spent.toLocaleString()} / {data.elliott_search_budget.budget.toLocaleString()} 步{data.elliott_search_budget.exhausted ? " · 有阶段触及上限" : ""}</p>}
             {data.elliott_subdivision_search?.[data.period]?.exhausted && <p role="status" className="text-xs text-warning">
               部分细分搜索触及预算上限，未找到的细分不能视为不存在。
             </p>}
@@ -673,6 +679,10 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 <details><summary>原图格位样例</summary>
                   {gann.original_tools.chart_landmarks.map(row => <p key={row.profile_id + row.value}>{row.source} · {row.value} → ({row.x}, {row.y})</p>)}
                 </details>
+                <GannGridResearch />
+                {!!gann.research_atr_fans && <details><summary>确认锚点的波动标定 · 研究</summary>
+                  {Object.entries(gann.research_atr_fans).map(([side, fan]) => <p key={side}>{side === "high" ? "高点" : "低点"} {fan.anchor_date} · {fan.known_at} 确认 · {fan.unit == null ? "标定证据不足" : `${fan.lookback} 根平均真实波幅 ${formatPrice(fan.unit)} / K 线`}</p>)}
+                </details>}
                 <p>六角环末 {gann.original_tools.hex_ring_ends.join(' · ')}</p>
                 {gann.original_tools.point_swing.initial_turn && <p>首个已确认摆动锚 · {gann.original_tools.point_swing.initial_turn.date} · {gann.original_tools.point_swing.initial_turn.confirmed_at} 确认</p>}
                 <p>适配版收盘价点数摆动 · {formatPrice(gann.original_tools.point_swing.reversal_points ?? null)} 点 · {moveNames[gann.original_tools.point_swing.direction ?? 'incomplete'] ?? '待确认'}</p>

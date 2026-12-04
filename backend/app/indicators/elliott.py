@@ -6,6 +6,7 @@ from itertools import pairwise, product
 from math import log
 from datetime import datetime
 
+from app.indicators.theory_search_budget import SearchBudget
 from app.indicators.elliott_grammar import flat_b_deep_enough, geometry, projected_wave5_respects_wave3, swing_price_pair
 from app.indicators.elliott_active import active_projection
 from app.indicators.elliott_guidelines import guideline_score, project_channels
@@ -214,24 +215,10 @@ def _child_pattern(path: Sequence[Pivot], count: int, diagonal: str | None = Non
     return None
 
 
-@dataclass
-class _SubdivisionBudget:
-    limit: int = 60_000
-    spent: int = 0
-    exhausted: bool = False
-
-    def consume(self) -> bool:
-        if self.spent >= self.limit:
-            self.exhausted = True
-            return False
-        self.spent += 1
-        return True
-
-
 def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, diagonal: str | None = None, bars: Sequence[dict] | None = None, *,
-                budget: _SubdivisionBudget | None = None):
+                budget: SearchBudget | None = None):
     if budget is None:
-        budget = _SubdivisionBudget()
+        budget = SearchBudget(60_000)
     interval = [pivot for pivot in fine if start.index < pivot.index < end.index]
     # Search the full set of extrema. Build edges only when the skipped
     # extrema lie inside the leg's price range; impossible paths are pruned
@@ -242,7 +229,7 @@ def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, dia
     for i, left in enumerate(nodes[:-1]):
         low = high = left.price
         for j in range(i + 1, len(nodes)):
-            if not budget.consume():
+            if not budget.charge():
                 return None, None, len(interval) + 1, True
             right = nodes[j]
             if (left.high != right.high and
@@ -264,7 +251,7 @@ def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, dia
                 yield from paths(j, remaining - 1, (*path, j))
 
     for path in paths(0, count, (0,)):
-        if not budget.consume():
+        if not budget.charge():
             return None, None, len(interval) + 1, True
         shape = _child_pattern(path, count, diagonal, bars)
         if shape is not None:
@@ -274,7 +261,7 @@ def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, dia
 
 def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], bars: Sequence[dict],
                  radius: int, fine_by_radius: dict[int, list[Pivot]], *,
-                 budget: _SubdivisionBudget | None = None) -> list[dict]:
+                 budget: SearchBudget | None = None) -> list[dict]:
     expected = _SUBDIVISIONS.get(pattern)
     if pattern == "终结倾斜三角":
         expected = (3, 3, 3, 3, 3)
@@ -283,7 +270,7 @@ def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], b
     if expected is None or radius not in fine_by_radius:
         return []
     if budget is None:
-        budget = _SubdivisionBudget()
+        budget = SearchBudget(60_000)
     evidence = []
     for (left, right), label, count in zip(pairwise(points), labels[1:], expected, strict=True):
         # Port the contextual positions from SmarterSystems TryBuildDiagonal.
@@ -332,7 +319,7 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
 
     if subdivision_budget < 0:
         raise ValueError("波浪细分预算不得为负")
-    budget = _SubdivisionBudget(subdivision_budget)
+    budget = SearchBudget(subdivision_budget)
 
     rsi = momentum_series([bar['close'] for bar in bars])
     scenarios = []

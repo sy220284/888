@@ -3,7 +3,7 @@
 from bisect import bisect_left
 from collections.abc import Callable, Sequence
 from datetime import date, timedelta
-from math import isfinite, sqrt
+from math import fsum, isfinite, sqrt
 
 RATIOS = ((1, 8), (1, 4), (1, 3), (1, 2), (1, 1), (2, 1), (3, 1), (4, 1), (8, 1))
 ANGLES = (45, 90, 135, 180, 225, 270, 315, 360)
@@ -24,6 +24,29 @@ def _axis_dates(bars, index, anchor, future_sessions, count, *, include_calendar
     return (bars[index + count]["date"] if index + count < len(bars) else None,
             calendar_day.isoformat() if calendar_day is not None else None,
             future_sessions[count - 1].isoformat() if count <= len(future_sessions) else None)
+
+
+def frozen_atr_fan(bars, anchor_index, known_index, price, direction, *, lookback=14):
+    """Separate engineering calibration; a first-visible anchor freezes price/bar."""
+    if not 0 <= anchor_index <= known_index < len(bars) or lookback < 1:
+        raise ValueError("校准锚点、确认位置或回看长度无效")
+    base = {"basis": "frozen_mean_true_range", "scope": "engineering_research",
+            "lookback": lookback, "known_at": bars[known_index]["date"],
+            "anchor_date": bars[anchor_index]["date"]}
+    if known_index < lookback:
+        return {**base, "status": "warmup", "unit": None, "fan": []}
+    start = known_index - lookback + 1
+    ranges = []
+    for i in range(start, known_index + 1):
+        row, previous_close = bars[i], bars[i-1]["close"]
+        ranges.append(max(row["high"]-row["low"], abs(row["high"]-previous_close), abs(row["low"]-previous_close)))
+    unit = fsum(ranges) / lookback
+    if unit <= 0:
+        return {**base, "status": "flat_window", "unit": None, "fan": []}
+    elapsed = len(bars) - 1 - anchor_index
+    return {**base, "status": "available", "unit": unit, "window_start": bars[start]["date"],
+            "fan": [{"ratio": f"{p}×{t}", "slope": direction * unit * p / t,
+                     "price": price + direction * unit * p / t * elapsed} for p, t in RATIOS]}
 
 
 def gann_geometry(

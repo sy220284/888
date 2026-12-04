@@ -161,6 +161,17 @@ def measure_screen(repo, symbols, cutoff):
     return elapsed, rows
 
 
+PRODUCTION_PERF_TARGETS = {
+    "cold_all_periods_median": 200,
+    "next_bar_all_periods_median": 20,
+    "cold_market_screen": 10000,
+}
+
+
+def production_performance_failures(summary):
+    return [name for name in PRODUCTION_PERF_TARGETS if not summary[name]["met"]]
+
+
 def production(args):
     """Measure user-visible wall time and a genuinely advanced close date."""
     from app.repository import DataStore, KlineRepository
@@ -174,13 +185,18 @@ def production(args):
     previous, cutoff = archive.sessions[-2:]
     symbols, probes, histories = production_sample(archive, previous, cutoff)
 
-    def analyze(repo, symbol, day):
-        return analyze_three_theories(repo, symbol, "day", datetime.combine(day, time(16), TZ), day, price_basis="qfq")
+    def analyze(repo, symbol, day, period):
+        return analyze_three_theories(repo, symbol, period, datetime.combine(day, time(16), TZ),
+                                      day, price_basis="qfq")
 
     def timed(repo, symbol, day):
-        start = perf_counter()
-        value = analyze(repo, symbol, day)
-        return perf_counter() - start, value
+        wall_start = perf_counter()
+        values, timings = {}, {}
+        for period in ("day", "week", "month"):
+            start = perf_counter()
+            values[period] = analyze(repo, symbol, day, period)
+            timings[period] = perf_counter() - start
+        return perf_counter() - wall_start, values, timings
 
     with TemporaryDirectory(prefix="theory-native-benchmark-") as tmp:
         root = Path(tmp)
@@ -189,7 +205,7 @@ def production(args):
         repo = KlineRepository(store)
         # No selected security or cache entry is shared between individual
         # query probes and the first full screening task.
-        cold = [timed(repo, symbol, previous)[0] for symbol in probes]
+        cold = [timed(repo, symbol, previous) for symbol in probes]
         append = [timed(repo, symbol, cutoff) for symbol in probes]
         cold_scan, first_rows = measure_screen(repo, symbols, previous)
         append_scan, next_rows = measure_screen(repo, symbols, cutoff)
@@ -202,8 +218,12 @@ def production(args):
     three_theories._F1_WORK.clear()
     with _SWING_LOCK:
         _SWINGS.clear()
-    differences = [symbol for symbol, (_, value) in zip(probes, append, strict=True)
-                   if digest(value) != digest(analyze(ReplayRepo(symbol, *histories[symbol], cutoff), symbol, cutoff))]
+    differences = []
+    for symbol, (_, values, _) in zip(probes, append, strict=True):
+        repo = ReplayRepo(symbol, *histories[symbol], cutoff)
+        for period, value in values.items():
+            if digest(value) != digest(analyze(repo, symbol, cutoff, period)):
+                differences.append({"symbol": symbol, "period": period})
 
     def target(seconds, budget):
         return {"elapsed_ms": round(seconds * 1000, 2), "budget_ms": budget, "met": seconds * 1000 <= budget}
@@ -211,16 +231,24 @@ def production(args):
     summary = {
         "previous_close": previous.isoformat(), "next_close": cutoff.isoformat(),
         "selected_symbols": len(symbols), "sample_sha256": digest(symbols), "query_probes": probes,
-        "cold_day_query_median": target(median(cold), 200),
-        "next_bar_day_query_median": target(median(t for t, _ in append), 20),
-        "cold_market_screen": target(cold_scan, 10000),
+        "cold_day_query_median": target(median(parts["day"] for _, _, parts in cold), 200),
+        "next_bar_day_query_median": target(median(parts["day"] for _, _, parts in append), 20),
+        "cold_all_periods_median": target(median(total for total, _, _ in cold), PRODUCTION_PERF_TARGETS["cold_all_periods_median"]),
+        "next_bar_all_periods_median": target(median(total for total, _, _ in append), PRODUCTION_PERF_TARGETS["next_bar_all_periods_median"]),
+        "cold_market_screen": target(cold_scan, PRODUCTION_PERF_TARGETS["cold_market_screen"]),
+        "query_timings_ms": {
+            symbol: {"cold": {k: round(t * 1000, 2) for k, t in cold_run[2].items()},
+                     "append": {k: round(t * 1000, 2) for k, t in append_run[2].items()}}
+            for symbol, cold_run, append_run in zip(probes, cold, append, strict=True)
+        },
         "next_bar_market_screen_ms": round(append_scan * 1000, 2),
         "first_screen_sha256": digest(first_rows), "next_screen_sha256": digest(next_rows),
         "next_bar_full_mismatches": differences,
     }
+    summary["failed_performance_targets"] = production_performance_failures(summary)
     Path(args.output).write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps(summary, ensure_ascii=False, indent=2))
-    if differences:
+    if differences or (args.enforce_targets and summary["failed_performance_targets"]):
         raise SystemExit(1)
 
 
@@ -238,5 +266,6 @@ if __name__ == "__main__":
     p = sub.add_parser("production")
     p.add_argument("--data", required=True)
     p.add_argument("--output", required=True)
+    p.add_argument("--enforce-targets", action="store_true", help="Fail if any recorded production latency exceeds its target")
     args=parser.parse_args()
     {"run": run, "merge": merge, "production": production}[args.action](args)

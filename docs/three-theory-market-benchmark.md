@@ -38,3 +38,20 @@
 同步 PR7 f960fe6 长历史与跨周期版本，固定基线 run 47084210999。独立历史识别与进行中预测，过滤已触达目标及失效边界；跨周期长区间保留真实端点、在全量 OHLC 上检验硬规则，粗格候选明确标记 scale_geometry。缠论分别验证分型、笔、线段、F1+走势并沿用上游点链；笔方向只为延续参考。江恩主次趋势高低锚点分别冻结已知斜率，价位族、方正、固定周期、周年独立评分；几何价位不自动转为方向。联合输出条件剧本及价时证据重合，未经校准不显示概率。
 
 保留旧口径并新增方法级输出、同距基线、相同观察点新旧方向配对、市场状态参考、标的聚类区间、观察网格上的换数及撤回记录。自然日与交易日窗口按锚点和方法去重。缺失结果区分归档截止、证券历史区间结束及缺失会话/未完成周期。回顾性留后不是严格前瞻验证，聚类区间未控制共同市场日期相关性。独立真实形态标注、真实分钟覆盖及历史数据版本仍需补齐。schema3 到4只比较相同证券日期网格及周期跨度下未改变定义的旧分数；新预测单独评价。新增后端专项、CLI/助手契约、前端全量测试和生产构建。
+
+## 双标标签如何入正式验收
+
+固定行情与截面后建立 `pack.json`（`archive_sha256`、`price_basis: "qfq"`、`cases`；每例包含 `case_id/symbol/period/cutoff/theory`）。独立提交 A、B 各含 `reviewer/pack_sha256/reviews`；每条 `reviews` 记录 `case_id/labels/evidence`。第三人只对分歧案例提交同格式裁定。题包与标注员可共享，待验输出不得进入题包。保留原始材料以备审核；脚本检测流程一致性与内容摘要，摘要本身不能核实人员身份或是否实际盲标。
+
+在 `backend` 下运行：
+
+```sh
+uv run --frozen python -m app.services.theory_label_review \
+  --pack pack.json --review-1 a.json --review-2 b.json --adjudication decisions.json \
+  --labels ../docs/three-theory-market-labels.jsonl \
+  --receipt ../docs/three-theory-market-labels.receipt.json
+```
+
+无分歧省略 `--adjudication`。手动启动行情工作流，填 `min_manual_labels` 启用正式标签门，要求留痕摘要与档案匹配且每理论的前复权留后截面数足够。试跑没有双标文件时仍可产出诊断，不能用于形态准确率验收。
+
+性能工作流 `three-theory-batch-perf.yml` 的 `enforce_targets` 单独打开严格验收。比较六个查询证券日周月三次实际请求总墙钟，保留日线和各周期耗时供定位；与同机 150 标的冷批量分别判定，增量结论与无缓存的同一行情重算逐字段一致。

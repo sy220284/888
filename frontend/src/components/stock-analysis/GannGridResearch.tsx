@@ -1,0 +1,54 @@
+import { useState, type FormEvent } from 'react'
+import { api, type GannGridResult } from '@/lib/api'
+
+export function GannGridResearch() {
+  const [mode, setMode] = useState<'price' | 'coordinate'>('price')
+  const [result, setResult] = useState<GannGridResult>()
+  const [error, setError] = useState('')
+  const [pending, setPending] = useState(false)
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    const value = (name: string) => String(form.get(name) ?? '').trim()
+    setPending(true); setError(''); setResult(undefined)
+    try {
+      setResult(await api.stockGannGrid({
+        profile: value('profile'), origin_price: value('origin'), price_per_cell: value('step'),
+        ...(mode === 'price' ? { price: value('price') } : { x: Number(value('x')), y: Number(value('y')) }),
+      }))
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : '格位查询失败')
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return <details className="space-y-2">
+    <summary>价格与原图格位互查 · 研究适配</summary>
+    <p className="text-muted">先声明第 1 格的价格和每格步长。落在两格之间或原图范围之外时，保留原结果，不自动贴格。</p>
+    <form className="grid grid-cols-1 gap-2 sm:grid-cols-2" onSubmit={event => void submit(event)}>
+      <label>原图 <select name="profile" className="border border-border bg-background">
+        <option value="m402-spiral-v1">M p.402 中心螺旋</option>
+        <option value="m403-column9-v1">M p.403 九方列图</option>
+        <option value="m405-column19-v1">M p.405 方圆列图</option>
+        <option value="m400-master12-v1">M p.400 十二方</option>
+      </select></label>
+      <label>方向 <select value={mode} disabled={pending} onChange={event => {
+        setMode(event.target.value === 'price' ? 'price' : 'coordinate'); setResult(undefined); setError('')
+      }} className="border border-border bg-background">
+        <option value="price">价格查格位</option><option value="coordinate">格位查价格</option>
+      </select></label>
+      <label>第 1 格价格 <input required name="origin" inputMode="decimal" maxLength={32} className="w-full border border-border bg-background" /></label>
+      <label>每格步长 <input required name="step" inputMode="decimal" maxLength={32} className="w-full border border-border bg-background" /></label>
+      {mode === 'price' ? <label>查询价格 <input required name="price" inputMode="decimal" maxLength={32} className="w-full border border-border bg-background" /></label> :
+        <><label>横坐标 <input required name="x" type="number" min={-18} max={18} className="w-full border border-border bg-background" /></label>
+           <label>纵坐标 <input required name="y" type="number" min={-18} max={18} className="w-full border border-border bg-background" /></label></>}
+      <button type="submit" disabled={pending} className="justify-self-start rounded border border-border px-2 py-1">查询格位</button>
+    </form>
+    {error && <p role="alert">{error}</p>}
+    {result && <p role="status">{result.status === 'between_cells' ? '价格落在两格之间' :
+      result.status === 'out_of_domain' ? '超出原图范围' :
+      result.price != null ? `格位 (${result.x}, ${result.y}) 对应价格 ${result.price}` :
+      `第 ${result.value} 格 · 坐标 (${result.x}, ${result.y})`}</p>}
+  </details>
+}

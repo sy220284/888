@@ -404,3 +404,19 @@ def test_focused_analysis_only_runs_the_requested_theory(monkeypatch, section):
     assert detail["provenance"] == full["provenance"]
     assert detail["forecast"]["selected"][section] == full["forecast"]["selected"][section]
     assert all(value is None for key, value in detail["forecast"]["selected"].items() if key != section)
+
+
+def test_cold_screen_uses_same_directions_without_gann_report_calculations(monkeypatch):
+    from app.indicators import theory_forecasts
+    from app.services import three_theories as svc
+
+    repo = Repo()
+    full = svc.analyze_three_theories(repo, "600000.SH", "day", NOW)
+    svc._ANALYSIS_WORK.clear()
+    def report_only(*args, **kwargs):
+        pytest.fail("选股不应执行只供报告展示的江恩几何")
+    monkeypatch.setattr(theory_forecasts, "gann_geometry", report_only)
+    monkeypatch.setattr(svc, "_gann", report_only)
+    with svc.theory_scope():
+        screen = svc._analyze_three_theories(repo, "600000.SH", "day", NOW, screen_only=True)
+    assert screen == svc._screen_projection(full)

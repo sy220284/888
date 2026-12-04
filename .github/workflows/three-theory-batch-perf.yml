@@ -6,6 +6,11 @@ on:
       - backend/scripts/benchmark_theory_batch.py
       - .github/workflows/three-theory-batch-perf.yml
   workflow_dispatch:
+    inputs:
+      enforce_targets:
+        description: 发布验收：超出性能目标即失败
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -54,18 +59,26 @@ jobs:
             /tmp/baseline.json
             /tmp/current.json
       - name: 单机首次查询、次日更新与收盘选股
+        env:
+          ENFORCE_TARGETS: ${{ inputs.enforce_targets }}
         if: matrix.shard == 'native'
         working-directory: backend
         run: |
           uv sync --extra dev --frozen
-          PYTHONPATH="$PWD" uv run --frozen python scripts/benchmark_theory_batch.py production --data "$(cat /tmp/market-root)" --output /tmp/native-current.json
+          options=()
+          if [[ "$ENFORCE_TARGETS" == "true" ]]; then options+=(--enforce-targets); fi
+          result=0
+          PYTHONPATH="$PWD" uv run --frozen python scripts/benchmark_theory_batch.py production --data "$(cat /tmp/market-root)" --output /tmp/native-current.json "${options[@]}" || result=$?
+          test -s /tmp/native-current.json
           python - <<'PY'
           import json
           import os
 
           with open('/tmp/native-current.json') as f:
               current = json.load(f)
-          labels = {'cold_day_query_median': '日线首次查询中位数',
+          labels = {'cold_all_periods_median': '日周月首次查询中位数',
+                    'next_bar_all_periods_median': '日周月次日查询中位数',
+                    'cold_day_query_median': '日线首次查询中位数',
                     'next_bar_day_query_median': '新增一根日K后查询中位数',
                     'cold_market_screen': '150标的首次选股墙钟'}
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
@@ -74,6 +87,7 @@ jobs:
                   b = current[key]
                   summary.write(f"| {label} | {b['elapsed_ms']} ms | {b['budget_ms']} ms | {'是' if b['met'] else '否'} |\n")
           PY
+          exit "$result"
       - uses: actions/upload-artifact@v4
         if: always() && matrix.shard == 'native'
         with:

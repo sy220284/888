@@ -81,3 +81,23 @@ def observe_center_exits(units, as_of, next_level, lineage):
                 active = snapshot  # May extend the live center, but not the frozen pending episode.
 
     return {"profile": PROFILE, "events": events}
+
+
+def center_transitions(lineage):
+    """Join frozen event and price evidence without inferring a completed move."""
+    snapshots = {(row.center_id, row.version): row for row in lineage.centers}
+    rows = []
+    for event in lineage.events:
+        if event.kind not in ("extended", "expanded_up", "reorganized"):
+            continue
+        center = snapshots[event.center_id, event.version]
+        rule, scope = {
+            "extended": ("CL-CENTER-20-EXTENSION", "same_level_extension"),
+            "expanded_up": ("CL-CENTER-20-EXPANSION", "level_price_condition_only"),
+            "reorganized": ("CL-CENTER-69-NINE", "alternative_three_by_three_partition"),
+        }[event.kind]
+        rows.append({**event.to_dict(), "rule_id": rule, "scope": scope,
+                     "zd": center.zd, "zg": center.zg, "dd": center.dd, "gg": center.gg,
+                     "start_dt": str(center.start_dt), "end_dt": str(center.end_dt),
+                     "unit_ids": list(center.unit_ids)})
+    return rows

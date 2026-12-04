@@ -156,7 +156,16 @@ def load_labels(path):
     return labels
 
 
+def _label_receipt(args):
+    receipt = getattr(args, "label_receipt", None)
+    if not receipt:
+        return None
+    from app.services.theory_label_review import check_receipt
+    return check_receipt(args.labels, receipt, args.archive_sha)
+
+
 def run(args):
+    receipt_sha = _label_receipt(args)
     archive=Archive(args.data)
     labels=load_labels(args.labels)
     label_sha=sha256(Path(args.labels).read_bytes()).hexdigest() if args.labels else None
@@ -279,7 +288,7 @@ def run(args):
                         errors.append({"symbol":symbol,"cutoff":cutoff.isoformat(),"period":period,"basis":basis,"error":str(exc)[:200]})
     result={"schema":4,"profile":args.profile,"start_year":args.start_year,"end_year":args.end_year,"shard":args.shard,"shards":args.shards,"archive_sha256":args.archive_sha,
             "commit":args.commit,"coverage":dict(coverage),"assigned_symbols":len(assigned),"sample_symbols":assigned,"attempted_grid":attempted_grid,
-            "label_records":len(labels),"label_sha256":label_sha,"market_regime_reference":market_symbol,"metrics":{k:{name:dict(m) for name,m in v.items()} for k,v in groups.items()},
+            "label_records":len(labels),"label_sha256":label_sha,"label_receipt_sha256":receipt_sha,"market_regime_reference":market_symbol,"metrics":{k:{name:dict(m) for name,m in v.items()} for k,v in groups.items()},
             "clusters":{s:{k:dict(m) for k,m in values.items()} for s,values in clusters.items()},"errors":errors[:100],"scope":"retrospective current archive; no historical publication vintages; no intraday"}
     Path(args.output).write_text(json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2)+"\n")
     print(json.dumps({"shard":args.shard,"coverage":dict(coverage),"assigned_symbols":len(assigned),"errors":errors[:10]},ensure_ascii=False))
@@ -301,7 +310,7 @@ def merge(args):
         raise ValueError("no shard reports")
     first=reports[0]
     identity=("schema","profile","archive_sha256","commit","shards","label_sha256","start_year","end_year","market_regime_reference")
-    if any(any(r[k]!=first[k] for k in identity) for r in reports) or sorted(r["shard"] for r in reports)!=list(range(first["shards"])):
+    if any(any(r[k]!=first[k] for k in identity) or r.get("label_receipt_sha256") != first.get("label_receipt_sha256") for r in reports) or sorted(r["shard"] for r in reports)!=list(range(first["shards"])):
         raise ValueError("missing, duplicate, or inconsistent shards")
     coverage=Counter()
     groups=defaultdict(counters)
@@ -360,10 +369,12 @@ def merge(args):
          "holdout_qfq_by_regime_day_h5":{k:{name:rates(v) for name,v in g.items()} for k,g in sorted(by_regime.items())},
          "holdout_qfq_by_horizon":{k:{name:rates(v) for name,v in g.items()} for k,g in sorted(by_horizon.items())},
          "sample_symbols":sorted(s for r in reports for s in r.get("sample_symbols",[])),
-         "manual_shape_labels":first["label_records"],
+         "manual_shape_labels":first["label_records"],"label_receipt_sha256":first.get("label_receipt_sha256"),
          "manual_shape_label_coverage":manual_label_coverage(coverage,getattr(args,"min_manual_labels",None) or 1),"errors":[e for r in reports for e in r["errors"]][:100]}
     Path(args.output).write_text(json.dumps(out,ensure_ascii=False,allow_nan=False,indent=2)+"\n")
     print(json.dumps({"coverage":out["coverage"],"assigned_symbols":out["assigned_symbols"],"market_regime_reference":out["market_regime_reference"],"symbol_cluster_diagnostics":intervals,"primary_holdout_daily_qfq_h5":{k:v for k,v in out["primary_holdout_daily_qfq_h5"].items() if k in ("chan","elliott","gann","consensus","forecast_chan","forecast_elliott","forecast_gann","forecast_joint","joint_price_time")}},ensure_ascii=False))
+    if getattr(args,"require_label_receipt",False) and not out["label_receipt_sha256"]:
+        raise ValueError("missing reviewed independent label receipt")
     if getattr(args,"min_manual_labels",None) and out["manual_shape_label_coverage"]["status"]!="minimum_met":
         raise ValueError("usable independent qfq holdout labels below the per-theory minimum")
     # Compact diagnostics in logs allow inspection even without downloading ZIP.
@@ -433,12 +444,14 @@ def main():
     p.add_argument("--archive-sha",required=True)
     p.add_argument("--commit",required=True)
     p.add_argument("--labels")
+    p.add_argument("--label-receipt")
     p.add_argument("--start-year",type=int,default=2000)
     p.add_argument("--end-year",type=int,default=2026)
     p.add_argument("--output",required=True)
     m=sub.add_parser("merge")
     m.add_argument("--reports",required=True)
     m.add_argument("--output",required=True)
+    m.add_argument("--require-label-receipt", action="store_true")
     m.add_argument("--min-manual-labels",type=int,help="Fail unless each theory has this many usable labeled qfq holdout observations")
     c=sub.add_parser("compare")
     c.add_argument("--baseline",required=True)

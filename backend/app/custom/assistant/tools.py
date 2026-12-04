@@ -496,9 +496,10 @@ def _summarize_theories(result: dict[str, Any]) -> dict[str, Any]:
     if grammar:
         summary["elliott_grammar"] = {
             **fields(grammar, "profile", "search_bounded", "budget_exhausted", "candidate_count", "root_role"),
+            "request_search": fields(result.get("elliott_search_budget") or {}, "budget", "spent", "exhausted"),
             "primary": None if grammar["primary"] is None else fields(grammar["primary"], "family", "status"),
             "candidates": [
-                {**fields(row, "family", "direction", "subtype", "status", "score", "confirmed_at"),
+                {**fields(row, "family", "structure_id", "child_roles", "direction", "subtype", "status", "score", "confirmed_at"),
                  "start": row["endpoints"][0]["date"], "end": row["endpoints"][-1]["date"],
                  "child_count": len(row["children"])}
                 for row in grammar["candidates"][:3]

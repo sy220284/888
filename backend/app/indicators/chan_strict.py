@@ -22,7 +22,7 @@ from chan import (
     strict_nested_chain,
     travel_force,
 )
-from app.indicators.chan_center_exit import observe_center_exits
+from app.indicators.chan_center_exit import center_transitions, observe_center_exits
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 Level = Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[\w-]+$")]
@@ -174,6 +174,7 @@ def analyze_strict_chan(request: StrictChanRequest) -> dict:
                                     "next_range_estimate": zn_next_estimate(consumed) if zhongyin.stage != "ended" else None}
     return {
         "center_lineage": lineage.to_dict(),
+        "center_transitions": center_transitions(lineage),
         "center_exit_evidence": observe_center_exits(units, as_of, request.trend_level, lineage),
         "turns": turns, "first_scan": first_scan, "point_chain": point_chain, "rounds": rounds,
         "zhongyin": phase,

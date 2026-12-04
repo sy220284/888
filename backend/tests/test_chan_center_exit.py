@@ -101,3 +101,25 @@ def test_reentry_must_be_followed_by_new_departure_and_break_is_not_repeated():
         ("5","6","confirmed_break","buy3"),
     ]
     assert resolved[0]==exits(units,units[4].confirmed_dt)[0]
+
+
+@pytest.mark.parametrize(("prices","kind","first_visible","expected","lower_ids"), [
+    ([110,100,112,104,125,111,124,113,126,114],"expanded_up",6,(111,112),2),
+    ([110,100,111,104,112,105,112,106,111,105],"reorganized",8,(105,111),1),
+])
+def test_center_transitions_freeze_upstream_bounds_without_promoting_move(prices, kind, first_visible, expected, lower_ids):
+    from app.indicators.chan_center_exit import center_transitions
+
+    units = scenario(prices)
+    def get(i):
+        return [r for r in center_transitions(track_center_lineage(units, units[i].confirmed_dt, "middle", "upper"))
+                if r["kind"] == kind]
+    assert get(first_visible - 1) == []
+    now, = get(first_visible)
+    # Two disjoint cores with peripheral intersection [111,112], or
+    # three group ranges [100,111], [104,112], [105,112] whose intersection is [105,111].
+    assert (now["zd"], now["zg"]) == expected
+    assert now["level"] == "upper" and len(now["source_center_ids"]) == lower_ids
+    assert now["confirmed_dt"] == str(units[first_visible].confirmed_dt)
+    assert now["unit_ids"] == [str(i) for i in range(first_visible + 1)]
+    assert get(len(units) - 1) == [now]

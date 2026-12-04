@@ -28,7 +28,7 @@ from chan import (
 from chan.recurse import _level_up_traced
 
 from app.indicators.chan_strokes import advance_stroke
-from app.indicators.chan_center_exit import observe_center_exits
+from app.indicators.chan_center_exit import center_transitions, observe_center_exits
 from app.indicators.chan_compiled import compiled_prefixes
 
 
@@ -166,7 +166,7 @@ def analyze_movement_levels(base, inputs, max_levels=8):
         level = f"L{i}"
         row = {"level": level, "movements": [u.to_dict() for u in units],
                "next_level_scan": None, "next_level_lineage": None, "next_level_exit_evidence": None,
-               "next_level_points": None,
+               "next_level_points": None, "next_level_center_transitions": [],
                "automatic_chains": []}
         levels.append(row)
         if len(units) < 3 or i == max_levels:
@@ -181,6 +181,7 @@ def analyze_movement_levels(base, inputs, max_levels=8):
         row["automatic_chains"] = automatic_chains(scan, units, list(reversed(lower_levels)), as_of)
         lineage = track_center_lineage(units, as_of, next_level, f"L{i+2}")
         row["next_level_lineage"] = lineage.to_dict()
+        row["next_level_center_transitions"] = center_transitions(lineage)
         row["next_level_exit_evidence"] = observe_center_exits(units, as_of, next_level, lineage)
         row["next_level_exit_evidence"]["scope"] = "conditional_on_f1_window_origin"
         row["next_level_scan"]["evidence_scope"] = "travel_proxy_research"
