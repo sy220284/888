@@ -443,7 +443,7 @@ def test_single_pass_f2_matches_prefix_oracle_with_batched_arrivals():
     rng = Random(603)
     start = datetime(2025,1,1)
     for sample in range(25):
-        prices = [100.]
+        prices = [1000.]
         for i in range(100):
             prices.append(prices[-1]+(1 if i%2==0 else -1)*rng.uniform(1,15))
         units = [ConfirmedMove(str(i),"L1","up" if b>a else "down",
