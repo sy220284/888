@@ -304,3 +304,22 @@ def test_frozen_real_etf_confirms_pens_and_first_center_events_at_annotated_time
             formation.append(formed)
         assert case["trend"]["direction"]=="up"
         assert round((formation[1].dd-formation[0].gg)*1000)==case["roles"]["gap_ticks"]>0
+
+
+
+def test_frozen_f1_state_resumes_without_replaying_confirmed_movements(monkeypatch):
+    from app.indicators import chan_f1
+    items = segments([10, 20, 12, 18, 25, 22, 15, 19, 13])
+    batches = [(s.evidence_dt, items[:i+1]) for i,s in enumerate(items)]
+    expected = freeze_f1(batches)
+    state = {}
+    freeze_f1(batches[:6], state=state)
+    calls = []
+    original = chan_f1._level_up_traced
+    def measured(units):
+        calls.append(len(units))
+        return original(units)
+    monkeypatch.setattr(chan_f1, "_level_up_traced", measured)
+    assert freeze_f1(batches[6:], state=state) == expected
+    assert calls == [7, 8]
+    assert freeze_f1([], state=state) == expected

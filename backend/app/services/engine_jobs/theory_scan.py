@@ -138,6 +138,7 @@ def execute_theory_scan(store,locked,directory,observer):
     import json
     from app.services.three_theories import theory_response_section
     from app.services.theory_batch import analyze_market
+    from app.indicators.elliott_lifecycle import observe_wave_lifecycle
     from .artifacts import publish_document
     from .theory_index import INDEX_PATH, INDEX_VERSION, index_frame, structure_row
     from app.services.fs_utils import atomic_write_parquet
@@ -160,6 +161,7 @@ def execute_theory_scan(store,locked,directory,observer):
     index_rows=[]
     scan_errors=[]
     eligible=[]
+    wave_history={}
     total=len(spec.instruments)*len(spec.cutoffs)*len(spec.periods)
     with PortableSnapshotReader(store.path("inputs/"+locked.request.snapshot),snapshot_id=locked.snapshot_id) as reader:
         selected=[d for d in reader.datasets if d.contents.record_type=="bar" and d.contents.price_basis=="raw"
@@ -195,6 +197,10 @@ def execute_theory_scan(store,locked,directory,observer):
                 if not reasons:
                     eligible.append(count)
                 payload["strategy_input_evidence"]={"eligible":not reasons,"reasons":sorted(reasons)}
+                history_key=(instrument.instrument_id,period)
+                wave = observe_wave_lifecycle(payload, wave_history.get(history_key))
+                wave_history[history_key] = wave
+                payload["elliott_lifecycle"] = wave
                 path=f"evidence/{count:06d}.json"
                 write(path,payload)
                 summary=theory_response_section(payload,"summary")
@@ -204,7 +210,11 @@ def execute_theory_scan(store,locked,directory,observer):
                              "cutoff":cutoff.isoformat(),
                              "period":period,"latest_bar":payload["latest_bar"],"coverage":payload["daily_coverage"]["status"],
                              "overview":summary["overview"],"directions":{name:indexed[name+"_direction"] for name in ("chan","elliott","gann")},
-                             "evidence":path,"sha256":files[-1].sha256,"strategy_evidence_eligible":not reasons})
+                             "evidence":path,"sha256":files[-1].sha256,"strategy_evidence_eligible":not reasons,
+                             "wave_lifecycle":{"main":next((r["scenario_id"] for r in wave["scenarios"] if r["role"]=="main"),None),
+                                               "alternatives":sum(r["role"]=="alternative" for r in wave["scenarios"]),
+                                               "events":{status:sum(e["status"]==status for e in wave["events"])
+                                                         for status in sorted({e["status"] for e in wave["events"]})}}})
                 count+=1
         reader.verify()
     if observer.cancelled(): raise JobError("CANCELLED","三理论研究已取消")

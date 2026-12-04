@@ -96,7 +96,7 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
     waves=[]
     for item in active:
         candidate=result("elliott","active_"+item["active_leg"],item["forecast_direction"],item["points"][-1]["date"],
-                         item["as_of"],targets=[x["price"] for x in item["targets"]],invalidation=item["invalidation"],
+                         item["known_from"],targets=[x["price"] for x in item["targets"]],invalidation=item["invalidation"],
                          scope="active_conditional",duration=item["duration_reference"])
         if candidate and candidate["targets"]:
             waves.append({**candidate,"pattern":item["pattern"],"radius":item["radius"],

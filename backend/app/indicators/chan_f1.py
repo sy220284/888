@@ -57,13 +57,15 @@ def _peripheral_separated(segments, spans, kind):
     return True
 
 
-def freeze_f1(batches: Iterable, level="L1"):
-    """Consume cumulative confirmed-segment snapshots with observation times."""
-    previous = ()
-    frozen = []
-    segment_times = {}
-    last_observed = None
-    last_segments = []
+def freeze_f1(batches: Iterable, level="L1", *, state=None):
+    """Consume cumulative confirmed-segment snapshots, optionally resuming a verified prefix."""
+    previous = tuple(_snapshot(s) for s in state["segments"]) if state else ()
+    frozen = list(state["moves"]) if state else []
+    segment_times = dict(state["times"]) if state else {}
+    last_observed = state["observed"] if state else None
+    last_segments = list(state["segments"]) if state else []
+    if state is not None:
+        state.clear()
     for observed, segments in batches:
         if last_observed is not None and observed <= last_observed:
             raise ValueError("F1 观察时间必须严格递增")
@@ -108,6 +110,8 @@ def freeze_f1(batches: Iterable, level="L1"):
         if len(current) < len(frozen) or any(body(a) != body(b) for a, b in zip(current, frozen)):
             return [], [], "completed_movement_revision"
         frozen.extend(current[len(frozen):])
+    if state is not None:
+        state.update(moves=frozen, times=segment_times, observed=last_observed, segments=last_segments)
     evidence = [{**s.to_dict(), "id": _segment_id(s), "confirmed_dt": str(segment_times[_segment_id(s)])}
                 for s in last_segments]
     return frozen, evidence, "conditional_on_window_origin" if frozen else "insufficient_complete_structure"
@@ -269,6 +273,24 @@ def _decode_xd(row, raw):
               evidence_dt=raw[evidence_dt]["dt"])
 
 
+def _encode_frozen_state(state):
+    return {"moves": [[u.move_id, u.level, u.kind, u.direction, str(u.start_dt), str(u.end_dt),
+                       u.start_price, u.end_price, u.low, u.high, str(u.confirmed_dt),
+                       list(u.unit_ids), list(u.evidence_ids), list(u.centers)] for u in state["moves"]],
+            "times": {key: str(value) for key, value in state["times"].items()},
+            "observed": str(state["observed"]) if state["observed"] is not None else None}
+
+
+def _restore_frozen_state(encoded, raw, saved):
+    coordinates = {str(row["dt"]): row["dt"] for row in raw}
+    moves = [ConfirmedMoveType(*row[:4], coordinates[row[4]], coordinates[row[5]], *row[6:10],
+                               coordinates[row[10]], tuple(row[11]), tuple(row[12]),
+                               tuple(tuple(center) for center in row[13])) for row in encoded["moves"]]
+    return {"moves": moves, "times": {k: coordinates[v] for k, v in encoded["times"].items()},
+            "observed": coordinates[encoded["observed"]] if encoded["observed"] is not None else None,
+            "segments": [_decode_xd(record, raw) for record in saved[-1][1]] if saved else []}
+
+
 def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None):
     """Use only the identical closed input prefix for a persisted checkpoint.
 
@@ -281,6 +303,8 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
     raw = [{key: (bar[key] if key == "dt" else float(bar[key])) for key in BAR_KEYS} for bar in inputs]
     count = 0
     saved = []
+    state = {}
+    resumed = False
     if checkpoint is not None:
         old = checkpoint.get("count", 0)
         # An externally supplied terminal result is valid only at its own
@@ -291,6 +315,9 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
                 and checkpoint.get("prefix") == _prefix_digest(inputs[:old])):
             count = old
             saved = list(checkpoint["batches"])
+            if final_segments is None and "frozen_state" in checkpoint:
+                state = _restore_frozen_state(checkpoint["frozen_state"], raw, saved)
+                resumed = True
         checkpoint.clear()
     index = {b["dt"]: i for i,b in enumerate(raw)}
     finished = False
@@ -300,10 +327,15 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
         previous = None
         segments = []
         encoded = None
-        for i, records in saved:
-            segments = [_decode_xd(record, raw) for record in records]
-            encoded = records
-            yield inputs[i]["dt"], segments
+        if resumed:
+            segments = list(state["segments"]) if state else (
+                [_decode_xd(record, raw) for record in saved[-1][1]] if saved else [])
+            encoded = saved[-1][1] if saved else None
+        else:
+            for i, records in saved:
+                segments = [_decode_xd(record, raw) for record in records]
+                encoded = records
+                yield inputs[i]["dt"], segments
         if count < len(raw):
             for i, strokes in _structure_prefixes(raw, bi_standard, changed_only=True, first=count):
                 visible = strokes[:-1]
@@ -323,11 +355,13 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
                         encoded = records
                 yield inputs[i]["dt"], segments
         finished = True
-    base, segments, status = freeze_f1(batches())
+    base, segments, status = freeze_f1(batches(), state=state)
     if checkpoint is not None and finished:
         reusable = len(inputs) - int(final_segments is not None)
         checkpoint.update(count=reusable, prefix=_prefix_digest(inputs[:reusable]),
                           standard=bi_standard, batches=saved)
+        if final_segments is None and state:
+            checkpoint["frozen_state"] = _encode_frozen_state(state)
     levels = analyze_movement_levels(base, inputs)
     return {"status": status, "origin": "window_start_unknown",
             "confirmation_basis": "closed_bar_prefix_model",

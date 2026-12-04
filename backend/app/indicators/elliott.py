@@ -472,7 +472,7 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
     for key, projected in active_records.items():
         enriched=unique[key]
         active.append({**enriched,**{field:projected[field] for field in (
-            "forecast_direction","targets","invalidation","structural_boundary","observed_close",
+            "known_from","forecast_direction","targets","invalidation","structural_boundary","observed_close",
             "duration_reference","forecast_status","forecast_scope")}})
     active.sort(key=lambda r:(-(r["score"]+r["guidelines"].get("score",0)*.5),r["radius"],r["points"][-1]["date"]))
     return {"recognition":historical,"active":active[:24],"active_eligible":len(active),
