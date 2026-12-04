@@ -382,7 +382,7 @@ def _analyze_three_theories(
     bi_standard: BiStandard = "81",
     price_basis: Literal["raw", "qfq", "hfq"] = "raw",
     verify_intraday: bool = False,
-    minutes: int = 5, session_count: int = 10, *, prepared=None,
+    minutes: int = 5, session_count: int = 10, *, prepared=None, screen_only=False,
 ) -> dict:
     cutoff = closed_through(now)
     if as_of is not None and as_of > cutoff:
@@ -467,11 +467,13 @@ def _analyze_three_theories(
             payload["historical_preview"] = preview
         if anchor is not None:
             raise ValueError("当前周期没有可供选取的江恩锚点")
-        return payload
+        return _screen_projection(payload) if screen_only else payload
     def calculate():
-        return _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit,
+        value = _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit,
                                    bi_standard, price_basis, verify_intraday, raw_history,
-                                   history, sessions, nontrading, rows, bars, daily_coverage, payload)
+                                   history, sessions, nontrading, rows, bars, daily_coverage, payload,
+                                   screen_only=screen_only)
+        return _screen_projection(value) if screen_only else value
 
     # Intraday verification reads additional source minutes; its evidence
     # cannot be keyed by daily input alone. Other analysis inputs have all
@@ -489,12 +491,17 @@ def _analyze_three_theories(
             for d in calendar_days(venue, year)
         ])
     key = _content_digest((payload, calendar_version, str(now.tzinfo)))
-    return deepcopy(_ANALYSIS_WORK.run(key, lambda: cached_structure(repo, key, calculate) if period != "minute" else calculate(), ttl_s=300))
+    full_key = key
+    if screen_only:
+        key = _content_digest((full_key,"screen-v1"))
+    return deepcopy(_ANALYSIS_WORK.run(key, lambda: cached_structure(repo, key, calculate,
+        full_digest=full_key if screen_only else None,
+        projection=_screen_projection if screen_only else None) if period != "minute" else calculate(), ttl_s=300))
 
 
 def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_standard,
                         price_basis, verify_intraday, raw_history, history, sessions,
-                        nontrading, rows, bars, daily_coverage, payload):
+                        nontrading, rows, bars, daily_coverage, payload, *, screen_only=False):
     bind_axis(bars, symbol)
     inputs = _chan_inputs(rows)
     chan_result = analyze_chan_profile(inputs, bi_standard)
@@ -506,8 +513,9 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
     for item, stroke in zip(chan["bis"], chan_result.bis, strict=True):
         item["start_coordinate"] = coordinates[stroke.start_index]
         item["end_coordinate"] = coordinates[stroke.end_index]
-    chan["auxiliary"] = chan_auxiliary(inputs, chan_result)
-    chan["fractal_formation"] = latest_fractal_formation(inputs, chan_result, period)
+    if not screen_only:
+        chan["auxiliary"] = chan_auxiliary(inputs, chan_result)
+        chan["fractal_formation"] = latest_fractal_formation(inputs, chan_result, period)
     chan["tail_state"] = _cached_chart(bars, "chan_tail", lambda: tail_state(chan_result), bi_standard)
     # Daily F1 can use a longer contiguous source prefix than the display.
     # Never join across a missing session or give the first segment a proven origin.
@@ -527,11 +535,12 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
                   "first_observed_at": f1_inputs[0]["dt"].isoformat(),
                   "last_observed_at": f1_inputs[-1]["dt"].isoformat(),
                   "origin_limit": origin_limit, "calendar_prefix_unverified": f1_coverage["calendar_prefix_unverified"]}
-    chan["segment_decomposition"] = {
-        "basis": "已完成线段",
-        "same_level": [move.to_dict() for move in same_level_decompose(confirmed_segments)],
-        "recursive_levels": [level.to_dict() for level in decompose_levels(confirmed_segments)[1:]],
-    }
+    if not screen_only:
+        chan["segment_decomposition"] = {
+            "basis": "已完成线段",
+            "same_level": [move.to_dict() for move in same_level_decompose(confirmed_segments)],
+            "recursive_levels": [level.to_dict() for level in decompose_levels(confirmed_segments)[1:]],
+        }
     # Price-structure calculations and the reference MACD are independent of volume.
     payload["chan"] = {**chan, "bi_standard": bi_standard, "signal_mode": "笔级候选"}
     def closed_suffix(chart):
@@ -598,10 +607,12 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
             cross["adjacent_period"] = reconcile_month_through_weeks(candidates, daily_axis, weekly_axis)
         payload["elliott_cross_period"] = cross
     payload["gann"] = _gann(bars, anchor, side, unit, sessions, period)
-    payload["gann_timing_replay"] = gann_timing_replay(bars)
+    if not screen_only:
+        payload["gann_timing_replay"] = gann_timing_replay(bars)
     if period == "day":
-        payload["gann_angle_holdout"] = angle_holdout(bars)
-        payload["gann_hilo_holdout"] = hilo_holdout(bars)
+        if not screen_only:
+            payload["gann_angle_holdout"] = angle_holdout(bars)
+            payload["gann_hilo_holdout"] = hilo_holdout(bars)
         orders = {}
         if verify_intraday:
             dates = {row["date"] for previous, row in pairwise(bars)
@@ -614,20 +625,24 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
             name: cached_gann_swing(bars, days, (symbol, "day", price_basis, verify_intraday), orders)
             for name, days in (("minor", 1), ("main", 3))
         }
-        for indicator in payload["gann_trend_indicators"].values():
-            indicator["reverse_comparison"] = reverse_swing_observation(bars, indicator)
-        # GN-T03: closed weekly chart retains an independent primary trend.
-        payload["gann_weekly_trend"] = cached_gann_swing(period_bars["week"], 1, (symbol, "week", price_basis, False))
-        payload["gann_calendar_replay"] = gann_calendar_replay(
-            bars,
-            lambda anchor, confirmed: visible_sessions(
-                symbol, anchor, datetime.combine(confirmed, CLOSE_READY, tzinfo=now.tzinfo),
-            ),
-        )
+        if not screen_only:
+            for indicator in payload["gann_trend_indicators"].values():
+                indicator["reverse_comparison"] = reverse_swing_observation(bars, indicator)
+            # GN-T03: closed weekly chart retains an independent primary trend.
+            payload["gann_weekly_trend"] = cached_gann_swing(period_bars["week"], 1, (symbol, "week", price_basis, False))
+            payload["gann_calendar_replay"] = gann_calendar_replay(
+                bars,
+                lambda anchor, confirmed: visible_sessions(
+                    symbol, anchor, datetime.combine(confirmed, CLOSE_READY, tzinfo=now.tzinfo),
+                ),
+            )
     suffix=closed_suffix(bars)
     expected_suffix={d.isoformat() for d in sessions if bars[-1]["date"]<d.isoformat()<=end.isoformat()}
     actual_suffix={row["date"] for row in suffix}
-    payload["forecast"] = build_forecast(payload,active_counts,forecast_context,suffix,gap=bool(expected_suffix-actual_suffix or daily_coverage["calendar_tail_unverified"]),sessions=sessions)
+    swing_states = None if period == "day" else {
+        name:cached_gann_swing(bars,days,(symbol,period,price_basis,False))
+        for name,days in (("minor",1),("main",3))}
+    payload["forecast"] = build_forecast(payload,active_counts,forecast_context,suffix,gap=bool(expected_suffix-actual_suffix or daily_coverage["calendar_tail_unverified"]),sessions=sessions,swing_states=swing_states)
     return payload
 
 
@@ -701,3 +716,14 @@ def theory_response_section(payload: dict, section: str) -> dict:
         if owner is not None and owner != section:
             result[key] = [] if key == "elliott" else None
     return result
+
+
+
+def _screen_projection(payload):
+    """Structural selection inputs; omit report-only statistics and large charts."""
+    summary=theory_response_section(payload,"summary")
+    forecast=payload.get("forecast") or {}
+    return {**{k:payload[k] for k in ("symbol","period","cutoff","latest_bar","daily_coverage","provenance")},
+            "overview":{k:summary["overview"][k] for k in ("f1_count","elliott_count","cross_status","adjacent_status")},
+            "section":"screen",
+            "forecast":{k:forecast[k] for k in ("status","observed_at","origin_date","selected","agreement") if k in forecast}}

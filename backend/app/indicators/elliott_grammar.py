@@ -91,11 +91,13 @@ def geometry(kind, prices, times=None, extrema=None):
     still enumerates candidates in exactly the same order and charges every
     candidate against its own search budget.
     """
-    points = tuple(prices)
+    def exact(value):
+        return value if isinstance(value,Fraction) else Fraction(str(value))
+    points = tuple(exact(p) for p in prices)
     axis = tuple(times) if times is not None else None
     if axis:
         axis = tuple(t-axis[0] for t in axis)
-    ranges = tuple(tuple(pair) for pair in extrema) if extrema is not None else None
+    ranges = tuple(tuple(exact(p) for p in pair) for pair in extrema) if extrema is not None else None
     # Exact values, no rounded float key or mutable result shared with callers.
     return dict(_geometry_cached(kind, points, axis, ranges))
 

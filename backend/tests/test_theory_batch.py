@@ -76,3 +76,7 @@ def test_batch_matches_cold_individual_and_one_bulk_read():
     assert repo.reads==repo.factor_reads==1
     assert screen_row(actual[symbols[0],"day"],cutoff)["symbol"]==symbols[0]
     _ANALYSIS_WORK.clear();_CHART_WORK.clear()
+    compact={(s,p):v for s,p,v in analyze_market(repo,symbols,periods,now,cutoff,price_basis="qfq",screen_only=True)}
+    assert {k:screen_row(v,cutoff) for k,v in compact.items()}=={k:screen_row(v,cutoff) for k,v in expected.items()}
+    assert all(v["section"]=="screen" and "bars" not in v for v in compact.values())
+    _ANALYSIS_WORK.clear();_CHART_WORK.clear()

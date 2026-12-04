@@ -128,7 +128,7 @@ def _write(root, key, raw):
                 size -= n
 
 
-def cached_structure(repo, input_digest, calculate):
+def cached_structure(repo, input_digest, calculate, *, full_digest=None, projection=None):
     root = getattr(getattr(repo,"store",None),"data_dir",None)
     if root is None:
         return calculate()
@@ -145,6 +145,13 @@ def cached_structure(repo, input_digest, calculate):
             _record_hit(root, key)
             workload.record("theory.structure","cache_hit")
             return value
+        if full_digest is not None:
+            original_key=_key(full_digest)
+            original=_read(root,original_key)
+            if original is not None:
+                _record_hit(root,original_key)
+                workload.record("theory.structure","cache_hit")
+                return projection(original)
     except (OSError,sqlite3.Error,ValueError,zlib.error) as exc:
         workload.record("theory.structure","failed")
         logger.warning("三理论结构缓存读取失败，重算 %s: %s",key[:12],exc)

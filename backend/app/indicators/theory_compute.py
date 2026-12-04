@@ -31,46 +31,55 @@ class PackedPriceMatrix:
     """
     def __init__(self, charts):
         keys = list(dict.fromkeys(_axis_key(bars) for bars in charts if bars))
-        self.columns = {key: i for i, key in enumerate(keys)}
-        self.high = np.full((max(map(len, keys), default=0), len(keys)), np.nan)
-        self.low = np.full_like(self.high, np.nan)
-        self.axes = {}
-        self.features = {}
-        for key, i in self.columns.items():
-            pair = np.asarray(key, dtype=np.float64)
-            self.high[:len(key), i], self.low[:len(key), i] = pair.T
+        buckets = {}
+        for key in keys:
+            buckets.setdefault(len(key).bit_length(), []).append(key)
+        self.columns, self.groups, self.axes, self.features = {}, {}, {}, {}
+        for size, members in buckets.items():
+            high = np.full((max(map(len,members)),len(members)),np.nan)
+            low = np.full_like(high,np.nan)
+            for i,key in enumerate(members):
+                self.columns[key]=(size,i)
+                pair=np.asarray(key,dtype=np.float64)
+                high[:len(key),i],low[:len(key),i]=pair.T
+            self.groups[size]=(high,low)
 
     def axis(self, bars):
         key = _axis_key(bars)
-        i = self.columns.get(key)
-        if i is None:
+        column = self.columns.get(key)
+        if column is None:
             return None
-        if i not in self.axes:
-            axis = PriceAxis(bars)
-            axis.high, axis.low = self.high[:len(key), i], self.low[:len(key), i]
-            axis.batch, axis.column = self, i
-            self.axes[i] = axis
-        return self.axes[i]
+        size,i=column
+        if column not in self.axes:
+            axis=PriceAxis(bars)
+            high,low=self.groups[size]
+            axis.high,axis.low=high[:len(key),i],low[:len(key),i]
+            axis.batch,axis.column=self,column
+            self.axes[column]=axis
+        return self.axes[column]
 
-    def pivots(self, radius, column):
-        if radius not in self.features:
-            n = len(self.high)
-            out = []
-            if n > 2*radius:
-                center_hi, center_lo = self.high[radius:n-radius], self.low[radius:n-radius]
-                top = np.ones(center_hi.shape, dtype=bool)
-                bottom = top.copy()
-                for offset in range(1, radius+1):
-                    top &= (center_hi > self.high[radius-offset:n-radius-offset]) & (center_hi > self.high[radius+offset:n-radius+offset])
-                    bottom &= (center_lo < self.low[radius-offset:n-radius-offset]) & (center_lo < self.low[radius+offset:n-radius+offset])
-                mask = top ^ bottom
-                for j in range(self.high.shape[1]):
-                    indices = np.flatnonzero(mask[:, j])
-                    out.append(np.column_stack((indices+radius, top[indices,j].astype(np.int64))))
+    def pivots(self,radius,column):
+        size,j=column
+        cache=self.features.setdefault(radius,{})
+        if size not in cache:
+            high,low=self.groups[size]
+            n=len(high)
+            out=[]
+            if n>2*radius:
+                center_hi,center_lo=high[radius:n-radius],low[radius:n-radius]
+                top=np.ones(center_hi.shape,dtype=bool)
+                bottom=top.copy()
+                for offset in range(1,radius+1):
+                    top &= (center_hi>high[radius-offset:n-radius-offset]) & (center_hi>high[radius+offset:n-radius+offset])
+                    bottom &= (center_lo<low[radius-offset:n-radius-offset]) & (center_lo<low[radius+offset:n-radius+offset])
+                mask=top^bottom
+                for k in range(high.shape[1]):
+                    indices=np.flatnonzero(mask[:,k])
+                    out.append(np.column_stack((indices+radius,top[indices,k].astype(np.int64))))
             else:
-                out = [np.empty((0,2), dtype=np.int64) for _ in range(self.high.shape[1])]
-            self.features[radius] = out
-        return self.features[radius][column]
+                out=[np.empty((0,2),dtype=np.int64) for _ in range(high.shape[1])]
+            cache[size]=out
+        return cache[size][j]
 
 
 @contextmanager

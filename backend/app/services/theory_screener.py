@@ -49,11 +49,12 @@ def source_identity(repo,asset,cutoff,basis):
         except FileNotFoundError:
             return str(path),None
         return str(path),st.st_size,st.st_mtime_ns,st.st_ino
-    return (code_version(),daily_health.revision(root,asset),tuple(identity(p) for p in [*sorted(files),*other]))
+    from app.services.screener_work import digest
+    return digest((code_version(),daily_health.revision(root,asset),tuple(identity(p) for p in [*sorted(files),*other])))
 
 
 def screen_row(payload,cutoff):
-    summary=theory_response_section(payload,"summary")
+    summary=payload if payload.get("section")=="screen" else theory_response_section(payload,"summary")
     row={"symbol":payload["symbol"],"period":payload["period"],
          "latest_bar":payload["latest_bar"],"coverage":payload["daily_coverage"]["status"],
          "calendar_prefix_unverified":payload["daily_coverage"]["calendar_prefix_unverified"],
@@ -101,7 +102,7 @@ def submit(repo,request,on_submit):
             errors={}
             rows=[screen_row(payload,cutoff) for _,_,payload in analyze_market(
                 repo,symbols,(request.period,),now,cutoff,price_basis=request.price_basis,
-                bi_standard=request.bi_standard,on_error=lambda s,e:errors.__setitem__(s,e))]
+                bi_standard=request.bi_standard,on_error=lambda s,e:errors.__setitem__(s,e),screen_only=True)]
             # Publish only after verifying the captured input version.
             check()
             handle.complete(sid,{"as_of":cutoff.isoformat(),"total":len(observed)+len(absent),

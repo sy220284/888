@@ -80,7 +80,7 @@ def _axes(prepared, end, periods):
 
 
 def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw", bi_standard="81",
-                   chunk_size=CHUNK_SIZE, cancelled=None, on_error=None):
+                   chunk_size=CHUNK_SIZE, cancelled=None, on_error=None, screen_only=False):
     """Bounded matrix batches; deterministic symbol/period order; no future data.
 
     Structural state machines remain independent per security. Missing data
@@ -128,4 +128,4 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
                             return
                         yield symbol,period,svc._analyze_three_theories(
                             chunk,symbol,period,now,as_of,bi_standard=bi_standard,
-                            price_basis=price_basis,prepared=histories[symbol])
+                            price_basis=price_basis,prepared=histories[symbol],screen_only=screen_only)

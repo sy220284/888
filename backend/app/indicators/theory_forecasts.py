@@ -13,7 +13,7 @@ from app.indicators.gann import gann_geometry, gann_swing_indicator, price_time_
 from app.indicators.gann_original import anniversaries, price_divisions
 
 
-def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=()):
+def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=(),swing_states=None):
     bars=payload["bars"]
     period=payload["period"]
     cutoff=payload["cutoff"]
@@ -87,7 +87,7 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
         if candidate and candidate["targets"]:
             waves.append({**candidate,"pattern":item["pattern"],"radius":item["radius"],
                           "points":item["points"],"structural_boundary":item["structural_boundary"]})
-    indicators=payload.get("gann_trend_indicators") or {name:gann_swing_indicator(bars,days) for name,days in (("minor",1),("main",3))}
+    indicators=payload.get("gann_trend_indicators") or swing_states or {name:gann_swing_indicator(bars,days) for name,days in (("minor",1),("main",3))}
     gs=[]
     for name in ("main","minor"):
         indicator=indicators[name]
