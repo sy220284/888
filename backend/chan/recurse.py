@@ -108,8 +108,11 @@ def level_up(units: List[Any]) -> List[MoveType]:
     return _level_up_traced(units)[0]
 
 
-def _level_up_traced(units):
-    """同一f2计算附中枢形成/延伸索引, 不复制或改变公开切分规则。"""
+def _level_up_traced(units, *, start=0):
+    """同一f2计算附中枢形成/延伸索引, start须是已确认切分边界。"""
+    # VENDORED-LOCAL-CHANGE: keep global unit indices when resuming a suffix.
+    if not 0 <= start <= len(units):
+        raise ValueError("invalid confirmed partition boundary")
     n = len(units)
     out: List[MoveType] = []
     traces = []
@@ -121,7 +124,7 @@ def _level_up_traced(units):
 
     if n == 0:
         return out, traces
-    pos = 0
+    pos = start
     while pos < n:
         # --- 阶段 A: 定位高一级别中枢(最早三单元重叠组), 前为进入段 a ---
         spans = []

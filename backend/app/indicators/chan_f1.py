@@ -87,7 +87,11 @@ def freeze_f1(batches: Iterable, level="L1", *, state=None):
         if signatures == previous:
             continue
         previous = signatures
-        moves, traces = _level_up_traced(segments)
+        # The checked, append-only segment prefix cannot revise a previously
+        # completed partition: all of its closing evidence was already visible.
+        # Preserve its original confirmation timestamp and replay the open suffix.
+        boundary = sum(len(move.unit_ids) for move in frozen)
+        moves, traces = _level_up_traced(segments, start=boundary)
         current = []
         for move, spans in zip(moves, traces, strict=True):
             if not move.complete:
@@ -104,13 +108,7 @@ def freeze_f1(batches: Iterable, level="L1", *, state=None):
                 tuple(_segment_id(s) for s in group), tuple(_segment_id(s) for s in segments),
                 tuple(move.centers),
             ))
-        # Only confirmation time/evidence may differ when the prefix grows.
-        def body(u):
-            return (u.move_id, u.level, u.kind, u.direction, u.start_dt, u.end_dt,
-                    u.start_price, u.end_price, u.low, u.high, u.unit_ids, u.centers)
-        if len(current) < len(frozen) or any(body(a) != body(b) for a, b in zip(current, frozen)):
-            return [], [], "completed_movement_revision"
-        frozen.extend(current[len(frozen):])
+        frozen.extend(current)
     if state is not None:
         state.update(moves=frozen, times=segment_times, observed=last_observed, segments=last_segments)
     evidence = [{**s.to_dict(), "id": _segment_id(s), "confirmed_dt": str(segment_times[_segment_id(s)])}
@@ -285,6 +283,20 @@ def _decode_xd(row, raw):
               evidence_dt=raw[evidence_dt]["dt"])
 
 
+def _encode_segment_replay(state, index):
+    return {"signatures": [[*s[:3], index[s[3]], index[s[4]], *s[5:]]
+                           for s in state["signatures"]],
+            "boundaries": state["boundaries"],
+            "segments": [_encode_xd(s, index) for s in state["segments"]]}
+
+
+def _restore_segment_replay(encoded, raw):
+    return {"signatures": tuple((*s[:3], raw[s[3]]["dt"], raw[s[4]]["dt"], *s[5:])
+                                for s in encoded["signatures"]),
+            "boundaries": tuple(tuple(b) for b in encoded["boundaries"]),
+            "segments": tuple(_decode_xd(s, raw) for s in encoded["segments"])}
+
+
 def _encode_frozen_state(state):
     return {"moves": [[u.move_id, u.level, u.kind, u.direction, str(u.start_dt), str(u.end_dt),
                        u.start_price, u.end_price, u.low, u.high, str(u.confirmed_dt),
@@ -318,6 +330,7 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
     state = {}
     resumed = False
     stroke_state = {} if checkpoint is not None else None
+    segment_replay = {}
     if checkpoint is not None:
         old = checkpoint.get("count", 0)
         # An externally supplied terminal result is valid only at its own
@@ -329,6 +342,8 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
             count = old
             saved = list(checkpoint["batches"])
             stroke_state = dict(checkpoint.get("stroke_state", {}))
+            if "segment_replay" in checkpoint:
+                segment_replay = _restore_segment_replay(checkpoint["segment_replay"], raw)
             if final_segments is None and "frozen_state" in checkpoint:
                 state = _restore_frozen_state(checkpoint["frozen_state"], raw, saved)
                 resumed = True
@@ -338,7 +353,7 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
 
     def batches():
         nonlocal finished
-        previous = None
+        previous = segment_replay.get("signatures")
         segments = []
         encoded = None
         if resumed:
@@ -361,7 +376,8 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
                 if i == len(inputs) - 1 and final_segments is not None:
                     segments = final_segments
                 elif signature != previous:
-                    segments = [segment for segment in find_xds(visible) if segment.complete]
+                    segments = [segment for segment in find_xds(visible, replay_state=segment_replay)
+                                if segment.complete]
                 elif i != len(inputs) - 1:
                     continue
                 previous = signature
@@ -381,6 +397,8 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
                           standard=bi_standard, batches=saved)
         if stroke_state:
             checkpoint["stroke_state"] = stroke_state
+        if segment_replay:
+            checkpoint["segment_replay"] = _encode_segment_replay(segment_replay, index)
         if final_segments is None and state:
             checkpoint["frozen_state"] = _encode_frozen_state(state)
     levels = analyze_movement_levels(base, inputs)

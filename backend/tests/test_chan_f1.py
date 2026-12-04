@@ -316,12 +316,12 @@ def test_frozen_f1_state_resumes_without_replaying_confirmed_movements(monkeypat
     freeze_f1(batches[:6], state=state)
     calls = []
     original = chan_f1._level_up_traced
-    def measured(units):
-        calls.append(len(units))
-        return original(units)
+    def measured(units, *, start=0):
+        calls.append((len(units), start))
+        return original(units, start=start)
     monkeypatch.setattr(chan_f1, "_level_up_traced", measured)
     assert freeze_f1(batches[6:], state=state) == expected
-    assert calls == [7, 8]
+    assert calls == [(7, 5), (8, 5)]
     assert freeze_f1([], state=state) == expected
 
 
@@ -382,3 +382,54 @@ def test_persisted_compiled_state_resumes_without_old_bar_transitions(monkeypatc
             assert starts[-1][3] > 0
             assert resumed == [(i, strokes) for i, strokes in full if i >= first]
             assert state["count"] == len(rows)
+
+
+def test_incremental_segment_proofs_match_full_search_on_append_and_revision():
+    from random import Random
+    from types import SimpleNamespace
+    from chan.xd import find_xds
+
+    rng = Random(907)
+    reused = False
+    for seed in range(12):
+        prices = [100.]
+        for i in range(90):
+            prices.append(prices[-1] + (1 if i % 2 == 0 else -1) * rng.uniform(1, 12))
+        def pens(values):
+            return [SimpleNamespace(direction="up" if b > a else "down",
+                     start_index=i, end_index=i+1, start_dt=i, end_dt=i+1,
+                     start_value=a, end_value=b, low=min(a,b), high=max(a,b))
+                    for i,(a,b) in enumerate(zip(values, values[1:]))]
+        bis = pens(prices)
+        state = {}
+        for n in range(1, len(bis)+1):
+            previous = state.get("segments", ())
+            result = find_xds(bis[:n], replay_state=state)
+            assert [x.to_dict() for x in result] == [x.to_dict() for x in find_xds(bis[:n])]
+            if previous and result and result[0] is previous[0]:
+                reused = True
+        revised = prices.copy()
+        revised[16] = (prices[15]+prices[17])/2 - 1
+        # Retain alternating direction at the changed trough.
+        revised[16] = min(prices[15], prices[17]) - 1
+        changed = pens(revised)
+        for sample in (changed, changed[:40], bis):
+            assert [x.to_dict() for x in find_xds(sample, replay_state=state)] == [
+                x.to_dict() for x in find_xds(sample)]
+    assert reused
+
+
+def test_confirmed_partition_suffix_has_global_traces():
+    from chan.recurse import _level_up_traced
+
+    items = segments([10,20,12,18,25,22,15,19,13,23,20,14,18,11,19])
+    for n in range(1, len(items)+1):
+        full, trace = _level_up_traced(items[:n])
+        for m in full:
+            if not m.complete:
+                break
+            start = m.seg_end + 1
+            suffix, suffix_trace = _level_up_traced(items[:n], start=start)
+            expected = [(x,t) for x,t in zip(full,trace) if x.seg_start >= start]
+            assert [(x.to_dict(), t) for x,t in zip(suffix,suffix_trace)] == [
+                (x.to_dict(),t) for x,t in expected]

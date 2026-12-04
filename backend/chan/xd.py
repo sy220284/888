@@ -578,7 +578,7 @@ def _segment_end(bis, start, context=None, memo=None):
     return result
 
 
-def find_xds(bis: List[BI], origin_premise=None) -> List[XD]:
+def find_xds(bis: List[BI], origin_premise=None, *, replay_state=None) -> List[XD]:
     """课67/71/78/81线段: 至少三笔、前三笔闭区间重叠。
 
     输入是按顺序首尾衔接的交替笔; 仅消费给定前缀。不足三笔或
@@ -630,6 +630,29 @@ def find_xds(bis: List[BI], origin_premise=None) -> List[XD]:
             raise ValueError("笔须交替且时间、价格、索引首尾衔接")
     premise = _origin_premise(origin_premise)
     out, start, context = [], 0, None
+    # VENDORED-LOCAL-CHANGE: reuse only completed contextless proofs whose
+    # entire evidence prefix is identical. The first changed pen invalidates
+    # every dependent proof, even if the segment endpoint itself is unchanged.
+    boundaries = []
+    if replay_state is not None:
+        if premise is not None:
+            raise ValueError("contextual segment proofs require independent replay")
+        signatures = tuple((b.direction, b.start_index, b.end_index,
+                            b.start_dt, b.end_dt, b.start_value, b.end_value,
+                            b.low, b.high) for b in bis)
+        common = 0
+        for old, new in zip(replay_state.get("signatures", ()), signatures):
+            if old != new:
+                break
+            common += 1
+        for segment, boundary in zip(replay_state.get("segments", ()),
+                                     replay_state.get("boundaries", ()), strict=True):
+            stop, evidence = boundary
+            if evidence >= common:
+                break
+            out.append(segment)
+            boundaries.append(boundary)
+            start = stop
     memo = {"segment": {}, "natural": {}}
     while start + 2 < len(bis):
         first = bis[start:start+3]
@@ -675,7 +698,12 @@ def find_xds(bis: List[BI], origin_premise=None) -> List[XD]:
             break
         if context is not None:
             context = _context(stop, identity, context, "visible", context[4])
+        if replay_state is not None:
+            boundaries.append((stop, evidence))
         start = stop  # 完整重放分界后已消耗的笔, 不直接跳到证据末尾。
+    if replay_state is not None:
+        replay_state.update(signatures=signatures, boundaries=tuple(boundaries),
+                            segments=tuple(out[:len(boundaries)]))
     return out
 
 
