@@ -80,3 +80,48 @@ def test_structure_hit_survives_writer_lock(tmp_path,monkeypatch):
     with sqlite3.connect(tmp_path/"research"/"theory-checkpoints.sqlite3") as conn:
         conn.execute("BEGIN IMMEDIATE")
         assert cache.cached_structure(repo,"key",unexpected)=={"hit":1}
+
+
+def test_cache_budget_migrates_and_accounts_for_replacement_and_rollback(tmp_path):
+    from contextlib import closing
+    from app.services.theory_checkpoints import _open, _SCHEMA_VERSION
+    from app.services.theory_cache_budget import ensure_cache_budget, trim_cache
+
+    root = tmp_path / "research"
+    root.mkdir()
+    path = root / "theory-checkpoints.sqlite3"
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("CREATE TABLE checkpoints (key TEXT PRIMARY KEY, data TEXT NOT NULL, digest TEXT NOT NULL, touched INTEGER NOT NULL, size INTEGER NOT NULL)")
+        conn.execute("INSERT INTO checkpoints VALUES ('old','a','a',1,10)")
+        conn.execute("PRAGMA user_version=1")
+
+    def check(conn):
+        for table in ("checkpoints", "structures"):
+            actual = conn.execute(f"SELECT count(*),coalesce(sum(size),0) FROM {table}").fetchone()
+            saved = conn.execute("SELECT entries,bytes FROM theory_cache_budget WHERE name=?", (table,)).fetchone()
+            assert saved == actual
+
+    with closing(cache._connect(tmp_path)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone() == (_SCHEMA_VERSION,)
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for table in ("checkpoints", "structures"):
+                ensure_cache_budget(conn, table)
+            check(conn)
+            conn.execute("INSERT INTO checkpoints VALUES ('old','b','b',2,20) ON CONFLICT(key) DO UPDATE SET size=excluded.size")
+            conn.execute("INSERT INTO checkpoints VALUES ('new','c','c',3,30)")
+            conn.execute("INSERT INTO structures VALUES ('s',x'12','d',1,1)")
+            check(conn)
+            trim_cache(conn, "checkpoints", 1, 30)
+            assert conn.execute("SELECT key FROM checkpoints").fetchall() == [("new",)]
+            check(conn)
+        with pytest.raises(RuntimeError), conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM checkpoints")
+            conn.execute("UPDATE structures SET size=100 WHERE key='s'")
+            check(conn)
+            raise RuntimeError("transaction rollback")
+        check(conn)
+        assert conn.execute("SELECT key FROM checkpoints").fetchall() == [("new",)]
+    with closing(_open(tmp_path)) as conn:
+        check(conn)

@@ -18,6 +18,7 @@ from threading import Lock
 from time import monotonic, time_ns
 
 from app.services.theory_checkpoints import _open
+from app.services.theory_cache_budget import ensure_cache_budget, trim_cache
 from app.services.workload import workload
 
 logger = logging.getLogger(__name__)
@@ -69,7 +70,6 @@ def _connect(root):
     conn = _open(root)
     try:
         conn.execute("CREATE TABLE IF NOT EXISTS structures (key TEXT PRIMARY KEY, payload BLOB NOT NULL, digest TEXT NOT NULL, touched INTEGER NOT NULL, size INTEGER NOT NULL)")
-        conn.execute("CREATE INDEX IF NOT EXISTS structures_touched ON structures(touched)")
     except BaseException:
         conn.close()
         raise
@@ -114,18 +114,13 @@ def _write(root, key, raw):
         return
     with closing(_connect(root)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
+        ensure_cache_budget(conn, "structures")
         conn.executemany("UPDATE structures SET touched=max(touched,?) WHERE key=?", _take_touches(root))
-        conn.execute("INSERT OR REPLACE INTO structures VALUES(?,?,?,?,?)",
-                     (key,blob,sha256(raw).hexdigest(),time_ns(),len(blob)))
-        count, size = conn.execute("SELECT count(*), coalesce(sum(size),0) FROM structures").fetchone()
-        while count > MAX_ENTRIES or size > MAX_BYTES:
-            old = conn.execute("SELECT key,size FROM structures ORDER BY touched,key LIMIT 128").fetchall()
-            for name,n in old:
-                if count <= MAX_ENTRIES and size <= MAX_BYTES:
-                    break
-                conn.execute("DELETE FROM structures WHERE key=?", (name,))
-                count -= 1
-                size -= n
+        conn.execute("""INSERT INTO structures VALUES(?,?,?,?,?)
+            ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,digest=excluded.digest,
+            touched=excluded.touched,size=excluded.size""",
+            (key,blob,sha256(raw).hexdigest(),time_ns(),len(blob)))
+        trim_cache(conn, "structures", MAX_ENTRIES, MAX_BYTES)
 
 
 def read_structure(repo, input_digest, *, full_digest=None, projection=None):
@@ -139,9 +134,10 @@ def read_structure(repo, input_digest, *, full_digest=None, projection=None):
         return None
     root = Path(root).resolve()
     try:
-        value = _read(root, _key(input_digest))
+        key = _key(input_digest)
+        value = _read(root, key)
         if value is not None:
-            _record_hit(root, _key(input_digest))
+            _record_hit(root, key)
             workload.record("theory.structure", "cache_hit")
             return value
         if full_digest is not None:

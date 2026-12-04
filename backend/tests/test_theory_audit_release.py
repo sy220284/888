@@ -369,7 +369,7 @@ def test_f1_checkpoint_wal_bootstrap_retries_only_transient_busy(tmp_path, monke
         *args,**kwargs,factory=LockedFirstTransition))
     with closing(cache._open(tmp_path)) as connection:
         assert connection.execute("PRAGMA journal_mode").fetchone()==("wal",)
-        assert connection.execute("PRAGMA user_version").fetchone()==(1,)
+        assert connection.execute("PRAGMA user_version").fetchone()==(cache._SCHEMA_VERSION,)
     assert raised==["PRAGMA journal_mode=WAL"]
 
     class HotReadsSkipInitialization(sqlite3.Connection):

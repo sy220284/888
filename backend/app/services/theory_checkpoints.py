@@ -15,6 +15,7 @@ from time import monotonic, sleep, time_ns
 import chan as _chan_lun
 from app.indicators import chan_compiled, chan_f1, chan_strokes
 from chan.xd import XD
+from app.services.theory_cache_budget import ensure_cache_budget, trim_cache
 
 logger = logging.getLogger(__name__)
 _MAX_ENTRY = 4 * 1024 * 1024
@@ -22,7 +23,7 @@ _MAX_BYTES = 64 * 1024 * 1024
 _MAX_COUNT = 1024
 _CACHE_RETRY = OrderedDict()
 _RETRY_LOCK = Lock()
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _INIT_LOCKS = tuple(Lock() for _ in range(32))
 
 
@@ -55,14 +56,16 @@ def _initialize(connection):
             installed = _schema_version(connection)
             if installed == _SCHEMA_VERSION:
                 return
-            if installed:
+            if installed not in (0, 1):
                 raise ValueError("unsupported theory checkpoint schema")
             if connection.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
                 if connection.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
                     raise ValueError("theory checkpoint WAL unavailable")
             with connection:
+                connection.execute("BEGIN IMMEDIATE")
                 connection.execute("CREATE TABLE IF NOT EXISTS checkpoints (key TEXT PRIMARY KEY, data TEXT NOT NULL, digest TEXT NOT NULL, touched INTEGER NOT NULL, size INTEGER NOT NULL)")
-                connection.execute("PRAGMA user_version=1")
+                connection.execute("CREATE TABLE IF NOT EXISTS theory_cache_budget (name TEXT PRIMARY KEY, entries INTEGER NOT NULL CHECK(entries>=0), bytes INTEGER NOT NULL CHECK(bytes>=0))")
+                connection.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
             return
         except sqlite3.OperationalError as exc:
             remaining = deadline - monotonic()
@@ -143,14 +146,13 @@ def daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard, *, period="
             size = len(data.encode())
             if size <= _MAX_ENTRY:
                 with closing(_open(root)) as connection, connection:
-                    connection.execute("INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,?,?)",
-                                       (key, data, sha256(data.encode()).hexdigest(), time_ns(), size))
-                    entries = connection.execute("SELECT key,size FROM checkpoints ORDER BY touched DESC,key").fetchall()
-                    total = 0
-                    for i, (old_key, old_size) in enumerate(entries):
-                        total += old_size
-                        if i >= _MAX_COUNT or total > _MAX_BYTES:
-                            connection.execute("DELETE FROM checkpoints WHERE key=?", (old_key,))
+                    connection.execute("BEGIN IMMEDIATE")
+                    ensure_cache_budget(connection, "checkpoints")
+                    connection.execute("""INSERT INTO checkpoints VALUES(?,?,?,?,?)
+                        ON CONFLICT(key) DO UPDATE SET data=excluded.data,digest=excluded.digest,
+                        touched=excluded.touched,size=excluded.size""",
+                        (key, data, sha256(data.encode()).hexdigest(), time_ns(), size))
+                    trim_cache(connection, "checkpoints", _MAX_COUNT, _MAX_BYTES)
         except (OSError, sqlite3.Error, ValueError) as exc:
             _cache_unavailable(retry_key, exc)
     return result
