@@ -99,8 +99,11 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
                          item["known_from"],targets=[x["price"] for x in item["targets"]],invalidation=item["invalidation"],
                          scope="active_conditional",duration=item["duration_reference"])
         if candidate and candidate["targets"]:
-            waves.append({**candidate,"pattern":item["pattern"],"radius":item["radius"],
-                          "points":item["points"],"structural_boundary":item["structural_boundary"]})
+            wave={**candidate,"pattern":item["pattern"],"radius":item["radius"],
+                          "points":item["points"],"structural_boundary":item["structural_boundary"]}
+            if item.get("extension_targets"):
+                wave["extension_targets"]=item["extension_targets"]
+            waves.append(wave)
     indicators = {}
     if include_gann:
         indicators = payload.get("gann_trend_indicators") or swing_states or {

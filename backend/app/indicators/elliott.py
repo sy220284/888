@@ -3,7 +3,7 @@
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from itertools import pairwise, product
-from math import log
+from math import exp, log
 from datetime import datetime
 
 from app.indicators.theory_search_budget import SearchBudget
@@ -192,6 +192,68 @@ def _extension_evidence(record: dict) -> dict | None:
     return {"leg": leg, "amplitude_ratio": round(ratio, 6),
             "basis": "subdivision_confirmed" if confirmed else "amplitude_only",
             "status": "confirmed" if confirmed else "unverified_no_subdivision_evidence"}
+
+
+def _wave3_extension_amplitude(points: Sequence[Pivot]) -> tuple[float, float] | None:
+    """Log lengths (wave 1, wave 3) when wave 3 is an extension candidate.
+
+    A developing impulse has no fifth wave yet, so the completed-record
+    amplitude test (longest of 1/3/5 at 1.618x) reduces to wave 3
+    against wave 1.  Returns None when wave 3 is not a candidate.
+    """
+    lengths = {}
+    for i in (1, 3):
+        high, low = swing_price_pair(points[i - 1].price, points[i].price)
+        lengths[i] = log(high) - log(low)
+    if lengths[1] <= 0 or lengths[3] < 1.618 * lengths[1]:
+        return None
+    return lengths[1], lengths[3]
+
+
+def _active_extension_targets(points: Sequence[Pivot], subdivision_rows: list[dict],
+                              bars: Sequence[dict], post_bars: Sequence[dict] = ()) -> dict:
+    """Extension-aware wave-5 targets for a developing impulse.
+
+    Frost & Prechter: when wave 3 is extended, wave 5 most often ends
+    near equality with wave 1, with 0.618 of wave 1 the shorter
+    alternative.  Those relationships are earned only when the wave-3
+    extension is confirmed by the leg's own motive subdivision (the
+    same promotion rule as `_extension_evidence`); an amplitude-only
+    candidate gets the evidence row but NO targets.  Confirmed targets
+    are an additional, explicitly labelled basis alongside the generic
+    developing-wave targets, measured in the shared log metric from
+    the wave-4 endpoint, filtered by the wave-3 invalidation geometry
+    and by prices already reached after the last confirmed pivot.
+    """
+    leg1, leg3 = _wave3_extension_amplitude(points)
+    row = next((r for r in subdivision_rows if r["leg"] == "3"), None)
+    confirmed = (row is not None and row["status"] == "细分符合"
+                 and row.get("pattern") in ("五浪推动", "领先倾斜三角", "终结倾斜三角"))
+    evidence = {"leg": 3, "amplitude_ratio": round(leg3 / leg1, 6),
+                "basis": "subdivision_confirmed" if confirmed else "amplitude_only",
+                "status": "confirmed" if confirmed else "unverified_no_subdivision_evidence"}
+    targets = []
+    if confirmed:
+        up = points[1].high
+        sign = 1 if up else -1
+        anchor = points[-1].price
+        prices = [p.price for p in points]
+        observed = [*bars[points[-1].index + 1:], *post_bars]
+        close = (post_bars[-1] if post_bars else bars[-1])["close"]
+        reached = (max([close, *(bar["high"] for bar in observed)]) if up
+                   else min([close, *(bar["low"] for bar in observed)]))
+        for ratio, relation in ((0.618, "wave5_0.618_of_wave1"),
+                                (1.0, "wave5_equality_with_wave1")):
+            price = anchor * exp(sign * ratio * leg1)
+            if price <= 0 or sign * (price - reached) <= 0:
+                continue
+            if not projected_wave5_respects_wave3([*prices, price]):
+                continue
+            targets.append({"price": price, "ratio": ratio, "relation": relation,
+                            "basis": "extended_wave3_subdivision_confirmed",
+                            "extension_leg": 3, "scale": "log"})
+        targets.sort(key=lambda row: abs(row["price"] - anchor))
+    return {"evidence": evidence, "targets": targets}
 
 
 def _record(points: Sequence[Pivot], shape: Shape, bars: Sequence[dict], radius: int) -> dict:
@@ -475,6 +537,21 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
         for row in record["subdivision"]:
             row["wave_degree"] = describe_degree(period, 1)
         record["extension"] = _extension_evidence(record)
+        # Developing wave 5 after a possibly extended wave 3: the leg-3
+        # subdivision check runs only when the amplitude gate passes,
+        # and its targets stay a separate labelled basis (see
+        # _active_extension_targets); `extension` itself stays None for
+        # developing records so governance research marks are unchanged.
+        if (record["pattern"] == "推动浪进行中" and len(points) == 5
+                and record.get("active_leg") == "5"
+                and _wave3_extension_amplitude(points) is not None):
+            leg_rows = _subdivision(
+                "五浪推动", points, [p["label"] for p in record["points"]], bars,
+                record["radius"] // 2, fine_by_radius, budget=budget, memo=subdivision_memo,
+            )
+            outcome = _active_extension_targets(points, leg_rows, bars, post_bars)
+            record["active_extension_evidence"] = outcome["evidence"]
+            record["extension_targets"] = outcome["targets"]
         # An unverified detailed subdivision remains a price-shape candidate.
         if record["pattern"] == "倾斜三角":
             record["status"] = "父浪位置待校验"
