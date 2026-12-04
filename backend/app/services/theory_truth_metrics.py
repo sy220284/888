@@ -7,10 +7,9 @@ governance-ranked Elliott scenario, and every emitted Gann time window —
 against the actual future path, next to naive or randomised baselines.
 
 Causality discipline matches the rest of the benchmark: pen-level Chan
-points carry no first-confirmation ledger, so the earliest honest
-assertion time is the observation cutoff (the production forecast takes
-the same position); F1 points carry an actual confirmed_dt and are
-entered at the first session close on or after it; Elliott scenarios and
+points and F1 points are scored at the first actual replay observation.
+F1 also carries its structural confirmation date; it cannot backdate a
+forecast into a time when this evaluator did not observe it. Elliott scenarios and
 Gann windows come from payloads frozen at the cutoff and only resolve
 on bars after it.
 """
@@ -51,9 +50,9 @@ def evaluate_chan_points(payload, all_bars, metrics, seen, samples, *, after=Non
     payload's last five bars — the recency window the production
     forecast uses — and are entered at the cutoff close.  Quasi third
     points are candidates built from the latest completed segment and
-    are likewise entered at the cutoff close.  F1 points are entered at
-    their confirmed_dt session close. `after` excludes points already known
-    at the split. `seen` dedupes across cutoffs for one instrument.
+    are likewise entered at the cutoff close. F1 confirmation is a lower
+    bound on visibility and never moves the entry earlier than this replay.
+    `after` excludes points already known at the split.
     """
     chan = payload.get("chan") or {}
     if not chan:
@@ -78,13 +77,19 @@ def evaluate_chan_points(payload, all_bars, metrics, seen, samples, *, after=Non
             m[f"h{horizon}_adv_sum"] += outcome["adv"]
             m[f"h{horizon}_hit"] += int(outcome["fwd"] > 0)
             m[f"h{horizon}_excursion_win"] += int(outcome["fav"] > outcome["adv"])
+            if entry >= 5:
+                momentum = bars[entry]["close"] - bars[entry - 5]["close"]
+                if momentum:
+                    m[f"h{horizon}_paired_n"] += 1
+                    m[f"h{horizon}_paired_signal_hit"] += int(outcome["fwd"] > 0)
+                    m[f"h{horizon}_paired_momentum_hit"] += int(outcome["fwd"] * direction * momentum > 0)
             samples.append({"bucket": bucket, "horizon": horizon, **outcome})
 
     recent = day(bars[-min(5, len(bars))]["date"])
     for key, direction in (("buy_points", 1), ("sell_points", -1)):
         for point in chan.get(key, []):
             when = day(point["dt"])
-            if when < recent or when > cutoff:
+            if when < recent or when > cutoff or (after is not None and when <= after):
                 continue
             identity = ("pen", key, point.get("type"), str(point["dt"]))
             if identity in seen:
@@ -102,7 +107,6 @@ def evaluate_chan_points(payload, all_bars, metrics, seen, samples, *, after=Non
             continue
         seen.add(identity)
         score(f"chan_{point['kind']}", direction, origin)
-    dates = [day(b["date"]) for b in all_bars]
     for level in (chan.get("f1") or {}).get("levels", []):
         chain = level.get("next_level_points") or {}
         for category in ("first_points", "second_points", "third_points"):
@@ -120,10 +124,7 @@ def evaluate_chan_points(payload, all_bars, metrics, seen, samples, *, after=Non
                 if identity in seen:
                     continue
                 seen.add(identity)
-                entry = bisect_left(dates, known)
-                if entry >= len(dates):
-                    continue
-                score(f"chan_f1_{category}", direction, entry)
+                score(f"chan_f1_{category}", direction, origin)
 
 
 def _identity_key(identity):
@@ -154,21 +155,32 @@ def evaluate_elliott_ranks(scenarios, future_bars, metrics, seen):
                 role = "primary" if key == _identity_key(primary) else "alternate"
             else:
                 role = "co_leader" if key in leaders else "alternate"
-            dedupe = ("elliott", gkey, key)
-            if dedupe in seen:
-                continue
-            seen.add(dedupe)
+            sighting = ("elliott_structure", gkey, key)
+            projection = ("elliott_projection", gkey, key)
             bucket = metrics[f"elliott_rank_{role}"]
-            bucket["candidates"] += 1
             record = active.get(key)
-            if record is None or not record.get("targets") or record.get("invalidation") is None:
-                bucket["non_actionable"] += 1
+            actionable = bool(record is not None and record.get("targets") and record.get("invalidation") is not None)
+            if sighting not in seen:
+                seen.add(sighting)
+                bucket["candidates"] += 1
+                bucket["non_actionable"] += not actionable
+            if not actionable or projection in seen:
+                continue
+            seen.add(projection)
+            bucket["first_actionable"] += 1
+            if not path:
+                bucket["outcome_unavailable"] += 1
                 continue
             item = {"direction": record["forecast_direction"],
                     "invalidation": record["invalidation"],
                     "targets": [t["price"] for t in record["targets"]]}
-            evaluate_wave_invalidation(item, path, bucket)
-            evaluate_wave_invalidation(item, path, metrics[f"elliott_family_{record['pattern']}"])
+            outcome = Counter()
+            evaluate_wave_invalidation(item, path, outcome)
+            if len(path) < 60 and outcome["neither"]:
+                bucket["outcome_unavailable"] += 1
+                continue
+            bucket.update(outcome)
+            metrics[f"elliott_family_{record['pattern']}"].update(outcome)
 
 
 def _event_indexes(bars, move_threshold=0.05, move_span=5):
@@ -178,6 +190,36 @@ def _event_indexes(bars, move_threshold=0.05, move_span=5):
         if abs(bars[j]["close"] / bars[j - move_span]["close"] - 1) >= move_threshold:
             events.add(j)
     return sorted(events)
+
+
+def significant_swing_events(rows, session_axis):
+    """Fixed outcome comparator: symmetric pivots with a volatility-scaled reversal.
+
+    Requires twenty historical range bars and five subsequent trading sessions.
+    These labels are for held outcomes only, never production inputs.
+    """
+    events = set()
+    for j in range(20, len(rows) - 5):
+        index = session_axis.get(day(rows[j]["date"]))
+        if index is None or session_axis.get(day(rows[j-20]["date"])) != index - 20 or (
+            session_axis.get(day(rows[j+5]["date"])) != index + 5
+        ):
+            continue
+        bar = rows[j]
+        scale = median(
+            max(item["high"] - item["low"], abs(item["high"] - rows[k-1]["close"]),
+                abs(item["low"] - rows[k-1]["close"]))
+            for k, item in enumerate(rows[j-19:j+1], j-19)
+        )
+        if scale <= 0:
+            continue
+        neighbors = [*rows[j-2:j], *rows[j+1:j+3]]
+        future = [b["close"] for b in rows[j+1:j+6]]
+        top = all(bar["high"] > x["high"] for x in neighbors) and bar["high"] - min(future) >= 2*scale
+        bottom = all(bar["low"] < x["low"] for x in neighbors) and max(future) - bar["low"] >= 2*scale
+        if top or bottom:
+            events.add(index)
+    return events
 
 
 def _hit(events, index, tolerance=2):
@@ -195,23 +237,21 @@ def gann_window_family(method):
     return "other"
 
 
-def evaluate_gann_time_windows(windows, all_bars, cutoff, metrics, seen, rng, *, shifts=20):
+def evaluate_gann_time_windows(windows, all_bars, cutoff, metrics, seen, rng, *, shifts=20, event_indexes=None):
     """Hit accounting for emitted Gann time windows vs shifted baselines.
 
-    A window hits when an independent radius-2 swing extreme or a >=5%
-    five-session move lands within +/-2 sessions of the window's
-    session.  The baseline repeats the identical test at `shifts`
-    pseudo-windows displaced by seeded random offsets of 10..120
-    sessions, so the comparison shares the series, the tolerance and
-    the event density.  Each (method, axis, anchor, date) window is
-    scored once across cutoffs.
+    Controls are strictly after the same issuing cutoff, have a similar
+    lead and do not overlap the actual window. Unmatched windows are reported
+    separately and cannot affect a paired result. An independently frozen
+    event axis can be supplied; by default retain the legacy event definition
+    for descriptive reproduction.
     """
     dates = [day(b["date"]) for b in all_bars]
     axis = {d: i for i, d in enumerate(dates)}
     origin = axis.get(day(cutoff))
     if origin is None:
         return
-    events = _event_indexes(all_bars)
+    events = _event_indexes(all_bars) if event_indexes is None else sorted(event_indexes)
     for item in windows:
         identity = ("gann_time", item["method"], item["axis"],
                     item["anchor_date"], item["date"])
@@ -229,25 +269,30 @@ def evaluate_gann_time_windows(windows, all_bars, cutoff, metrics, seen, rng, *,
         if index is None:
             bucket["session_unresolved"] += 1
             continue
-        if index <= origin:
+        if index - 2 <= origin:
             bucket["not_future"] += 1
             continue
-        if index < 2 or index > len(dates) - 3:
+        label_tail = 7 if event_indexes is not None else 2
+        if index < 2 or index >= len(dates) - label_tail:
             bucket["edge_unavailable"] += 1
             continue
         hit = _hit(events, index)
-        baseline_hits = baseline_n = 0
-        for _ in range(shifts):
-            offset = rng.randint(10, 120) * rng.choice((-1, 1))
-            j = index + offset
-            if 2 <= j <= len(dates) - 3:
-                baseline_n += 1
-                baseline_hits += int(_hit(events, j))
+        # Same series and issuing date, similar lead, with a fully future
+        # observation band. No resampling the target window itself.
+        lead = index - origin
+        controls = [j for j in range(max(origin + 3, index - lead // 2), min(len(dates) - label_tail, index + lead // 2 + 1))
+                    if abs(j - index) > 4]
+        baseline_hits = sum(_hit(events, rng.choice(controls)) for _ in range(shifts)) if controls else None
         for target_bucket in (bucket, metrics["gann_time_all"]):
             target_bucket["windows"] += 1
             target_bucket["hits"] += int(hit)
+            if baseline_hits is None:
+                target_bucket["no_matched_baseline"] += 1
+                continue
+            target_bucket["matched_windows"] += 1
+            target_bucket["matched_hits"] += int(hit)
             target_bucket["baseline_hits"] += baseline_hits
-            target_bucket["baseline_trials"] += baseline_n
+            target_bucket["baseline_trials"] += shifts
 
 
 def forward_baseline(bars, horizons=HORIZONS):
@@ -294,6 +339,11 @@ def truth_rates(metrics):
                     row[f"h{horizon}_mean_fwd"] = m[f"h{horizon}_fwd_sum"] / n
                     row[f"h{horizon}_mean_fav"] = m[f"h{horizon}_fav_sum"] / n
                     row[f"h{horizon}_mean_adv"] = m[f"h{horizon}_adv_sum"] / n
+                paired = m.get(f"h{horizon}_paired_n", 0)
+                if paired:
+                    row[f"h{horizon}_paired_effect"] = (
+                        m[f"h{horizon}_paired_signal_hit"] - m[f"h{horizon}_paired_momentum_hit"]
+                    ) / paired
         elif name.startswith("elliott_"):
             n = m.get("eligible", 0)
             if n:
@@ -304,8 +354,9 @@ def truth_rates(metrics):
                 row["hit_rate"] = m["hits"] / m["windows"]
             if m.get("baseline_trials", 0):
                 row["baseline_rate"] = m["baseline_hits"] / m["baseline_trials"]
-            if m.get("windows", 0) and m.get("baseline_trials", 0):
-                row["effect"] = row["hit_rate"] - row["baseline_rate"]
+            if m.get("matched_windows", 0) and m.get("baseline_trials", 0):
+                row["matched_hit_rate"] = m["matched_hits"] / m["matched_windows"]
+                row["effect"] = row["matched_hit_rate"] - row["baseline_rate"]
         out[name] = row
     return out
 

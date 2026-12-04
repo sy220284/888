@@ -46,6 +46,7 @@ from app.services.theory_truth_metrics import (
     evaluate_gann_time_windows,
     forward_excursion,
     sample_medians,
+    significant_swing_events,
     truth_counters,
     truth_rates,
 )
@@ -70,10 +71,6 @@ def month_end_cutoffs(sessions, lo, hi):
         else:
             out.append(d)
     return out
-
-
-def segment_of(cutoff):
-    return "tuning" if cutoff <= SPLIT_DATE else "holdout"
 
 
 def future_continuation(rows, events, cutoff, sessions):
@@ -147,20 +144,40 @@ def main():
     parser.add_argument("--per-exchange", type=int, default=50)
     parser.add_argument("--shifts", type=int, default=20)
     parser.add_argument("--max-symbols", type=int, default=None)
+    parser.add_argument("--start", type=date.fromisoformat, default=CUTOFF_LO)
+    parser.add_argument("--end", type=date.fromisoformat, default=CUTOFF_HI)
+    parser.add_argument("--split", type=date.fromisoformat, default=SPLIT_DATE)
+    parser.add_argument("--all-symbols", action="store_true")
+    parser.add_argument("--shard", type=int, default=0)
+    parser.add_argument("--shards", type=int, default=1)
+    parser.add_argument("--stride", choices=("month", "quarter", "year"), default="month")
+    parser.add_argument("--legacy-pooled-baseline", action="store_true",
+                        help="额外计算不可用于验收的旧版全行情对照；全市场禁止使用该内存密集诊断")
     args = parser.parse_args()
 
     started = time.time()
     archive = Archive(args.data)
     sessions = archive.sessions
-    cutoffs = month_end_cutoffs(sessions, CUTOFF_LO, CUTOFF_HI)
-    sources = sample_symbols(archive.instruments, args.per_exchange)
+    session_axis = {day: pos for pos, day in enumerate(sessions)}
+    if not 0 <= args.shard < args.shards or not args.start <= args.split < args.end or args.shifts < 1:
+        parser.error("须满足 0<=shard<shards、start<=split<end 且 shifts>=1")
+    if args.all_symbols and args.legacy_pooled_baseline:
+        parser.error("全市场请使用同截面匹配基线")
+    cutoffs = month_end_cutoffs(sessions, args.start, args.end)
+    if args.stride == "quarter":
+        cutoffs = [d for d in cutoffs if d.month % 3 == 0]
+    if args.stride == "year":
+        cutoffs = [d for d in cutoffs if d.month == 12]
+    sources = sorted(archive.instruments) if args.all_symbols else sample_symbols(archive.instruments, args.per_exchange)
     if args.max_symbols:
-        sources = sources[: args.max_symbols]
+        sources = sources[:args.max_symbols]
+    universe_count = len(sources)
+    sources = sources[args.shard::args.shards]
 
     metrics = {name: truth_counters() for name in ("tuning", "holdout")}
-    seen = {name: set() for name in ("tuning", "holdout")}
     samples = {name: [] for name in ("tuning", "holdout")}
-    elliott_cases = []
+    tolerance_metrics = {t: {name: truth_counters() for name in ("tuning", "holdout")}
+                         for t in TOLERANCE_TRIALS}
     gann_rng = Random(20261204)
     errors = []
     coverage = {"symbols_attempted": 0, "symbols_loaded": 0, "load_error": 0,
@@ -178,6 +195,8 @@ def main():
             errors.append({"symbol": symbol, "error": str(exc)[:200]})
             continue
         coverage["symbols_loaded"] += 1
+        seen = set()  # identities include shape and dates, and are scoped per security
+        tolerance_seen = {t: set() for t in TOLERANCE_TRIALS}
         rowdates = [r["date"] for r in rows]
         symbol_evaluated = False
         for cutoff in cutoffs:
@@ -185,7 +204,7 @@ def main():
             if pos >= len(rows) or rowdates[pos] != cutoff or pos < MIN_HISTORY:
                 coverage["ineligible_cutoffs"] += 1
                 continue
-            segment = segment_of(cutoff)
+            segment = "tuning" if cutoff <= args.split else "holdout"
             repo = ReplayRepo(symbol, rows, events, cutoff)
             now = datetime.combine(cutoff, dtime(16, 0), TZ)
             try:
@@ -202,6 +221,8 @@ def main():
                     [e for e in events if e["trade_date"] <= cutoff],
                     symbol, cutoff, "qfq")
                 future = future_continuation(rows, events, cutoff, sessions)
+                if segment == "tuning":
+                    future = [bar for bar in future if bar["date"] <= args.split]
                 all_bars = hist + future
             except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
                 coverage["analysis_error"] += 1
@@ -210,10 +231,10 @@ def main():
                 continue
             coverage["observations_evaluated"] += 1
             symbol_evaluated = True
-            evaluate_chan_points(payload, all_bars, metrics[segment], seen[segment],
-                                 samples[segment])
+            evaluate_chan_points(payload, all_bars, metrics[segment], seen,
+                                 samples[segment], after=args.split if segment == "holdout" else None)
             scenarios = wave_scenarios([{**b} for b in payload["bars"]], period="day")
-            evaluate_elliott_ranks(scenarios, future, metrics[segment], seen[segment])
+            evaluate_elliott_ranks(scenarios, future, metrics[segment], seen)
             records, personalities = {}, {}
             for record in [*scenarios["recognition"], *scenarios["active"]]:
                 records[(record["pattern"], tuple(p["date"] for p in record["points"]))] = record
@@ -222,13 +243,25 @@ def main():
                     identity = row["identity"]
                     personalities[(identity["pattern"], identity["points"][0],
                                    identity["points"][-1])] = row["evidence"]["personality"]
-            elliott_cases.append((segment, list(records.values()), personalities,
-                                  scenarios["active"], future))
+            # Reduce each checkpoint into counters immediately. No archived
+            # case payload or long future paths accumulate in memory.
+            for tolerance in TOLERANCE_TRIALS:
+                elliott_governance.PROPORTION_PROXY_TOLERANCE = tolerance
+                try:
+                    governed = elliott_governance.govern_scenarios(records.values(), personalities)
+                    evaluate_elliott_ranks({"active": scenarios["active"], "governance": governed}, future,
+                                           tolerance_metrics[tolerance][segment], tolerance_seen[tolerance])
+                finally:
+                    elliott_governance.PROPORTION_PROXY_TOLERANCE = DEFAULT_TOLERANCE
             forecast = payload.get("forecast") or {}
             if forecast.get("status") == "available":
-                evaluate_gann_time_windows(forecast.get("gann_time", []), all_bars, cutoff,
-                                           metrics[segment], seen[segment], gann_rng,
-                                           shifts=args.shifts)
+                gann_windows = forecast.get("gann_time", [])
+                if gann_windows:
+                    verified = significant_swing_events(all_bars, session_axis)
+                    turns = {pos for pos, bar in enumerate(all_bars) if session_axis[bar["date"]] in verified}
+                    evaluate_gann_time_windows(gann_windows, all_bars, cutoff,
+                                               metrics[segment], seen, gann_rng,
+                                               shifts=args.shifts, event_indexes=turns)
         if symbol_evaluated:
             evaluated_symbols.append(source)
         print(f"[{time.time() - started:7.1f}s] {symbol} done; evaluated="
@@ -240,68 +273,41 @@ def main():
                           for name in ("tuning", "holdout")}},
             ensure_ascii=False, indent=2) + "\n")
 
-    # Naive all-bar baselines on the full-archive qfq series (anchored at
-    # the archive's last session) for the symbols actually evaluated.
-    panel = {}
-    for source in evaluated_symbols:
-        symbol = archive_symbol(source)
-        rows, events = archive.load(source)
-        full, _meta = project_prices(rows, events, symbol, sessions[-1], "qfq")
-        panel[symbol] = full
-    baselines = {
-        "tuning": pooled_baseline(panel, date(2024, 1, 2), SPLIT_DATE),
-        "holdout": pooled_baseline(panel, SPLIT_DATE + timedelta(days=1), CUTOFF_HI),
-    }
+    baselines = None
+    if args.legacy_pooled_baseline:
+        panel = {}
+        for source in evaluated_symbols:
+            rows, events = archive.load(source)
+            full, _meta = project_prices(rows, events, archive_symbol(source), sessions[-1], "qfq")
+            panel[source] = full
+        baselines = {
+            "tuning": pooled_baseline(
+                {symbol: [bar for bar in bars if bar["date"] <= args.split] for symbol, bars in panel.items()},
+                args.start, args.split),
+            "holdout": pooled_baseline(panel, args.split + timedelta(days=1), args.end),
+        }
 
-    trials = []
-    for tolerance in TOLERANCE_TRIALS:
-        elliott_governance.PROPORTION_PROXY_TOLERANCE = tolerance
-        try:
-            per_segment = {}
-            for segment in ("tuning", "holdout"):
-                trial_metrics, trial_seen = truth_counters(), set()
-                for case_segment, records, personalities, active, future in elliott_cases:
-                    if case_segment != segment:
-                        continue
-                    governed = elliott_governance.govern_scenarios(records, personalities)
-                    evaluate_elliott_ranks({"active": active, "governance": governed},
-                                           future, trial_metrics, trial_seen)
-                per_segment[segment] = rank_summary(trial_metrics)
-            trials.append({"tolerance": tolerance, **per_segment})
-        finally:
-            elliott_governance.PROPORTION_PROXY_TOLERANCE = DEFAULT_TOLERANCE
+    # The held results are descriptive only. Leave the current production
+    # tolerance unchanged; no held outcomes feed a selection.
+    trials = [{"tolerance": t, **{name: rank_summary(v) for name, v in tolerance_metrics[t].items()}}
+              for t in TOLERANCE_TRIALS]
 
-    base = next(t for t in trials if t["tolerance"] == DEFAULT_TOLERANCE)
     adopted = DEFAULT_TOLERANCE
-    for trial in trials:
-        if trial["tolerance"] == DEFAULT_TOLERANCE:
-            continue
-        t_disc, h_disc = trial["tuning"]["discrimination"], trial["holdout"]["discrimination"]
-        if t_disc is None or h_disc is None or base["tuning"]["discrimination"] is None \
-                or base["holdout"]["discrimination"] is None:
-            continue
-        improves = t_disc > base["tuning"]["discrimination"]
-        holds = h_disc >= base["holdout"]["discrimination"]
-        guards = (trial["tuning"]["primary_target_first_rate"] or 0) >= (base["tuning"]["primary_target_first_rate"] or 0) \
-            and (trial["holdout"]["primary_target_first_rate"] or 0) >= (base["holdout"]["primary_target_first_rate"] or 0)
-        better_than_adopted = adopted == DEFAULT_TOLERANCE or t_disc > next(
-            t["tuning"]["discrimination"] for t in trials if t["tolerance"] == adopted)
-        if improves and holds and guards and better_than_adopted:
-            adopted = trial["tolerance"]
-
     result = {
-        "schema": 1,
+        "schema": 2,
         "panel": {"kind": "real_market_qlib_bin_archive",
                   "archive_sha256": args.archive_sha,
                   "archive_sessions": len(sessions),
                   "archive_first_session": sessions[0].isoformat(),
                   "archive_last_session": sessions[-1].isoformat(),
                   "archive_instruments": len(archive.instruments),
-                  "universe": "sample150 (sample_symbols per_exchange=50)",
+                  "universe": "all archive instruments" if args.all_symbols else f"sample ({args.per_exchange} per exchange)",
+                  "universe_count": universe_count, "shard": args.shard, "shards": args.shards,
+                  "stride": args.stride,
                   "symbols": sources,
                   "evaluated_symbols": evaluated_symbols,
                   "cutoffs": [c.isoformat() for c in cutoffs],
-                  "split_date": SPLIT_DATE.isoformat(),
+                  "split_date": args.split.isoformat(),
                   "coverage": coverage, "errors": errors},
         "segments": {name: {"rates": truth_rates(metrics[name]),
                             "chan_medians": sample_medians(samples[name])}

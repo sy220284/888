@@ -530,7 +530,7 @@ export interface TheoryResult {
       macd_below_zero: boolean | null
       bollinger?: { band: [number, number, number] | null; state: string | null; events: { index: number; kind: string }[]; first_point_hints: { index: number; kind: string }[] }
     }
-    f1?: { observed_bars?: number; first_observed_at?: string; last_observed_at?: string; origin_limit?: string; status: string; origin: string; confirmation_basis: string; source_version: string;
+    f1?: { point_readiness?: { status: string; source_status?: string | null; completed_base_units:number; eligible_levels:number; unresolved_moves:number; first_points:number; second_points:number; third_points:number }; observed_bars?: number; first_observed_at?: string; last_observed_at?: string; origin_limit?: string; status: string; origin: string; confirmation_basis: string; source_version: string;
       segments: { id: string; confirmed_dt: string }[];
       levels: { level: string; movements: { move_id: string; kind: string; start_dt: string; end_dt: string; confirmed_dt: string; centers: [number, number][] }[]; automatic_chains?: { divergence_id: string; nested: { depth: number; complete: boolean; levels: { level: string; status: string }[] } | null; completion: { depth: number; complete: boolean } }[]; next_level_scan: { results: { kind: string; status: string; reason: string; macd_evidence?: ChanMacdEvidence | null }[] } | null; consolidation_macd?: StrictChanResult["consolidation_macd"]; next_level_center_transitions?: ChanCenterTransition[]; upper_center_closures?: ChanCenterClosure[]; point_genealogy?: ChanPointGenealogy | null; next_level_lineage?: { centers: ChanCenterSnapshot[]; events: ChanCenterEvent[] } | null; next_level_exit_evidence?: ChanExitEvidence | null; next_level_points?: { first_points: { kind: string; dt: string; price: number }[]; second_points: { kind: string; dt: string; price: number }[]; third_points: { kind: string; dt: string; price: number }[]; formations: unknown[] } | null }[] }
     fractal_formation?: { status: string; range: { kind: string; low: number; high: number; confirmed_dt: string } | null; state: { phase: string; end_dt: string | null } | null } | null
@@ -541,6 +541,7 @@ export interface TheoryResult {
       recursive_levels: { level: number; count: number; moves: ChanDecompositionMove[] }[]
     }
   } | null
+  elliott_projection_coverage?: { groups:number; structural_candidates:number; projectable:number; comparable_groups:number } | null
   elliott: {
     pattern: string; direction: string; status: string; as_of: string
     degree: { bars: number; pivot_radius: number }; points: TheoryPoint[]

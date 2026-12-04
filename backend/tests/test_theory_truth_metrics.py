@@ -71,8 +71,8 @@ def test_chan_points_pen_quasi_and_f1_buckets():
     assert quasi["h5_n"] == 1 and quasi["h5_hit"] == 1
     f1 = metrics["chan_f1_first_points"]
     assert f1["h5_n"] == 1
-    assert f1["h5_hit"] == 0  # flat path: forward return is exactly zero
-    assert f1["h5_fwd_sum"] == pytest.approx(0.0)
+    assert f1["h5_hit"] == 1  # score the close at first actual replay sighting
+    assert f1["h5_fwd_sum"] == pytest.approx(0.05)
     # Dedupe: a second observation of the same payload adds nothing.
     evaluate_chan_points(payload, bars, metrics, seen, samples)
     assert metrics["chan_pen_all"]["h5_n"] == 1
@@ -160,6 +160,8 @@ def test_gann_time_window_hit_and_miss_with_shifted_baseline():
     assert metrics["gann_time_all"]["windows"] == 2
     rates = truth_rates(metrics)
     assert rates["gann_time_anniversary"]["hit_rate"] == 0.5
+    assert rates["gann_time_anniversary"]["matched_windows"] == 1
+    assert rates["gann_time_anniversary"]["matched_hit_rate"] == 1
     assert "effect" in rates["gann_time_anniversary"]
 
 
@@ -221,3 +223,86 @@ def test_rank_trials_dedupe_observations_per_symbol(monkeypatch):
     monkeypatch.setattr(review, "evaluate_elliott_ranks", count)
     cases = [(symbol, "tuning", [], {}, [], []) for symbol in ("A", "A", "B")]
     assert review.rank_at_tolerance(cases, "tuning", review.DEFAULT_TOLERANCE)["primary_eligible"] == 2
+
+def test_wave_first_observation_and_first_live_projection_are_distinct():
+    a = {"pattern":"平台", "points":["2025-01-01","2025-01-05"]}
+    scenario = {"governance":{"groups":[{"group":{"direction":"up","start":"2025-01-01",
+                "end":"2025-01-05", "degree_index":1},"primary":a,"ranking":[{"identity":a}]}]}}
+    m, seen = truth_counters(), set()
+    evaluate_elliott_ranks(scenario, [], m, seen)
+    later = {**scenario, "active":[{"pattern":"平台", "points":[{"date": d} for d in a["points"]],
+                                  "forecast_direction":"up","targets":[{"price":11}],"invalidation":8}]}
+    for _ in range(2):
+        evaluate_elliott_ranks(later, [{"low":9, "high":12, "close":11}], m, seen)
+    assert m["elliott_rank_primary"]["candidates"] == 1
+    assert m["elliott_rank_primary"]["non_actionable"] == 1
+    assert m["elliott_rank_primary"]["first_actionable"] == m["elliott_rank_primary"]["target_first"] == 1
+
+
+def test_gann_matched_controls_never_include_preissue_or_overlapping_window(monkeypatch):
+    from app.services import theory_truth_metrics as svc
+    bars = make_bars([100] * 80)
+    indexes=[]
+    monkeypatch.setattr(svc, "_hit", lambda events, i: indexes.append(i) or False)
+    windows=[{"method":"fixed_cycle", "axis":"session_date", "anchor_date":"2025-01-01",
+              "date":bars[40]["date"].isoformat()}]
+    svc.evaluate_gann_time_windows(windows,bars,bars[25]["date"],truth_counters(),set(),Random(4))
+    assert indexes[0] == 40 and len(indexes) == 21
+    assert all(i-2>25 and abs(i-40)>4 for i in indexes[1:])
+
+
+def test_joint_timing_does_not_promote_proxies_and_matching_projections_require_both_prices():
+    from app.indicators.theory_forecasts import _joint_price_evidence
+    from app.indicators.elliott_governance import projection_coverage
+    chan = {"scope":"continuation_proxy","direction":"up"}
+    gann = {"method":"main_direction","direction":"up"}
+    assert _joint_price_evidence("up",chan,gann,[{"price":11}]) == "partial_evidence"
+    chan["scope"]="conditional_f1_L2"
+    gann["method"]="main_structural_break_direction"
+    assert _joint_price_evidence("up",chan,gann,[]) == "partial_evidence"
+    assert _joint_price_evidence("up",chan,gann,[{"price":11}]) == "conditional_confluence"
+    a = {"pattern":"主", "points":["A","B"]}
+    b = {"pattern":"备", "points":["A","C"]}
+    policy = {"groups":[{"primary":a, "ranking":[{"identity":a},{"identity":b}]}]}
+    def project(entry, target, stop, side="up"):
+        return {"pattern":entry["pattern"],"points":[{"date":dt} for dt in entry["points"]],
+                "forecast_direction":side,"targets":[{"price":target}],"invalidation":stop}
+    assert projection_coverage(policy,[project(a,12,8)],10)["comparable_groups"] == 0
+    assert projection_coverage(policy,[project(a,12,8),project(b,13,8)],10)["comparable_groups"] == 0
+    assert projection_coverage(policy,[project(a,12,8),project(b,12,8)],10)["comparable_groups"] == 1
+
+
+def test_chan_funnel_distinguishes_unclosed_units_from_unconfirmed_points():
+    from app.services.three_theories import point_readiness
+
+    assert point_readiness({"levels": []})["status"] == "no_completed_base_movement"
+    assert point_readiness({"levels": [{"movements": [1, 2]}]})["status"] == "insufficient_completed_units"
+    level = {"movements": [1, 2, 3], "next_level_points": {
+        "first_points": [], "second_points": [], "third_points": [], "unresolved_move_ids": ["m2"]}}
+    result = point_readiness({"levels": [level]})
+    assert result["status"] == "chain_unconfirmed" and result["unresolved_moves"] == 1
+    level["next_level_points"]["first_points"] = [{"kind": "buy1"}]
+    result = point_readiness({"levels": [level]})
+    assert result["status"] == "confirmed_points" and result["first_points"] == 1
+
+
+def test_developing_impulse_retains_projection_without_direction_or_fallback():
+    from app.indicators.theory_forecasts import build_forecast
+
+    cutoff = "2025-01-06"
+    payload = {"bars": [{"date":cutoff,"close":10,"high":11,"low":9}], "period":"day", "cutoff":cutoff}
+    active = [{"active_leg":"5","forecast_direction":"up","points":[{"date":cutoff}],
+               "known_from":cutoff,"targets":[{"price":12}],"invalidation":8,
+               "duration_reference":None,"pattern":"推动浪进行中","radius":2,"structural_boundary":8},
+              {"active_leg":"C","forecast_direction":"up","points":[{"date":cutoff}],
+               "known_from":cutoff,"targets":[{"price":13}],"invalidation":8,
+               "duration_reference":None,"pattern":"平台 C 浪候选","radius":2,"structural_boundary":8}]
+    result=build_forecast(payload,{"day":active},None,[],include_gann=False)
+    assert result["elliott"][0]["targets"] == [12]
+    assert result["elliott"][0]["scope"] == "structure_watch"
+    assert result["selected"]["elliott"] is None
+    assert "elliott" not in result["agreement"]["directions"]
+    assert result["joint_paths"][0]["status"] == "partial_evidence"
+    assert build_forecast(payload,{"day":active},None,[],include_gann=False,
+                          screen_only=True)["selected"]["elliott"] is None
+    assert build_forecast(payload,{"day":active[1:]},None,[],include_gann=False)["selected"]["elliott"]["targets"] == [13]

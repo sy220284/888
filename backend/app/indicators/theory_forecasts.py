@@ -14,6 +14,15 @@ from app.indicators.gann import gann_geometry, gann_swing_indicator, price_time_
 from app.indicators.gann_original import anniversaries, price_divisions
 
 
+def _joint_price_evidence(direction, chan, gann, price_overlaps):
+    """Time-window overlap is context only and never ratifies a forecast."""
+    if any(item and item["direction"] != direction for item in (chan, gann)):
+        return "conflict"
+    confirmed_chan = bool(chan and chan["scope"].startswith("conditional_f1_"))
+    confirmed_gann = bool(gann and gann["method"].endswith("_structural_break_direction"))
+    return "conditional_confluence" if confirmed_chan and confirmed_gann and price_overlaps else "partial_evidence"
+
+
 def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=(),swing_states=None,include_gann=True,screen_only=False):
     bars=payload["bars"]
     period=payload["period"]
@@ -101,6 +110,11 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
         if candidate and candidate["targets"]:
             wave={**candidate,"pattern":item["pattern"],"radius":item["radius"],
                           "points":item["points"],"structural_boundary":item["structural_boundary"]}
+            if item["pattern"] == "推动浪进行中":
+                # Archive replay showed an adverse target-vs-invalidation
+                # balance in both annual time splits. Keep its geometry
+                # visible, but withhold the automatic directional vote.
+                wave.update(scope="structure_watch", decision_status="observation_only")
             if item.get("extension_targets"):
                 wave["extension_targets"]=item["extension_targets"]
             waves.append(wave)
@@ -142,7 +156,9 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
                 gs.append(item)
     # Do not manufacture agreement by converting level-only geometry to a
     # directional vote. Preserve individual directions and conflicts.
-    selected={"chan":candidates[0] if candidates else None,"elliott":waves[0] if waves else None,"gann":gs[0] if gs else None}
+    # Do not silently replace a withheld first choice with a lower-ranked one.
+    wave_primary = waves[0] if waves and waves[0]["scope"] != "structure_watch" else None
+    selected={"chan":candidates[0] if candidates else None,"elliott":wave_primary,"gann":gs[0] if gs else None}
     directions={name:item["direction"] for name,item in selected.items() if item}
     votes=list(directions.values())
     verdict="unanimous" if len(votes)==3 and len(set(votes))==1 else "conflict" if len(set(votes))>1 else "partial_agreement" if len(votes)>=2 else "insufficient"
@@ -185,7 +201,8 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
     def add_time(method,axis,target,source_anchor,confirmed,profile):
         if target and target[:10]>cutoff[:10] and confirmed[:10]<=cutoff[:10]:
             timing.append({"method":method,"axis":axis,"date":target,"anchor_date":source_anchor,
-                           "evidence_known_at":confirmed,"observed_at":cutoff,"anchor_profile":profile})
+                           "evidence_known_at":confirmed,"observed_at":cutoff,"anchor_profile":profile,
+                           "scope":"observation_only"})
     for profile,g in anchor_geometries:
         anchor=g["anchor"]
         known=anchor.get("confirmed_at") or cutoff
@@ -235,11 +252,14 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
         def alignment(name):
             return "unknown" if selected[name] is None else "aligned" if selected[name]["direction"]==direction else "conflict"
         ca,ga=alignment("chan"),alignment("gann")
+        status = _joint_price_evidence(direction, selected["chan"], selected["gann"], overlaps)
+        if wave["scope"] == "structure_watch" and status == "conditional_confluence":
+            status = "partial_evidence"
         joint_paths.append({"direction":direction,"method":wave["method"],"anchor_date":wave["anchor_date"],
                             "target":target,"invalidation":wave["invalidation"],"chan_alignment":ca,"gann_alignment":ga,
                             "price_overlaps":overlaps[:12],"time_overlaps":time_overlaps[:12],
-                            "status":"conflict" if "conflict" in (ca,ga) else
-                            "conditional_confluence" if ca==ga=="aligned" and overlaps and time_overlaps else "partial_evidence"})
+                            "time_scope":"observation_only",
+                            "status":status})
     return {"version":"forward-evidence-v1","status":"available","observed_at":observed_at,"origin_date":origin["date"],
             "origin_close":close,"period":period,"scope":"conditional_hypotheses_not_calibrated_probability",
             "chan":candidates[:12],"elliott":waves[:12],"gann":gs,"gann_geometry":geometry,"gann_time":timing,

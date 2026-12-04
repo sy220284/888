@@ -259,3 +259,34 @@ def govern_scenarios(records, personalities=None):
         })
     return {"version": "wave-governance-v1", "basis": "framework_5_3_three_key",
             "groups": result}
+
+
+
+def projection_coverage(governance, active, origin_close):
+    """Separate structural ranking from comparable forward projections."""
+    def key(identity):
+        return identity["pattern"], tuple(identity["points"])
+
+    by_key = {}
+    for row in active:
+        direction = row["forecast_direction"]
+        if direction not in ("up", "down") or row["invalidation"] is None:
+            continue
+        d = 1 if direction == "up" else -1
+        targets = sorted(d * (target["price"] - origin_close) for target in row["targets"]
+                         if d * (target["price"] - origin_close) > 0)
+        risk = d * (origin_close - row["invalidation"])
+        if targets and risk > 0:
+            by_key[(row["pattern"], tuple(pt["date"] for pt in row["points"]))] = (direction, targets[0], risk)
+    counts = dict(groups=0, structural_candidates=0, projectable=0, comparable_groups=0)
+    for group in governance["groups"]:
+        counts["groups"] += 1
+        entries = [key(row["identity"]) for row in group["ranking"]]
+        counts["structural_candidates"] += len(entries)
+        counts["projectable"] += sum(entry in by_key for entry in entries)
+        lead = by_key.get(key(group["primary"])) if group["primary"] else None
+        if lead and any(other != key(group["primary"]) and candidate[0] == lead[0]
+                        and all(.8 <= b/a <= 1.25 for a,b in zip(lead[1:], candidate[1:]))
+                        for other in entries if (candidate := by_key.get(other))):
+            counts["comparable_groups"] += 1
+    return counts

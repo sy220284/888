@@ -10,7 +10,7 @@ from app.indicators.theory_search_budget import SearchBudget
 from app.indicators.elliott_grammar import allowed_parent, flat_b_deep_enough, geometry, geometry_inputs, geometry_prepared, parse_wave_grammar, projected_wave5_respects_wave3, swing_price_pair
 from app.indicators.elliott_active import active_projection, fibonacci_time_windows
 from app.indicators.elliott_degree import describe_degree
-from app.indicators.elliott_governance import govern_scenarios
+from app.indicators.elliott_governance import govern_scenarios, projection_coverage
 from app.indicators.elliott_guidelines import classic_channel_evidence, guideline_score, project_channels
 from app.indicators.wavecycle_targets import calculate
 from app.indicators.theory_compute import price_axis
@@ -777,6 +777,7 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
     finest = fine_by_radius.get(1) or []
     return {"recognition":historical,"active":active[:24],"active_eligible":len(active),
             "governance":governance,
+            "projection_coverage":projection_coverage(governance, active[:24], bars[-1]["close"] if bars else 0),
             "fib_time_windows":fibonacci_time_windows(bars, finest[-1].index if finest else -1),
             "active_search_quota":3,
             "subdivision_search":{"budget":budget.limit,"spent":budget.spent,"exhausted":budget.exhausted}}

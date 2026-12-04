@@ -655,6 +655,21 @@ def _analyze_three_theories(
         projection=_screen_projection if screen_only else None) if period != "minute" else calculate(), ttl_s=300))
 
 
+def point_readiness(f1):
+    """Diagnose where the confirmed ancestry ended without loosening a rule."""
+    levels = f1.get("levels") or []
+    eligible = [row for row in levels if len(row["movements"]) >= 3]
+    chains = [row["next_level_points"] for row in eligible if row.get("next_level_points") is not None]
+    counts = {kind: sum(len(chain[kind]) for chain in chains)
+              for kind in ("first_points", "second_points", "third_points")}
+    reason = ("confirmed_points" if any(counts.values()) else
+              "chain_unconfirmed" if eligible else "insufficient_completed_units" if levels else
+              "no_completed_base_movement")
+    return {"status": reason, "source_status": f1.get("status"), "completed_base_units": len(levels[0]["movements"]) if levels else 0,
+            "eligible_levels": len(eligible),
+            "unresolved_moves": sum(len(chain.get("unresolved_move_ids", ())) for chain in chains), **counts}
+
+
 def _calculate_chan(repo, symbol, period, end, bi_standard, price_basis, prepared,
                     rows, bars, daily_coverage, screen_only):
     inputs = _chan_inputs(rows)
@@ -690,7 +705,7 @@ def _calculate_chan(repo, symbol, period, end, bi_standard, price_basis, prepare
         origin_limit = "minute_session"
     else:
         origin_limit = "missing_session" if f1_coverage["missing_count"] else "archive_start"
-    chan["f1"] = {**f1, "observed_bars": len(f1_inputs),
+    chan["f1"] = {**f1, "point_readiness":point_readiness(f1), "observed_bars": len(f1_inputs),
                   "first_observed_at": f1_inputs[0]["dt"].isoformat(),
                   "last_observed_at": f1_inputs[-1]["dt"].isoformat(),
                   "origin_limit": origin_limit, "calendar_prefix_unverified": f1_coverage["calendar_prefix_unverified"]}
@@ -818,6 +833,8 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
                 period=target),
                 intraday, _content_digest(suffix), lane.limit, target)
             period_counts[target], active_counts[target] = scenarios["recognition"], scenarios["active"]
+            if target == period:
+                payload["elliott_projection_coverage"] = scenarios.get("projection_coverage")
             if "subdivision_search" in scenarios:
                 report = scenarios["subdivision_search"]
                 lane.record(report["spent"], report["exhausted"])

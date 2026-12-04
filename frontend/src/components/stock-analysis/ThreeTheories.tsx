@@ -50,12 +50,13 @@ function geometryName(method:string) {
 }
 function ForecastRow({row}: {row:TheoryForecastCandidate}) {
   return <div className="rounded-md border border-border/60 p-2 space-y-1">
-    <p className="font-medium">{row.pattern ?? methodName(row.method)} · {row.direction==='up'?'向上':'向下'}</p>
+    <p className="font-medium">{row.pattern ?? methodName(row.method)} · {row.direction==='up'?'向上':'向下'}{row.scope==='structure_watch'?'情景':''}</p>
     <p className="text-muted">锚点 {row.anchor_date} · 证据确认 {row.evidence_known_at}</p>
     <p>目标 {row.targets.length?row.targets.slice(0,4).map(formatPrice).join(' / '):'未给出价格目标'} · 失效/重数边界 {formatPrice(row.invalidation)}</p>
     {row.structural_boundary!=null && <p>结构限制 {formatPrice(row.structural_boundary)}</p>}
     {row.duration_reference && <p>时长参考：剩余 {row.duration_reference.min_remaining_bars}–{row.duration_reference.max_remaining_bars} 根（浪间比例指引）</p>}
     {row.scope==='continuation_proxy' && <p className="text-muted">仅方向延续参考</p>}
+    {row.scope==='structure_watch' && <p className="text-muted">仅观察该结构与投射，暂不自动给出方向。</p>}
   </div>
 }
 function ForecastPanel({forecast,tab,joint}:{forecast:TheoryForecast;tab:Tab;joint:boolean}) {
@@ -65,12 +66,14 @@ function ForecastPanel({forecast,tab,joint}:{forecast:TheoryForecast;tab:Tab;joi
     <header className="flex flex-wrap items-center justify-between gap-1"><h3 className="font-medium text-sm">当前走势条件研判</h3>{joint && <span className="text-muted">{status[forecast.agreement.status]??'待证'}</span>}</header>
     <p className="text-muted">观察 {forecast.origin_date} · 现价 {formatPrice(forecast.origin_close)} · 历史形态与当前候选独立；规则得分未经概率校准。</p>
     {joint && <dl className="grid grid-cols-3 gap-2">{(Object.keys(tabs) as Tab[]).map(key=><div key={key}><dt className="text-muted">{tabs[key]}</dt><dd>{forecast.selected[key]?forecast.selected[key]!.direction==='up'?'向上':'向下':'证据不足'}</dd></div>)}</dl>}
-    {forecast.selected[tab] ? <ForecastRow row={forecast.selected[tab]!}/> : <p className="text-muted">当前周期无符合条件的预测候选。</p>}
+    {forecast.selected[tab] ? <ForecastRow row={forecast.selected[tab]!}/>
+      : tab==='elliott'&&forecast.elliott[0]?.scope==='structure_watch' ? <ForecastRow row={forecast.elliott[0]}/>
+      : <p className="text-muted">当前周期无符合条件的预测候选。</p>}
     {forecast[tab].length>1 && <details className="space-y-2"><summary>备选证据（{forecast[tab].length-1}）</summary>{forecast[tab].slice(1).map((row,i)=><ForecastRow key={row.method+row.anchor_date+i} row={row}/>)}</details>}
     {tab==='gann' && <>
       {forecast.gann_geometry.length>0 && <details className="space-y-1"><summary>各锚点独立价格参考（{forecast.gann_geometry.length}）</summary>{forecast.gann_geometry.map((row,i)=><p key={row.method+i}>{geometryName(row.method)} · {row.direction==='up'?'上方':'下方'} {row.targets.slice(0,3).map(formatPrice).join(' / ')}</p>)}</details>}
-      {forecast.gann_time.length>0 && <details className="space-y-1"><summary>未来时间窗口（{forecast.gann_time.length}）</summary>{forecast.gann_time.map((row,i)=><p key={row.method+row.date+i}>{methodName(row.method)} · {row.axis==='calendar_date'?'自然日':'交易日'} {row.date} · 锚点 {row.anchor_date}</p>)}</details>}
-      <p className="text-muted">几何价位为独立参考；不把触位等同于趋势预测成功。</p>
+      {forecast.gann_time.length>0 && <details className="space-y-1"><summary>未来时间观察窗口（{forecast.gann_time.length}）</summary>{forecast.gann_time.map((row,i)=><p key={row.method+row.date+i}>{methodName(row.method)} · {row.axis==='calendar_date'?'自然日':'交易日'} {row.date} · 锚点 {row.anchor_date}</p>)}</details>}
+      <p className="text-muted">价位与时间分开核对。时间窗仅供观察，不参与方向确认。</p>
     </>}
   </section>
 }
@@ -462,6 +465,15 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
   // 检查器「证据」页签：随当前理论页签切换的规则层证据。
   const evidencePane = <div className="space-y-3">
     {tab === 'chan' && <>
+      {chan?.f1?.point_readiness && <p className="text-xs text-muted">
+        高级别点位：{({ no_completed_base_movement:'尚无闭合走势', insufficient_completed_units:'闭合走势不足',
+          chain_unconfirmed:'点位链待确认', confirmed_points:'已有条件点位' } as Record<string,string>)[chan.f1.point_readiness.status]}
+        {chan.f1.point_readiness.source_status === 'confirmed_segment_revision' && ' · 先前线段被后续行情改写'}
+        {chan.f1.point_readiness.source_status === 'completed_movement_revision' && ' · 先前走势的范围发生改写'}
+        {chan.f1.point_readiness.source_status === 'segment_discontinuity' && ' · 已确认线段无法连续拼接'}
+        {' · '}已闭合 {chan.f1.point_readiness.completed_base_units} 段
+        {' · '}一/二/三类 {chan.f1.point_readiness.first_points}/{chan.f1.point_readiness.second_points}/{chan.f1.point_readiness.third_points}
+      </p>}
       <StrictChanEvidence key={symbol} symbol={symbol} />
       {chan?.auxiliary && <details className="space-y-2 text-xs text-muted">
         <summary className="cursor-pointer font-medium">原著辅助规则：均线、力度、缺口与 MACD</summary>
@@ -483,6 +495,10 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
       {!chan?.auxiliary && <p className="text-xs text-muted">辅助规则证据随缠论结构一并返回，当前截面暂无。</p>}
     </>}
     {tab === 'elliott' && <>
+      {data?.elliott_projection_coverage && <p className="text-xs text-muted">
+        结构候选 {data.elliott_projection_coverage.structural_candidates} 个 · 有效投射 {data.elliott_projection_coverage.projectable} 个
+        {' · '}主备可对照 {data.elliott_projection_coverage.comparable_groups} 组
+      </p>}
       {wave && wave.subdivision.length > 0 ? <details open>
         <summary className="cursor-pointer text-xs">子浪细分与逐层校验</summary>
         <WaveTree rows={wave.subdivision} />
