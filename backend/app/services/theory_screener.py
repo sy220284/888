@@ -53,6 +53,51 @@ def source_identity(repo,asset,cutoff,basis):
     return digest((code_version(),daily_health.revision(root,asset),tuple(identity(p) for p in [*sorted(files),*other])))
 
 
+class ScreenSnapshotError(ValueError):
+    pass
+
+
+def screen_proof(payload):
+    provenance = payload.get("provenance") or {}
+    return {k: provenance.get(k) for k in (
+        "algorithm_sha256", "input_bars_sha256", "raw_daily_sha256",
+        "nontrading_evidence_sha256", "visible_sessions_sha256",
+    )}
+
+
+def verified_screen_row(repo, task_id, symbol, *, cutoff, period, basis, standard):
+    snapshot = result(repo, task_id)
+    if not snapshot or not snapshot["complete"]:
+        raise ScreenSnapshotError("扫描结果已过期或尚未发布，请重新扫描")
+    settings = snapshot["settings"]
+    if (not settings or cutoff is None or (cutoff.isoformat(), period, basis, standard)
+            != (snapshot["as_of"], settings["period"], settings["price_basis"], settings["bi_standard"])):
+        raise ScreenSnapshotError("当前图表口径与选股扫描截面不一致，请重新打开扫描结果")
+    row = next((r for r in snapshot["rows"] if r["symbol"] == symbol), None)
+    if (row is None or repo.resolve_asset_type(symbol) != settings["asset_type"]
+            or not row.get("chart_proof") or not all(row["chart_proof"].values())):
+        raise ScreenSnapshotError("扫描记录没有可核对的图表依据，请重新扫描")
+    check_screen_source(repo, snapshot, cutoff)
+    return snapshot, row
+
+
+def check_screen_source(repo, snapshot, cutoff):
+    settings = snapshot["settings"]
+    try:
+        current = source_identity(repo, settings["asset_type"], cutoff, settings["price_basis"])
+    except ValueError as exc:
+        raise ScreenSnapshotError("扫描行情版本已不可核验，请重新扫描") from exc
+    if current != snapshot["source_version"]:
+        raise ScreenSnapshotError("扫描行情版本已变化，请重新扫描或显式重算")
+
+
+def check_screen_chart(repo, snapshot, row, cutoff, payload):
+    if screen_proof(payload) != row["chart_proof"]:
+        raise ScreenSnapshotError("图表来源与选股扫描记录不一致，请重新扫描或显式重算")
+    check_screen_source(repo, snapshot, cutoff)
+
+
+
 def screen_row(payload,cutoff):
     summary=payload if payload.get("section")=="screen" else theory_response_section(payload,"summary")
     row={"symbol":payload["symbol"],"period":payload["period"],
@@ -63,6 +108,9 @@ def screen_row(payload,cutoff):
          "cross_status":summary["overview"]["cross_status"]}
     for theory in ("chan","elliott","gann"):
         row[theory]=direction_value(payload,theory,cutoff)
+    proof = screen_proof(payload)
+    if all(proof.values()):
+        row["chart_proof"] = proof
     return row
 
 
@@ -94,6 +142,8 @@ def submit(repo,request,on_submit):
          request.bi_standard,tuple(observed),tuple(absent),version)
     chunks=[observed[i:i+CHUNK_SIZE] for i in range(0,len(observed),CHUNK_SIZE)]
     ids=[str(i) for i in range(len(chunks))]
+    settings = {"asset_type": asset, "period": request.period, "price_basis": request.price_basis,
+                "bi_standard": request.bi_standard}
     def job(handle):
         # Verify before reading, then stage all rows and verify again before
         # publication. A mid-run revision must never release mixed-version
@@ -125,7 +175,8 @@ def submit(repo,request,on_submit):
                 handle.fail("扫描已取消",status_code=409)
                 return
             staged[sid]={"as_of":cutoff.isoformat(),"total":total,
-                         "rows":rows,"errors":errors,"absent":absent if sid=="0" else [],"source_version":version}
+                         "rows":rows,"errors":errors,"absent":absent if sid=="0" else [],"source_version":version,
+                         "settings":settings}
             processed+=len(symbols)
             handle.set_progress(processed,total)
         if handle.cancel_requested():
@@ -150,6 +201,7 @@ def result(repo,task_id):
             "total":chunks[0]["total"] if chunks else progress.get("total"),
             "processed":progress.get("processed",0),
             "source_version":chunks[0]["source_version"] if chunks else None,
+            "settings":chunks[0].get("settings") if chunks else None,
             "rows":[row for chunk in chunks for row in chunk["rows"]],
             "errors":{symbol:error for chunk in chunks for symbol,error in chunk["errors"].items()},
             "absent":[symbol for chunk in chunks for symbol in chunk["absent"]],

@@ -26,7 +26,7 @@ from app.indicators.chan_strokes import BiStandard
 from app.indicators.gann_original import calibrated_chart_cell, calibrated_chart_price, fit_chart_grid
 from app.indicators.levels import compute_levels, summarize_levels
 from app.market_time import cn_now, cn_today
-from app.services import stock_reports
+from app.services import stock_reports, theory_screener
 from app.services.ndjson_heartbeat import with_heartbeat
 from app.services.stock_analyzer import analyze_stock_stream
 from app.services.three_theories import Period, analyze_three_theories, theory_response_section
@@ -169,6 +169,7 @@ def get_theories(
     session_count: int = Query(10, ge=1, le=20),
     section: Literal["all", "summary", "chan", "elliott", "gann"] = "all",
     detail_only: bool = False,
+    screen_task: str | None = Query(None, min_length=1, max_length=128),
 ):
     if minutes not in (1, 5, 15, 30, 60):
         raise HTTPException(422, "分钟周期须为 1、5、15、30 或 60")
@@ -177,14 +178,26 @@ def get_theories(
     theory = section if detail_only and section in ("chan", "elliott", "gann") else None
     if detail_only and theory is None:
         raise HTTPException(422, "单理论详情须选择缠论、波浪或江恩")
+    repo = request.app.state.repo
     try:
+        snapshot = row = None
+        if screen_task is not None:
+            if anchor is not None or price_per_bar is not None or verify_intraday:
+                raise theory_screener.ScreenSnapshotError("选股截面核对不可更改图表计算条件")
+            snapshot, row = theory_screener.verified_screen_row(
+                repo, screen_task, symbol, cutoff=as_of, period=period, basis=price_basis, standard=bi_standard,
+            )
         payload = analyze_three_theories(
-            request.app.state.repo, symbol, period, cn_now(), as_of=as_of,
+            repo, symbol, period, cn_now(), as_of=as_of,
             anchor=anchor, side=anchor_side, unit=price_per_bar, bi_standard=bi_standard,
             price_basis=price_basis, verify_intraday=verify_intraday,
             minutes=minutes, session_count=session_count, theory=theory,
         )
+        if snapshot is not None:
+            theory_screener.check_screen_chart(repo, snapshot, row, as_of, payload)
         return theory_response_section(payload, section)
+    except theory_screener.ScreenSnapshotError as exc:
+        raise HTTPException(409, str(exc)) from exc
     except WorkBusyError as exc:
         raise HTTPException(503, str(exc), headers={"Retry-After": "1"}) from exc
     except ValueError as exc:

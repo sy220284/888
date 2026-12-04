@@ -181,9 +181,8 @@ def execute_theory_scan(store,locked,directory,observer):
             mapping={instrument.symbol:instrument for instrument in spec.instruments}
             cutoff_records=[]
             yielded=set()
-            def record_failure(record,cutoff=cutoff):
+            def record_failure(record):
                 cutoff_records.append(record)
-                scan_errors.append({**record.as_dict(),"cutoff":cutoff.isoformat()})
             for symbol,period,payload in analyze_market(repo,tuple(mapping),spec.periods,
                     datetime.combine(cutoff,CLOSE_READY,CN_TZ),cutoff,
                     bi_standard=spec.bi_standard,price_basis=spec.price_basis,cancelled=observer.cancelled,
@@ -204,12 +203,10 @@ def execute_theory_scan(store,locked,directory,observer):
                     eligible.append(count)
                 payload["strategy_input_evidence"]={"eligible":not reasons,"reasons":sorted(reasons)}
                 history_key=(instrument.instrument_id,period)
-                scan_bars = payload.get("bars") or []
-                observed_range = (scan_bars[-1]["low"], scan_bars[-1]["high"]) if scan_bars else None
-                wave = observe_wave_lifecycle(payload, wave_history.get(history_key),
-                                              observed_range=observed_range)
+                wave = observe_wave_lifecycle(payload, wave_history.get(history_key))
                 wave_history[history_key] = wave
-                payload["elliott_lifecycle"] = wave
+                payload["elliott_lifecycle"] = {k: v for k, v in wave.items()
+                                                  if k not in ("tracking", "last_bar")}
                 path=f"evidence/{count:06d}.json"
                 write(path,payload)
                 summary=theory_response_section(payload,"summary")
@@ -229,15 +226,17 @@ def execute_theory_scan(store,locked,directory,observer):
             # an observation above, or a recorded per-symbol failure explains
             # its absence. An unexplained gap means the batch dropped work
             # silently and the scan must fail rather than publish around it.
-            records_by_symbol={record.symbol:record for record in cutoff_records}
+            records_by_cell={(record.symbol, record.period):record for record in cutoff_records}
             for instrument in spec.instruments:
                 for period in spec.periods:
                     if (instrument.symbol,period) in yielded:
                         continue
-                    record=records_by_symbol.get(instrument.symbol)
+                    record=(records_by_cell.get((instrument.symbol, period))
+                            or records_by_cell.get((instrument.symbol, None)))
                     if record is None:
                         raise JobError("DATA_CONFLICT",
                             f"{cutoff} {instrument.symbol} {period} 未产出结果且无失败记录")
+                    scan_errors.append({**record.as_dict(), "cutoff": cutoff.isoformat(), "period": period})
                     failures.append(TheoryScanFailure(
                         instrument_id=instrument.instrument_id,cutoff=cutoff,period=period,
                         kind=record.kind,error=record.message))

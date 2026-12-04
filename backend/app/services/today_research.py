@@ -9,6 +9,7 @@ from contextlib import closing
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 
 from tivelo_market_cn.presets import compile_calendar, installed_calendar_presets
@@ -112,6 +113,7 @@ def _connect(root: Path):
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path, timeout=5)
     try:
+        conn.execute("PRAGMA foreign_keys = ON")
         conn.execute(
             "CREATE TABLE IF NOT EXISTS observations "
             "(id TEXT PRIMARY KEY, payload TEXT UNIQUE NOT NULL)"
@@ -165,6 +167,69 @@ def save(
         stamp = created_at.isoformat() if created_at is not None else None
         conn.execute("INSERT INTO observations (id,payload,created_at) VALUES (?,?,?)", (key, payload, stamp))
         return {"id": key, **item, **({"created_at": stamp} if stamp else {})}
+
+
+def evaluate_observations(root, items, prices, now):
+    """Freeze first observed outcomes and append subsequent close revisions atomically."""
+    closed = closed_through(now)
+    output = []
+    pending = []
+    for item in items:
+        due = date.fromisoformat(item["due"])
+        close = prices.get((item["symbol"], due))
+        latest = evaluate(item, close, closed)
+        row = {**item, **latest}
+        output.append(row)
+        if item.get("kind") != "theory_close_before_open_v1":
+            continue
+        if item.get("verification_policy") != "freeze_first_raw_close_v1":
+            row.update(verification_state="legacy_unrecorded")
+            if latest["status"] in ("hit", "miss"):
+                row.update(status="unrecorded", observed_close=None,
+                           current_recalculation=latest)
+            continue
+        pending.append((row, latest, due))
+    if not pending:
+        return output
+    with closing(_connect(root)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("""CREATE TABLE IF NOT EXISTS observation_verification (
+            observation_id TEXT NOT NULL REFERENCES observations(id) ON DELETE CASCADE,
+            sequence INTEGER NOT NULL, checked_at TEXT NOT NULL, price_sha256 TEXT NOT NULL,
+            observed_close REAL NOT NULL, status TEXT NOT NULL,
+            PRIMARY KEY(observation_id, sequence))""")
+        for row, latest, due in pending:
+            key = row["id"]
+            first = conn.execute(
+                "SELECT sequence,checked_at,price_sha256,observed_close,status FROM observation_verification "
+                "WHERE observation_id=? ORDER BY sequence LIMIT 1", (key,),
+            ).fetchone()
+            last = conn.execute(
+                "SELECT sequence,checked_at,price_sha256,observed_close,status FROM observation_verification "
+                "WHERE observation_id=? ORDER BY sequence DESC LIMIT 1", (key,),
+            ).fetchone()
+            if latest["status"] in ("hit", "miss") and conn.execute(
+                "SELECT 1 FROM observations WHERE id=?", (key,),
+            ).fetchone():
+                close = latest["observed_close"]
+                evidence = json.dumps(["raw_daily_close_v1", row["symbol"], due.isoformat(), close],
+                                      separators=(",", ":"), allow_nan=False).encode()
+                digest = sha256(evidence).hexdigest()
+                if last is None or (last[2] != digest and datetime.fromisoformat(last[1]) <= now):
+                    entry = (last[0] + 1 if last else 1, now.isoformat(), digest, close, latest["status"])
+                    conn.execute("INSERT INTO observation_verification VALUES (?,?,?,?,?,?)", (key, *entry))
+                    first = first or entry
+                    last = entry
+            if first is None:
+                row["verification_state"] = "awaiting_verification"
+                continue
+            def disclose(entry):
+                seq, stamp, digest, value, status = entry
+                return {"sequence": seq, "checked_at": stamp, "price_sha256": digest,
+                        "observed_close": value, "status": status}
+            row.update(status=first[4], observed_close=first[3], verification_state="frozen",
+                       verification=disclose(first), latest_revision=disclose(last) if last[0] > 1 else None)
+    return output
 
 
 def delete(root: Path, key: str) -> bool:

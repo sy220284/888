@@ -10,7 +10,7 @@ const button = 'rounded-btn border border-border px-3 py-1.5 text-sm hover:bg-el
 const panel = 'rounded-lg border border-border bg-surface p-4'
 const formatPrice = (value: number | null) => value == null ? '—' : value.toFixed(2)
 const formatPct = (value: number | null) => value == null ? '—' : `${value > 0 ? '+' : ''}${value.toFixed(2)}%`
-const labels = { pending: '待收盘', missing: '验证日缺数据', hit: '已触发', miss: '未触发' }
+const labels = { pending: '待收盘', missing: '验证日缺数据', hit: '已触发', miss: '未触发', unrecorded: '首次验证未留档' }
 const label = { above: '收盘 ≥', below: '收盘 ≤' }
 
 export default function TodayResearch() {
@@ -120,6 +120,9 @@ export default function TodayResearch() {
                   <Link className="underline" to={`/stock-analysis?symbol=${encodeURIComponent(item.symbol)}&view=theories&theory=${item.evidence.theory}&period=${item.evidence.period}&basis=raw&as_of=${item.as_of}`}>按该日期重新计算图表</Link>
                 </details>}
                 <p className="mt-1 break-words text-xs text-secondary">验证日 {item.due} · {labels[item.status]}{item.observed_close == null ? '' : ` · 收盘 ${formatPrice(item.observed_close)}`}{item.note ? ` · ${item.note}` : ''}</p>
+                {item.verification && <p className="text-xs text-muted">首次核验 {item.verification.checked_at.slice(0, 16).replace('T', ' ')}</p>}
+                {item.latest_revision && <p className="text-xs text-muted">行情修订 · {labels[item.latest_revision.status]} · 收盘 {formatPrice(item.latest_revision.observed_close)}</p>}
+                {item.current_recalculation && <p className="text-xs text-muted">按当前行情重算 · {labels[item.current_recalculation.status]} · 收盘 {formatPrice(item.current_recalculation.observed_close)}</p>}
               </div>
               {removing === item.id ? <>
                 <button type="button" className={button} disabled={remove.isPending} onClick={() => remove.mutate(item.id)}>确认移除</button>

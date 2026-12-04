@@ -254,6 +254,7 @@ export type TheoryPeriod = 'day' | 'week' | 'month' | 'minute'
 export interface TheoryRequest {
   section?: 'all' | 'summary' | 'chan' | 'elliott' | 'gann'
   detail_only?: boolean
+  screen_task?: string
   period: TheoryPeriod
   minutes?: 1 | 5 | 15 | 30 | 60
   session_count?: number
@@ -3235,11 +3236,21 @@ export interface ResearchObservationInput {
     input_bars_sha256: string; raw_daily_sha256: string; visible_sessions_sha256: string }
 }
 
+interface ResearchVerification {
+  sequence: number
+  checked_at: string
+  price_sha256: string
+  status: 'hit' | 'miss'
+  observed_close: number
+}
 interface ResearchObservation extends ResearchObservationInput {
   id: string
   due: string
   anchor_close: number
-  status: 'pending' | 'missing' | 'hit' | 'miss'
+  status: 'pending' | 'missing' | 'hit' | 'miss' | 'unrecorded'
+  verification?: ResearchVerification
+  latest_revision?: ResearchVerification | null
+  current_recalculation?: Pick<ResearchVerification, 'status' | 'observed_close'>
   observed_close: number | null
   created_at?: string
   kind?: 'theory_close_before_open_v1'
@@ -4246,6 +4257,7 @@ export const api = {
   theoryScreenResult: (taskId:string) => request<{
     task_id:string; as_of:string|null; total:number|null; processed?:number; source_version?:string|null; done:boolean; complete:boolean; error:string|null;
     rows:{symbol:string;period:string;latest_bar:string|null;coverage:string;calendar_prefix_unverified:boolean;quarantined_closed_day_count?:number;f1_count:number;elliott_count:number;cross_status:string|null;chan:number|null;elliott:number|null;gann:number|null}[];
+    settings?: { asset_type: 'stock' | 'etf'; period: 'day' | 'week' | 'month'; price_basis: 'raw' | 'qfq' | 'hfq'; bi_standard: '81' | '106' | '2007-09-18' } | null;
     errors:Record<string,string>;absent:string[]
   }>(`/api/screener/theory-screen/${encodeURIComponent(taskId)}`),
   screenerRunPreset: (strategy_id: string, pool?: string[], asOf?: string, extColumns?: string, assetType: 'stock' | 'etf' = 'stock', timeframe: '1d' | '1m' = '1d', ensure = false) =>

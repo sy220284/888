@@ -136,18 +136,29 @@ function CrossPeriodEvidence({ evidence }: { evidence: NonNullable<TheoryResult[
   </details>
 }
 
-export function ThreeTheories({ symbol }: { symbol: string }) {
+export interface TheoryScreenPreview {
+  taskId: string
+  options: Pick<TheoryRequest, 'period' | 'as_of' | 'price_basis' | 'bi_standard'>
+  theory: Tab
+}
+
+export function ThreeTheories({ symbol, screenPreview }: { symbol: string; screenPreview?: TheoryScreenPreview }) {
+  const [reconstructed, setReconstructed] = useState(false)
+  const locked = !!screenPreview
   const [tab, setTab] = useState<Tab>(() => {
+    if (screenPreview) return screenPreview.theory
     const value = new URLSearchParams(window.location.search).get('theory')
     return value === 'elliott' || value === 'gann' ? value : 'chan'
   })
-  const [options, setOptions] = useState<TheoryRequest>(() => {
+  const [options, setChartOptions] = useState<TheoryRequest>(() => {
+    if (screenPreview) return screenPreview.options
     const initial = new URLSearchParams(window.location.search)
     const period = initial.get('period'), basis = initial.get('basis'), cutoff = initial.get('as_of')
     return { period: period === 'week' || period === 'month' || period === 'minute' ? period : 'day',
       ...(basis === 'qfq' || basis === 'hfq' ? { price_basis: basis } : {}),
       ...(cutoff && /^\d{4}-\d{2}-\d{2}$/.test(cutoff) ? { as_of: cutoff } : {}) }
   })
+  const setOptions: typeof setChartOptions = value => { if (!locked) setChartOptions(value) }
   const [scenario, setScenario] = useState(0)
   const [joint, setJoint] = useState(false)
   const [anchorDraft, setAnchorDraft] = useState('')
@@ -156,7 +167,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
   const [anchorPicking, setAnchorPicking] = useState(false)
   useEffect(() => {
     const url = new URL(window.location.href)
-    if (url.pathname !== '/stock-analysis') return
+    if (locked || url.pathname !== '/stock-analysis') return
     url.searchParams.set('symbol', symbol)
     url.searchParams.set('theory', tab)
     url.searchParams.set('period', options.period)
@@ -164,14 +175,15 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
     if (options.as_of) url.searchParams.set('as_of', options.as_of)
     else url.searchParams.delete('as_of')
     window.history.replaceState(window.history.state, '', url)
-  }, [symbol, tab, options.period, options.price_basis, options.as_of])
-  const request = { ...options, section: tab, detail_only: !joint }
+  }, [locked, symbol, tab, options.period, options.price_basis, options.as_of])
+  const request = { ...options, section: tab, detail_only: !joint,
+    ...(screenPreview && !reconstructed ? { screen_task: screenPreview.taskId } : {}) }
   const result = useQuery({
     queryKey: QK.stockTheories(symbol, request),
     queryFn: ({ signal }) => api.stockTheories(symbol, request, signal),
-    staleTime: 60_000,
+    staleTime: screenPreview && !reconstructed ? 0 : 60_000,
   })
-  const data = result.data
+  const data = locked && result.isError ? undefined : result.data
   const client = useQueryClient()
   const observation = useMutation({
     mutationFn: api.createResearchObservation,
@@ -262,6 +274,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
   }, [data, tab, wave, gann])
 
   function changeWindow(period: TheoryPeriod, asOf: string) {
+    if (locked) return
     setScenario(0)
     setAnchorDraft('')
     setAnchorPicking(false)
@@ -274,19 +287,20 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
         <h2 className="text-sm font-semibold">三理论分析</h2>
         <div className="flex flex-wrap gap-3">
           <label className={labelClass}>周期
-            <select className={inputClass} value={options.period} onChange={e => changeWindow(e.target.value as TheoryPeriod, options.as_of ?? '')}>
+            <select disabled={locked} className={inputClass} value={options.period} onChange={e => changeWindow(e.target.value as TheoryPeriod, options.as_of ?? '')}>
               {Object.entries(periods).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
             </select>
           </label>
           {options.period === "minute" && <><label className={labelClass}>分钟周期<select className={inputClass} value={options.minutes ?? 5} onChange={e => {setScenario(0); setOptions(old => ({...old, minutes:Number(e.target.value) as 1 | 5 | 15 | 30 | 60}));}}>{[1,5,15,30,60].map(n => <option key={n} value={n}>{n}分钟</option>)}</select></label><label className={labelClass}>回看交易日<select className={inputClass} value={options.session_count ?? 10} onChange={e => {setScenario(0); setOptions(old => ({...old, session_count:Number(e.target.value)}));}}>{[1,5,10,20].map(n => <option key={n} value={n}>{n}日</option>)}</select></label></>}
-          <label className={labelClass}>价格口径<select className={inputClass} value={options.price_basis ?? "raw"} onChange={e => {setScenario(0); setOptions(old => ({...old, price_basis:e.target.value as "raw" | "qfq" | "hfq", anchor:undefined, anchor_side:undefined, price_per_bar:undefined}));}}><option value="raw">不复权</option><option value="qfq">前复权</option><option value="hfq">后复权</option></select></label>
+          <label className={labelClass}>价格口径<select disabled={locked} className={inputClass} value={options.price_basis ?? "raw"} onChange={e => {setScenario(0); setOptions(old => ({...old, price_basis:e.target.value as "raw" | "qfq" | "hfq", anchor:undefined, anchor_side:undefined, price_per_bar:undefined}));}}><option value="raw">不复权</option><option value="qfq">前复权</option><option value="hfq">后复权</option></select></label>
           <label className={labelClass}>回放日期
-            <input className={inputClass} type="date" value={options.as_of ?? ''} onChange={e => changeWindow(options.period, e.target.value)} />
+            <input disabled={locked} className={inputClass} type="date" value={options.as_of ?? ''} onChange={e => changeWindow(options.period, e.target.value)} />
           </label>
-          {options.as_of && <button className={buttonClass} onClick={() => changeWindow(options.period, '')}>回到最新</button>}
+          {!locked && options.as_of && <button className={buttonClass} onClick={() => changeWindow(options.period, '')}>回到最新</button>}
         </div>
       </div>
       <div className="space-y-3 px-4 py-3">
+        {screenPreview && <p className="text-xs text-muted">{reconstructed ? '同一日期重新计算 · 结果可能与原扫描不同' : '选股截面 · 按原扫描口径核对'}</p>}
         <div className="flex flex-wrap gap-2" aria-label="选择理论">
           {(Object.keys(tabs) as Tab[]).map(key => (
             <button key={key} aria-pressed={key === tab} className={`${buttonClass} ${key === tab ? 'bg-sky-400/15 text-sky-300' : 'text-muted'}`}
@@ -296,6 +310,8 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
         {result.isPending && <p role="status" className="py-10 text-sm text-muted">正在计算行情结构…</p>}
         {result.isError && <div role="alert" className="flex gap-3 text-sm text-muted">
           {result.error.message}
+          {locked && !reconstructed && /扫描|截面/.test(result.error.message) &&
+            <button type="button" className={buttonClass} onClick={() => setReconstructed(true)}>按原日期重新计算</button>}
           {/复权因子|档案/.test(result.error.message) && <a className={buttonClass} href="/data">前往数据页补齐复权因子</a>}
           {options.anchor && <button className={buttonClass} onClick={() => changeWindow(options.period, options.as_of ?? '')}>清除锚点</button>}<button className={buttonClass} onClick={() => result.refetch()}>重试</button>
         </div>}
@@ -323,7 +339,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
           <FinancialPlot scope={`${symbol}-historical-preview-${data.historical_preview.as_of}`} series={[{ id: 'preview-price', type: 'Candlestick', pane: 0,
             data: data.historical_preview.bars.map(row => ({ time: chartTime(row.date, false), open: row.open, high: row.high, low: row.low, close: row.close })) }]}
             height={320} paneHeights={[320]} mainTimeAxis visibleBars={90} />
-          <button className={buttonClass} onClick={() => changeWindow(options.period, data.historical_preview!.as_of)}>按该日重新分析</button>
+          {!locked && <button className={buttonClass} onClick={() => changeWindow(options.period, data.historical_preview!.as_of)}>按该日重新分析</button>}
         </div>}
         {data?.bars.length === 0 && !data.historical_preview && <p className="py-8 text-sm text-muted">截止当日没有可用的完整已收盘行情，请同步对应周期数据或调整回放日期。</p>}
         {tab === 'chan' && <StrictChanEvidence key={symbol} symbol={symbol} />}
@@ -388,7 +404,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
           {tab === 'chan' && chan && <div className="space-y-3 text-sm">
             <label className={labelClass}>成笔标准
               <select className={inputClass} value={options.bi_standard ?? '81'}
-                onChange={e => setOptions(old => ({ ...old, bi_standard: e.target.value as '81' | '106' | '2007-09-18' }))}>
+                disabled={locked} onChange={e => setOptions(old => ({ ...old, bi_standard: e.target.value as '81' | '106' | '2007-09-18' }))}>
                 <option value="81">第 81 课</option><option value="106">第 106 课</option><option value="2007-09-18">2007-09-18 新笔</option>
               </select>
             </label>
@@ -537,13 +553,13 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
           </div>}
           {tab === 'gann' && <div className="space-y-3 text-sm">
             {data.period === "minute" && <p className="text-xs text-muted">分钟江恩以确认拐点自动选锚，时间以实际 K 线根数计算，不混用自然日或交易日。</p>}
-            {data.period !== "minute" && <form className="flex flex-wrap items-end gap-2" onSubmit={e => {
+            {!locked && data.period !== "minute" && <form className="flex flex-wrap items-end gap-2" onSubmit={e => {
               e.preventDefault()
               setOptions(old => ({ ...old, anchor: anchorDraft || undefined,
                 anchor_side: anchorDraft ? side : undefined, price_per_bar: unitDraft ? Number(unitDraft) : undefined }))
             }}>
               <label className={labelClass}>锚点日期<input className={inputClass} type="date" value={anchorDraft} onChange={e => setAnchorDraft(e.target.value)} /></label>
-              <button className={buttonClass} type="button" aria-pressed={anchorPicking} onClick={() => setAnchorPicking(v => !v)}>
+              <button className={buttonClass} type="button" aria-pressed={anchorPicking} disabled={locked} onClick={() => setAnchorPicking(v => !v)}>
                 {anchorPicking ? '点击一根 K 线…' : '从图上选点'}
               </button>
               <label className={labelClass}>锚点<select className={inputClass} value={side} onChange={e => setSide(e.target.value as 'low' | 'high')}>
@@ -575,7 +591,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 <p className="text-muted">主表为收盘到收盘假设收益，单边成本 {data.research?.gann_angle_holdout.cost_bps} 基点；未模拟涨跌停、滑点和真实成交。</p>
               </> : <p>历史不足或校准区间无价格变动。</p>}
             </details>}
-            {options.period === "day" && <label className={labelClass}><input type="checkbox" checked={options.verify_intraday ?? false} onChange={e => setOptions(old => ({...old, verify_intraday:e.target.checked}))}/>用原始分钟 K 核验双极值顺序</label>}
+            {!locked && options.period === "day" && <label className={labelClass}><input type="checkbox" checked={options.verify_intraday ?? false} onChange={e => setOptions(old => ({...old, verify_intraday:e.target.checked}))}/>用原始分钟 K 核验双极值顺序</label>}
             {data.gann_intraday_evidence && <details className="text-xs space-y-1" open><summary>参与摆动计算的日内顺序证据 · {data.gann_intraday_evidence.ordered_count ?? 0}/{data.gann_intraday_evidence.requested_count ?? 0}</summary><p>{data.gann_intraday_evidence.reason ?? gannIntradayStatusName(data.gann_intraday_evidence.status)}</p>{data.gann_intraday_evidence.rows.map(row => <p key={row.date}>{row.date} · {row.order === "high_then_low" ? "先高后低" : row.order === "low_then_high" ? "先低后高" : "顺序未能唯一确定"} · {gannIntradayStatusName(row.status)}</p>)}</details>}
             {data.gann_weekly_trend && <p className="text-xs">已收盘周线主趋势 · {data.gann_weekly_trend.direction ? directionName(data.gann_weekly_trend.direction) : "待确认"} · 结构突破 {data.gann_weekly_trend.structural_break_direction ? directionName(data.gann_weekly_trend.structural_break_direction) : "未确认"}</p>}
             {data.gann?.original_tools?.volume_observation && <p className="text-xs">当前量 / 前 {data.gann.original_tools.volume_observation.lookback} 根均量 · {data.gann.original_tools.volume_observation.ratio?.toFixed(2) ?? "数据不足"} 倍</p>}

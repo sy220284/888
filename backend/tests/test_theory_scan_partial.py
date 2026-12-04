@@ -189,7 +189,11 @@ class _Reader:
         return None
 
 
-def test_scan_publishes_surviving_symbol_when_one_symbol_fails(tmp_path, monkeypatch):
+@pytest.mark.parametrize("periods,failed_period,survivors", [
+    (("day",), "day", {("A","day")}),
+    (("day","week","month"), "week", {("A","day"),("A","week"),("A","month"),("B","day"),("B","month")}),
+])
+def test_scan_publishes_surviving_cells_when_one_period_fails(tmp_path, monkeypatch, periods, failed_period, survivors):
     from app.services import three_theories as svc
     from app.services.engine_jobs import theory_scan as scan_module
     from app.services.engine_jobs.theory_scan_models import TheoryScanArchive
@@ -197,15 +201,15 @@ def test_scan_publishes_surviving_symbol_when_one_symbol_fails(tmp_path, monkeyp
 
     real_analyze = svc._analyze_three_theories
 
-    def flaky(chunk, symbol, *args, **kwargs):
-        if symbol == "000001.SZ":
+    def flaky(chunk, symbol, period, *args, **kwargs):
+        if symbol == "000001.SZ" and period == failed_period:
             raise RuntimeError("注入的单标的故障")
-        return real_analyze(chunk, symbol, *args, **kwargs)
+        return real_analyze(chunk, symbol, period, *args, **kwargs)
 
     monkeypatch.setattr(svc, "_analyze_three_theories", flaky)
     monkeypatch.setattr(scan_module, "PortableSnapshotReader", lambda *a, **k: _Reader())
 
-    spec = TheoryScan(instruments=INSTRUMENTS, cutoffs=(CUTOFF,), periods=("day",))
+    spec = TheoryScan(instruments=INSTRUMENTS, cutoffs=(CUTOFF,), periods=periods)
     store = SimpleNamespace(
         path=lambda relative, *nested: tmp_path.joinpath(relative, *nested),
         data_dir=tmp_path)
@@ -218,15 +222,15 @@ def test_scan_publishes_surviving_symbol_when_one_symbol_fails(tmp_path, monkeyp
 
     archive = TheoryScanArchive.model_validate_json((directory / "manifest.json").read_text())
     contents = archive.contents
-    assert contents.observations == 1
+    assert contents.observations == len(survivors)
     assert len(contents.errors) == 1
     assert contents.errors[0].instrument_id == "B"
-    assert contents.errors[0].period == "day"
+    assert contents.errors[0].period == failed_period
     summary = json.loads((directory / "summary.json").read_text())
-    assert summary["observations"] == 1
+    assert summary["observations"] == len(survivors)
     assert len(summary["errors"]) == 1
     assert summary["errors"][0]["symbol"] == "000001.SZ"
+    assert summary["errors"][0]["period"] == failed_period
     assert summary["rows"][0]["symbol"] == "600000.SH"
     frame = read_index(store, "attempt", archive)
-    assert frame.height == 1
-    assert frame["instrument_id"].to_list() == ["A"]
+    assert set(frame.select("instrument_id","period").iter_rows()) == survivors

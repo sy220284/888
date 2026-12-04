@@ -1,12 +1,4 @@
-"""Deterministic scenario observations on frozen cutoff evidence.
-
-A missing bounded-search candidate is not proof of invalidation.  Coordinates
-and ranks are retained for the main and alternative observed hypotheses.
-The one exception is explicit: when the caller supplies the latest bar's
-range and it breaches a vanished scenario's invalidation level, the
-scenario is archived as invalidated, with the reason, instead of silently
-disappearing -- replay evaluation needs the refuted hypotheses on record.
-"""
+"""Track frozen scenarios across observation intervals and bounded searches."""
 from hashlib import sha256
 import json
 
@@ -17,7 +9,7 @@ def _identity(candidate):
     return sha256(json.dumps(shape, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
-def observe_wave_lifecycle(payload, previous=None, observed_range=None):
+def observe_wave_lifecycle(payload, previous=None):
     forecast = payload.get("forecast") or {}
     cutoff = payload["cutoff"]
     if previous is not None and previous["cutoff"] >= cutoff:
@@ -35,6 +27,14 @@ def observe_wave_lifecycle(payload, previous=None, observed_range=None):
                                  "targets": item["targets"], "invalidation": item["invalidation"],
                                  "known_at": item["evidence_known_at"]}
     before = {row["scenario_id"]: row for row in previous["scenarios"]} if previous else {}
+    tracked = dict(previous.get("tracking", {})) if previous else {}
+    bars = payload.get("bars") or []
+    axis = {str(row["date"]): row for row in bars if str(row["date"])[:10] <= str(cutoff)[:10]}
+    stamp = {str(row["date"]): [row[k] for k in ("low", "high", "close")] for row in axis.values()}
+    preceding = previous.get("last_bar") if previous else None
+    comparable = preceding is not None and stamp.get(preceding[0]) == preceding[1]
+    subsequent = [row for key, row in sorted(axis.items()) if comparable and key > preceding[0]]
+
     seen = dict(previous.get("first_observations", {})) if previous else {}
     events = []
     for key, row in current.items():
@@ -53,34 +53,59 @@ def observe_wave_lifecycle(payload, previous=None, observed_range=None):
         events.append({"scenario_id": key, "status": status, "previous_role": old["role"] if old else None,
                        "role": row["role"]})
     archived = list(previous.get("invalidated", ())) if previous else []
-    archived_ids = {row["scenario_id"] for row in archived}
+    event_index = {event["scenario_id"]: i for i, event in enumerate(events)}
     for key, old in before.items():
         if key not in current:
-            status = "not_observed" if forecast.get("status") == "available" \
-                else "observation_unavailable"
-            event = {"scenario_id": key, "status": status,
-                     "previous_role": old["role"], "role": None}
-            if (status == "not_observed" and observed_range is not None
-                    and old.get("invalidation") is not None
-                    and key not in archived_ids):
-                low, high = observed_range
-                breached = (low <= old["invalidation"] if old["direction"] == "up"
-                            else high >= old["invalidation"])
-                if breached:
-                    event = {"scenario_id": key, "status": "invalidated",
-                             "previous_role": old["role"], "role": None,
-                             "reason": "latest_bar_breached_invalidation"}
-                    archived.append({
-                        "scenario_id": key, "pattern": old["pattern"],
-                        "direction": old["direction"], "role": old["role"],
-                        "invalidation": old["invalidation"],
-                        "first_observed": old["first_observed"],
-                        "invalidated_at": cutoff,
-                        "reason": "latest_bar_breached_invalidation"})
-                    archived_ids.add(key)
+            events.append({"scenario_id": key, "status": "not_observed"
+                           if forecast.get("status") == "available" else "observation_unavailable",
+                           "previous_role": old["role"], "role": None})
+            event_index[key] = len(events) - 1
+    for key, old in list(tracked.items()):
+        if not comparable:
+            # A gap or changed price scale breaks proof of the first crossing.
+            if key not in current:
+                tracked[key] = {**old, "coverage_unverified": True}
+                notice = {"scenario_id": key, "status": "invalidation_coverage_unverified",
+                          "previous_role": old["role"], "role": None}
+                if forecast.get("status") == "available":
+                    if key in event_index:
+                        events[event_index[key]] = notice
+                    elif not old.get("coverage_unverified"):
+                        events.append(notice)
+            continue
+        if old.get("coverage_unverified"):
+            continue
+        limit = old["invalidation"]
+        hit = next((row for row in subsequent
+                    if (row["low"] <= limit if old["direction"] == "up" else row["high"] >= limit)), None)
+        if hit is None:
+            continue
+        reason = "observed_bar_breached_invalidation"
+        event = {"scenario_id": key, "status": "invalidated",
+                 "previous_role": old["role"], "role": None, "reason": reason}
+        archived.append({"scenario_id": key, "pattern": old["pattern"], "direction": old["direction"],
+                         "role": old["role"], "invalidation": limit, "first_observed": old["first_observed"],
+                         "invalidated_at": str(hit["date"]), "known_at": cutoff, "reason": reason})
+        if key in event_index:
+            events[event_index[key]] = event
+        else:
             events.append(event)
-    return {"version": "wave-observation-ledger-v1", "cutoff": cutoff,
+        tracked.pop(key)
+        current.pop(key, None)
+    archived_ids = {row["scenario_id"] for row in archived}
+    # A previously refuted scenario with identical coordinates cannot be reactivated by a new ranking.
+    current = {key: row for key, row in current.items() if key not in archived_ids}
+    events = [event for event in events if event["scenario_id"] not in archived_ids
+              or event["status"] == "invalidated"]
+    for key, row in current.items():
+        if row.get("invalidation") is not None:
+            tracked[key] = row
+        else:
+            tracked.pop(key, None)
+    last = max(stamp, default=None)
+    return {"version": "wave-observation-ledger-v2", "cutoff": cutoff,
             "previous_cutoff": previous["cutoff"] if previous else None,
-            "scope": "observed_candidates_not_proof_of_invalidation_except_latest_bar_breach",
+            "scope": "observed_scenarios_and_verified_interval_breaches",
             "scenarios": list(current.values()), "events": events, "first_observations": seen,
-            "invalidated": archived}
+            "invalidated": archived, "tracking": tracked,
+            "last_bar": [last, stamp[last]] if last is not None else preceding}

@@ -2,7 +2,9 @@ from app.indicators.elliott_lifecycle import observe_wave_lifecycle
 
 
 def case(day, items, selected=0, available=True):
-    return {"cutoff": day, "forecast": {"status": "available" if available else "unavailable",
+    return {"cutoff": day,
+            "bars": [{"date": f"2025-01-{i:02}", "low": 110, "high": 120, "close": 115}
+                     for i in range(6, int(day[-2:]) + 1)], "forecast": {"status": "available" if available else "unavailable",
                                        "elliott": items, "selected": {"elliott": items[selected] if items else None}}}
 
 

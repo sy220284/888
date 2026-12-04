@@ -61,10 +61,7 @@ def overview(request: Request):
     for due, symbols in by_day.items():
         if as_of != due or any((symbol, due) not in priced for symbol in symbols):
             priced.update(research.read_prices(repo, symbols, due, due))
-    items = [
-        {**item, **research.evaluate(item, priced.get((item["symbol"], date.fromisoformat(item["due"]))), closed)}
-        for item in tracked
-    ]
+    items = research.evaluate_observations(repo.store.data_dir, tracked, priced, now)
     candidates = research.candidates(shown, priced, as_of, previous) if as_of else []
     return {
         "as_of": as_of, "expected_as_of": research.expected_day(now), "previous": previous, "market": market,
@@ -126,6 +123,7 @@ def create(request: Request, body: ObservationRequest):
         if result.get("daily_coverage", {}).get("calendar_tail_unverified"):
             raise HTTPException(409, "日历覆盖待核验，暂不能登记理论观察")
         item["kind"] = "theory_close_before_open_v1"
+        item["verification_policy"] = "freeze_first_raw_close_v1"
         item["evidence"] = {"algorithm_sha256": algorithm_digest(), "theory": draft.theory, "period": draft.period,
                             "candidate": candidate, "provenance": proof, "basis": "raw"}
     try:

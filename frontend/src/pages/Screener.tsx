@@ -953,7 +953,7 @@ export function Screener() {
 
   return (
     <>
-      {showTheoryScreen && <TheoryScreenDialog asset={assetType} asOf={asOf} onClose={()=>setShowTheoryScreen(false)} onOpen={symbol=>{setShowTheoryScreen(false);setPreviewSymbol(symbol);setPreviewName(symbol)}}/>}
+      {showTheoryScreen && <TheoryScreenDialog asset={assetType} asOf={asOf} onClose={()=>setShowTheoryScreen(false)}/>}
       <PageHeader
         title="策略"
         subtitle="基于本地 enriched 表 · 毫秒级 SQL"

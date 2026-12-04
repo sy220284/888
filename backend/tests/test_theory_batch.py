@@ -95,7 +95,7 @@ def test_batch_isolates_non_input_engine_errors_with_typed_records(monkeypatch):
     assert actual == [(symbols[1], "day", {"symbol": symbols[1]})]
     assert len(records) == 1 and isinstance(records[0], TheoryBatchError)
     assert records[0].as_dict() == {"symbol": symbols[0], "kind": "RuntimeError",
-                                    "error": "引擎内部故障"}
+                                    "error": "引擎内部故障", "period": "day"}
     with pytest.raises(RuntimeError, match="引擎内部故障"):
         list(analyze_market(repo, symbols, ("day",), now))
 

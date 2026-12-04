@@ -206,3 +206,31 @@ it('shows independent current forecast and alternative evidence',async()=>{
     expect(host.textContent).toContain('失效/重数边界 9')
   }finally{await act(async()=>root.unmount());client.clear();host.remove()}
 })
+
+it('keeps the screening cutoff and basis and only recomputes on explicit request', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  fetchTheories.mockImplementation(async (_symbol: string, options: TheoryRequest) => {
+    if (options.screen_task) throw new Error('扫描行情版本已变化，请重新扫描或显式重算')
+    return {...response, period:'week'}
+  })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}>
+      <ThreeTheories symbol="600000.SH" screenPreview={{taskId:'scan-42',theory:'elliott',
+        options:{period:'week',as_of:date,price_basis:'qfq',bi_standard:'106'}}} />
+    </QueryClientProvider>))
+    await vi.waitFor(async () => { await act(async () => {}); expect(host.textContent).toContain('扫描行情版本已变化') })
+    expect(host.querySelector<HTMLInputElement>('input[type=date]')!.disabled).toBe(true)
+    const options = {period:'week',as_of:date,price_basis:'qfq',bi_standard:'106', section:'elliott', detail_only:true}
+    expect(fetchTheories).toHaveBeenLastCalledWith('600000.SH',{...options,screen_task:'scan-42'},expect.any(AbortSignal))
+    await act(async () => [...host.querySelectorAll('button')].find(el=>el.textContent==='按原日期重新计算')!.click())
+    await vi.waitFor(() => expect(fetchTheories).toHaveBeenLastCalledWith('600000.SH',options,expect.any(AbortSignal)))
+    expect(host.textContent).toContain('同一日期重新计算')
+  } finally {
+    await act(async () => root.unmount())
+    client.clear()
+    host.remove()
+  }
+})

@@ -178,6 +178,7 @@ function Study({ summary }: { summary: Record<string, unknown> }) {
 
 function TheoryScanReport({ summary }: { summary: Record<string, unknown> }) {
   const rows = list(summary.rows).map(record)
+  const failures = list(summary.errors).map(record)
   const [page, setPage] = useState(0)
   const [filter, setFilter] = useState('')
   const [structure, setStructure] = useState('all')
@@ -209,6 +210,12 @@ function TheoryScanReport({ summary }: { summary: Record<string, unknown> }) {
     </table></div>
     {!filtered.length && <p className="text-sm text-secondary">无匹配截面。</p>}
     <div className="flex items-center gap-3"><Button disabled={!page} onClick={() => setPage(page-1)}>上一页</Button><span>{page+1} / {Math.max(1,Math.ceil(filtered.length/25))}</span><Button disabled={(page+1)*25>=filtered.length} onClick={() => setPage(page+1)}>下一页</Button></div>
+    {failures.length > 0 && <details className="text-sm">
+      <summary>{failures.length} 个失败截面</summary>
+      <ul className="max-h-64 overflow-y-auto space-y-1">
+        {failures.map((row,i)=><li key={i}>{text(row.symbol)} · {text(row.cutoff)} · {periodName(text(row.period))}：{text(row.error)}</li>)}
+      </ul>
+    </details>}
     <p className="text-sm text-secondary">结果 ZIP 包含每个截面的完整结构证据及校验摘要；本报告不模拟交易或收益。</p>
   </div>
 }

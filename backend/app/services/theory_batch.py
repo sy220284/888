@@ -83,26 +83,28 @@ def _axes(prepared, end, periods):
 class TheoryBatchError(Exception):
     """Typed per-symbol batch failure record (kind is the exception class name)."""
 
-    def __init__(self, symbol, kind, message):
+    def __init__(self, symbol, kind, message, *, period=None):
         super().__init__(message)
         self.symbol = symbol
         self.kind = kind
         self.message = message
+        self.period = period
 
     def as_dict(self):
-        return {"symbol": self.symbol, "kind": self.kind, "error": self.message}
+        return {"symbol": self.symbol, "kind": self.kind, "error": self.message,
+                **({"period": self.period} if self.period is not None else {})}
 
 
 def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw", bi_standard="81",
                    chunk_size=CHUNK_SIZE, cancelled=None, on_error=None, on_error_record=None,
                    screen_only=False):
-    def report(symbol, exc):
+    def report(symbol, exc, *, period=None):
         if on_error is None and on_error_record is None:
             raise exc
         if on_error is not None:
             on_error(symbol, str(exc))
         if on_error_record is not None:
-            on_error_record(TheoryBatchError(symbol, type(exc).__name__, str(exc)))
+            on_error_record(TheoryBatchError(symbol, type(exc).__name__, str(exc), period=period))
     """Bounded matrix batches; deterministic symbol/period order; no future data.
 
     Structural state machines remain independent per security. Missing data
@@ -173,6 +175,6 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
                         except MemoryError:
                             raise
                         except Exception as exc:
-                            report(symbol, exc)
-                            break
+                            report(symbol, exc, period=period)
+                            continue
                         yield symbol, period, payload
