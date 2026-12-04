@@ -65,7 +65,7 @@ describe('theoryLabels 共享与波浪文案', () => {
     expect(doubleRetracementStatusName('first_pass')).toBe('已第一次经过延长起点')
     expect(doubleRetracementStatusName('no_pass')).toBe('尚未经过延长起点')
     expect(doubleRetracementStatusName('unknown_status')).toBe('unknown_status')
-  }))
+  })
 
   it('浪位路径依据区分对账确认与父腿语境', () => {
     expect(wavePathBasisName('reconciled')).toBe('对账确认')
