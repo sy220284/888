@@ -9,7 +9,7 @@ import json
 import logging
 import sqlite3
 import zlib
-from contextlib import closing
+from contextlib import closing, contextmanager
 from collections import OrderedDict
 from functools import lru_cache
 from hashlib import sha256
@@ -76,6 +76,28 @@ def _connect(root):
     return conn
 
 
+@contextmanager
+def structure_cache_session(repo):
+    """Keep the shared WAL alive for a batch without holding a transaction.
+
+    Initialize before workers start, preventing competing table creation and
+    repeated last-connection WAL cleanup while other workers are opening.
+    """
+    root = getattr(getattr(repo, "store", None), "data_dir", None)
+    connection = None
+    if root is not None:
+        try:
+            connection = _connect(Path(root).resolve())
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            workload.record("theory.structure", "failed")
+            logger.warning("三理论批量缓存初始化失败: %s", exc)
+    try:
+        yield
+    finally:
+        if connection is not None:
+            connection.close()
+
+
 def _decode(blob, digest):
     stream = zlib.decompressobj()
     raw = stream.decompress(blob, MAX_RAW+1)
@@ -97,7 +119,7 @@ def _read(root, key):
     path = Path(root) / "research" / "theory-checkpoints.sqlite3"
     if not path.is_file():
         return None
-    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=0)) as conn:
+    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=0.5)) as conn:
         try:
             row = conn.execute("SELECT payload,digest FROM structures WHERE key=?", (key,)).fetchone()
         except sqlite3.OperationalError as exc:

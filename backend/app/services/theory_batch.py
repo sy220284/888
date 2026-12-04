@@ -13,6 +13,7 @@ from app.indicators.theory_compute import packed_theory_axes, theory_scope
 from app.repository import RawDailyUnavailable
 from app.services import three_theories as svc
 from app.services.theory_price_basis import TheoryInputError
+from app.services.theory_structure_store import structure_cache_session
 
 CHUNK_SIZE = 64
 RAW_SCHEMA = {"date":pl.Date, **{f"raw_{k}":pl.Float64 for k in ("open","high","low","close","volume")}}
@@ -256,7 +257,7 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
     count = _worker_count(len(symbols), workers)
     args = (periods, now, as_of, start, end, calendar_now, price_basis,
             bi_standard, screen_only, wave_observations)
-    with _market_executor(count) as executor:
+    with structure_cache_session(repo), _market_executor(count) as executor:
         for offset in range(0, len(symbols), chunk_size):
             if cancelled and cancelled():
                 return

@@ -125,3 +125,20 @@ def test_cache_budget_migrates_and_accounts_for_replacement_and_rollback(tmp_pat
         assert conn.execute("SELECT key FROM checkpoints").fetchall() == [("new",)]
     with closing(_open(tmp_path)) as conn:
         check(conn)
+
+
+def test_batch_cache_session_keeps_wal_and_reads_during_writer_transaction(tmp_path,monkeypatch):
+    from contextlib import closing
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    monkeypatch.setattr(cache, "code_version", lambda: "batch-wal")
+    path = tmp_path / "research" / "theory-checkpoints.sqlite3"
+    with cache.structure_cache_session(repo):
+        assert cache.cached_structure(repo,"key",lambda:{"hit":1}) == {"hit":1}
+        assert path.with_name(path.name + "-wal").is_file()
+        with closing(sqlite3.connect(path)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            writer.execute("UPDATE structures SET touched=touched+1")
+            assert cache.read_structure(repo,"key") == {"hit":1}
+            writer.rollback()
+        assert path.with_name(path.name + "-wal").is_file()
+    assert cache.read_structure(repo,"key") == {"hit":1}
