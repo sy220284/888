@@ -49,7 +49,7 @@ def test_adjustment_requires_a_record_effective_by_the_cutoff():
 
 
 @pytest.mark.parametrize("mode", ["qfq","hfq"])
-def test_linear_projection_matches_existing_pipeline_bit_for_bit(mode):
+def test_columnar_projection_matches_existing_pipeline_bit_for_bit(mode):
     import polars as pl
     from math import prod
     from random import Random
