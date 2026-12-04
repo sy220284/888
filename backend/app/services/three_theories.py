@@ -778,7 +778,7 @@ def _calculate_gann(payload, repo, symbol, period, now, anchor, side, unit, pric
             # Within a session, a positive adjustment factor preserves the order.
             orders = {row["date"]: row["order"] for row in evidence["rows"] if row["status"] == "ordered"}
         payload["gann_trend_indicators"] = {
-            name: cached_gann_swing(bars, days, (symbol, "day", price_basis, verify_intraday), orders)
+            name: cached_gann_swing(bars, days, (symbol, "day", price_basis, verify_intraday), orders, repo=repo)
             for name, days in (("minor", 1), ("main", 3))
         }
         if not screen_only:
@@ -786,7 +786,7 @@ def _calculate_gann(payload, repo, symbol, period, now, anchor, side, unit, pric
             for indicator in payload["gann_trend_indicators"].values():
                 indicator["reverse_comparison"] = reverse_swing_observation(bars, indicator)
             # GN-T03: closed weekly chart retains an independent primary trend.
-            payload["gann_weekly_trend"] = cached_gann_swing(get_chart("week")[1], 1, (symbol, "week", price_basis, False))
+            payload["gann_weekly_trend"] = cached_gann_swing(get_chart("week")[1], 1, (symbol, "week", price_basis, False), repo=repo)
             payload["gann_calendar_replay"] = gann_calendar_replay(
                 bars,
                 lambda anchor, confirmed: visible_sessions(
@@ -895,7 +895,7 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
         gap |= bool({d.isoformat() for d in sessions if latest < d <= end and d not in nontrading} - {row["date"] for row in suffix})
     swing_states = None
     if want_gann and period in ("week", "month"):
-        swing_states = {name: cached_gann_swing(bars, days, (symbol, period, price_basis, False))
+        swing_states = {name: cached_gann_swing(bars, days, (symbol, period, price_basis, False), repo=repo)
                         for name, days in (("minor", 1), ("main", 3))}
     payload["forecast"] = build_forecast(payload, active_counts, forecast_context, suffix, gap=gap,
                                          sessions=sessions, swing_states=swing_states, include_gann=want_gann, screen_only=screen_only)

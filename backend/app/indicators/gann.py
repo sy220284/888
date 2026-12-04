@@ -377,7 +377,8 @@ def gann_swing_indicator(
     signature = None
     if checkpoint is not None:
         from copy import deepcopy
-        signature = [(row["date"], row["high"], row["low"], (outside_orders or {}).get(row["date"])) for row in bars]
+        # A canonical list representation survives JSON persistence exactly.
+        signature = [[row["date"], row["high"], row["low"], (outside_orders or {}).get(row["date"])] for row in bars]
         prior = checkpoint.get("signature", [])
         old = checkpoint.get("result")
         if old and "direction_known_at" in old and old["reversal_days"] == reversal_days and prior and signature[:len(prior)] == prior:

@@ -1,7 +1,8 @@
-"""Versioned bounded SQLite cache for reconstructible F1 segment checkpoints."""
+"""Versioned, compressed SQLite storage for reconstructible theory states."""
 import json
 import logging
 import sqlite3
+import zlib
 from collections import OrderedDict
 from contextlib import closing
 from hashlib import sha256
@@ -14,8 +15,10 @@ from app.services.theory_cache_budget import ensure_cache_budget, trim_cache
 
 logger = logging.getLogger(__name__)
 _MAX_ENTRY = 4 * 1024 * 1024
-_MAX_BYTES = 64 * 1024 * 1024
-_MAX_COUNT = 1024
+_MAX_RAW = 32 * 1024 * 1024
+_MAX_BYTES = 512 * 1024 * 1024
+_MAX_COUNT = 20_000
+_MAX_RETRY = 1024
 _CACHE_RETRY = OrderedDict()
 _RETRY_LOCK = Lock()
 _SCHEMA_VERSION = 2
@@ -93,10 +96,58 @@ def _cache_unavailable(identity, exc):
         first = now >= _CACHE_RETRY.get(identity, 0.0)
         _CACHE_RETRY[identity] = now + 5.0
         _CACHE_RETRY.move_to_end(identity)
-        if len(_CACHE_RETRY) > _MAX_COUNT:
+        if len(_CACHE_RETRY) > _MAX_RETRY:
             _CACHE_RETRY.popitem(last=False)
     if first:
-        logger.warning("F1 checkpoint cache temporarily unavailable for %s (%s)", identity[1], type(exc).__name__)
+        logger.warning("Theory checkpoint cache temporarily unavailable for %s (%s)", identity[1], type(exc).__name__)
+
+
+def _checkpoint_key(identity):
+    return json.dumps([_version(), *identity], separators=(",", ":"))
+
+
+def _decode_checkpoint(blob, digest):
+    stream = zlib.decompressobj()
+    raw = stream.decompress(blob, _MAX_RAW + 1)
+    if len(raw) > _MAX_RAW or not stream.eof or stream.unused_data:
+        raise ValueError("invalid theory checkpoint stream")
+    if sha256(raw).hexdigest() != digest:
+        raise ValueError("theory checkpoint checksum mismatch")
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError("theory checkpoint object required")
+    return value
+
+
+def _read_checkpoint(root, key):
+    with closing(_open(root)) as connection:
+        row = connection.execute("SELECT data,digest FROM checkpoints WHERE key=?", (key,)).fetchone()
+    return _decode_checkpoint(*row) if row is not None else {}
+
+
+def _write_checkpoint(root, key, value):
+    raw = json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
+    if len(raw) > _MAX_RAW:
+        return
+    blob = zlib.compress(raw, level=1)
+    if len(blob) > _MAX_ENTRY:
+        return
+    with closing(_open(root)) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        ensure_cache_budget(connection, "checkpoints")
+        connection.execute("""INSERT INTO checkpoints VALUES(?,?,?,?,?)
+            ON CONFLICT(key) DO UPDATE SET data=excluded.data,digest=excluded.digest,
+            touched=excluded.touched,size=excluded.size""",
+            (key, blob, sha256(raw).hexdigest(), time_ns(), len(blob)))
+        trim_cache(connection, "checkpoints", _MAX_COUNT, _MAX_BYTES)
+
+
+def _cooling_down(retry_key):
+    with _RETRY_LOCK:
+        return monotonic() < _CACHE_RETRY.get(retry_key, 0.0)
+
+
+_CACHE_ERRORS = (OSError, sqlite3.Error, ValueError, zlib.error)
 
 
 def daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard, *, period="day", final_segments=None):
@@ -104,69 +155,56 @@ def daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard, *, period="
     if root is None:
         return chan_f1.analyze_f1(inputs, standard, final_segments)
     retry_key = (str(root), symbol)
-    with _RETRY_LOCK:
-        cooling_down = monotonic() < _CACHE_RETRY.get(retry_key, 0.0)
-    if cooling_down:
+    if _cooling_down(retry_key):
         return chan_f1.analyze_f1(inputs, standard, final_segments)
+    key = _checkpoint_key(("chan-f1", symbol, price_basis, standard, period))
     try:
-        identity = [_version(), symbol, price_basis, standard]
-        if period != "day":
-            identity.append(period)
-        key = json.dumps(identity, separators=(",", ":"))
-        with closing(_open(root)) as connection:
-            row = connection.execute("SELECT data,digest FROM checkpoints WHERE key=?", (key,)).fetchone()
-        checkpoint = {}
-        if row is not None:
-            data, digest = row
-            if sha256(data.encode()).hexdigest() == digest:
-                checkpoint = json.loads(data)
-                if not isinstance(checkpoint, dict):
-                    checkpoint = {}
-            else:
-                logger.warning("F1 checkpoint checksum mismatch; rebuilding %s", symbol)
-    except (OSError, sqlite3.Error, ValueError) as exc:
+        checkpoint = _read_checkpoint(root, key)
+    except _CACHE_ERRORS as exc:
         _cache_unavailable(retry_key, exc)
         return chan_f1.analyze_f1(inputs, standard, final_segments)
 
-    # Keep analysis outside the cache exception handler and SQLite transaction.
+    # Keep numerical errors outside the storage exception boundary.
     result = chan_f1.analyze_f1(inputs, standard, final_segments, checkpoint=checkpoint)
     if checkpoint:
         try:
-            data = json.dumps(checkpoint, separators=(",", ":"), allow_nan=False)
-            size = len(data.encode())
-            if size <= _MAX_ENTRY:
-                with closing(_open(root)) as connection, connection:
-                    connection.execute("BEGIN IMMEDIATE")
-                    ensure_cache_budget(connection, "checkpoints")
-                    connection.execute("""INSERT INTO checkpoints VALUES(?,?,?,?,?)
-                        ON CONFLICT(key) DO UPDATE SET data=excluded.data,digest=excluded.digest,
-                        touched=excluded.touched,size=excluded.size""",
-                        (key, data, sha256(data.encode()).hexdigest(), time_ns(), size))
-                    trim_cache(connection, "checkpoints", _MAX_COUNT, _MAX_BYTES)
-        except (OSError, sqlite3.Error, ValueError) as exc:
+            _write_checkpoint(root, key, checkpoint)
+        except _CACHE_ERRORS as exc:
             _cache_unavailable(retry_key, exc)
     return result
 
 
-
-# Small, process-wide Gann states. The swing routine verifies the actual
-# prefix (including outside-bar order) before reusing its state.
+# The small hot cache avoids disk reads within a request; the durable store
+# keeps states available across process exits and large market scans.
 _SWINGS = OrderedDict()
 _SWING_LOCK = Lock()
 
 
-def cached_gann_swing(bars, reversal, identity, orders=None):
+def cached_gann_swing(bars, reversal, identity, orders=None, *, repo=None):
     from app.indicators.gann import gann_swing_indicator
-    key = (*identity, reversal)
+    root = getattr(getattr(repo, "store", None), "data_dir", None)
+    key = _checkpoint_key(("gann-swing", *identity, reversal))
+    hot_key = (str(Path(root).resolve()) if root is not None else None, key)
+    retry_key = (str(root), identity[0], "gann")
     with _SWING_LOCK:
-        # The engine reads the signature, copies the result before mutation,
-        # and replaces both entries on return. Only the outer map is mutable
-        # here; avoid copying the entire history twice under a global lock.
-        checkpoint = dict(_SWINGS.get(key, {}))
+        # The numerical engine reads the signature, copies the previous
+        # result before mutation and replaces the top-level entries.
+        checkpoint = dict(_SWINGS.get(hot_key, {}))
+    if not checkpoint and root is not None and not _cooling_down(retry_key):
+        try:
+            checkpoint = _read_checkpoint(root, key)
+        except _CACHE_ERRORS as exc:
+            _cache_unavailable(retry_key, exc)
+    prior = checkpoint.get("signature")
     result = gann_swing_indicator(bars, reversal, orders, checkpoint=checkpoint)
     with _SWING_LOCK:
-        _SWINGS[key] = checkpoint
-        _SWINGS.move_to_end(key)
+        _SWINGS[hot_key] = checkpoint
+        _SWINGS.move_to_end(hot_key)
         while len(_SWINGS) > 512:
             _SWINGS.popitem(last=False)
+    if root is not None and prior != checkpoint.get("signature") and not _cooling_down(retry_key):
+        try:
+            _write_checkpoint(root, key, checkpoint)
+        except _CACHE_ERRORS as exc:
+            _cache_unavailable(retry_key, exc)
     return result
