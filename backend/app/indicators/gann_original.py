@@ -9,6 +9,8 @@ from decimal import Decimal
 from fractions import Fraction
 from math import isfinite
 
+from app.indicators.gann import add_count_days
+
 PROFILE = "gann-888-source-v1"
 COLUMN_PROFILES = {"m400-master12-v1": 12, "m403-column9-v1": 9, "m405-column19-v1": 19}
 
@@ -129,7 +131,7 @@ def anniversaries(anchor: date) -> list[dict]:
             for n in (1, 2, 3, 4, 5, 7, 10, 15, 20, 30, 50, 60)]
     rows.extend({"basis": "calendar_months", "count": n, "date": add_months(anchor, n).isoformat()}
                 for n in (3, 6, 9, 12, 15, 21, 30, 42, 60, 84, 120))
-    rows.extend({"basis": "calendar_days", "count": n, "date": (anchor + timedelta(days=n)).isoformat()}
+    rows.extend({"basis": "calendar_days", "count": n, "date": add_count_days(anchor, n).isoformat()}
                 for n in (46, 91, 121, 136, 182, 227, 242, 273, 319, 364, 365))
     return rows
 

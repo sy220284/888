@@ -15,11 +15,30 @@ ORIGINAL_CALENDAR_AXIS = "anchor_included_ga29"
 TIME_COUNT_MODES = {"bar": ELAPSED_AXIS, "session": ELAPSED_AXIS, "calendar": ELAPSED_AXIS}
 
 
+def add_count_days(anchor, count, *, axis=ELAPSED_AXIS):
+    """The single day-count convention for every Gann time tool.
+
+    ``anchor_excluded`` counts the anchor as day 0 (target = anchor + count);
+    ``anchor_included_ga29`` is the declared GA29 profile where the anchor
+    itself is day 1 (target = anchor + count - 1). Tools must call this
+    function instead of writing their own ``anchor + timedelta`` arithmetic,
+    so the two origins can never drift apart silently.
+    """
+    if count < 1:
+        raise ValueError("计时数量须为正数")
+    if axis == ELAPSED_AXIS:
+        return anchor + timedelta(days=count)
+    if axis == ORIGINAL_CALENDAR_AXIS:
+        return anchor + timedelta(days=count - 1)
+    raise ValueError(f"未知计时轴: {axis}")
+
+
 def _axis_dates(bars, index, anchor, future_sessions, count, *, include_calendar_anchor=False):
     """Calendar-day and observed/trading axes use separately declared origins."""
     if count < 1:
         raise ValueError("计时数量须为正数")
-    calendar_day = (anchor + timedelta(days=count - int(include_calendar_anchor))
+    calendar_day = (add_count_days(anchor, count,
+                                    axis=ORIGINAL_CALENDAR_AXIS if include_calendar_anchor else ELAPSED_AXIS)
                     if anchor is not None and count <= 36525 else None)
     return (bars[index + count]["date"] if index + count < len(bars) else None,
             calendar_day.isoformat() if calendar_day is not None else None,
