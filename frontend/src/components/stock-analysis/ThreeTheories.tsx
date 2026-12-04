@@ -610,15 +610,15 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 </div>
               </> : <p className="text-muted">留后区间内可同时验证的窗口不足。</p>}
             </details>}
-            {data.gann_hilo_holdout && <details className="space-y-1 text-xs"><summary>Krausz 后期衍生 HiLo 指标与留后对照（非江恩原典）</summary><p>{data.gann_hilo_holdout.period} 日 · {data.gann_hilo_holdout.direction ? moveNames[data.gann_hilo_holdout.direction] : "数据不足"} · {formatPrice(data.gann_hilo_holdout.line ?? null)}</p>{data.gann_hilo_holdout.horizons.map(row => <p key={row.horizon}>{row.horizon} 日 · {row.samples} 个完成窗口 · 模型均值 {row.mean_return == null ? "—" : `${(row.mean_return*100).toFixed(2)}%`} · 随机对照 {row.random_mean == null ? "—" : `${(row.random_mean*100).toFixed(2)}%`} · p {row.p_value?.toFixed(3) ?? "—"}</p>)}</details>}
-            {data.gann_angle_holdout && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs">
+            {data.research?.gann_hilo_holdout && <details className="space-y-1 text-xs"><summary>Krausz 后期衍生 HiLo 指标与留后对照（非江恩原典）</summary><p>{data.research?.gann_hilo_holdout.period} 日 · {data.research?.gann_hilo_holdout.direction ? moveNames[data.research?.gann_hilo_holdout.direction] : "数据不足"} · {formatPrice(data.research?.gann_hilo_holdout.line ?? null)}</p>{data.research?.gann_hilo_holdout.horizons.map(row => <p key={row.horizon}>{row.horizon} 日 · {row.samples} 个完成窗口 · 模型均值 {row.mean_return == null ? "—" : `${(row.mean_return*100).toFixed(2)}%`} · 随机对照 {row.random_mean == null ? "—" : `${(row.random_mean*100).toFixed(2)}%`} · p {row.p_value?.toFixed(3) ?? "—"}</p>)}</details>}
+            {data.research?.gann_angle_holdout && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs">
               <summary className="cursor-pointer font-medium">1×1 角度留后收益检验</summary>
-              {data.gann_angle_holdout.samples > 0 ? <>
-                <p>校准至 {data.gann_angle_holdout.calibration_end} · 留后从 {data.gann_angle_holdout.holdout_start} 起 · {data.gann_angle_holdout.samples} 个收益观测</p>
-                <p>模型收益 {data.gann_angle_holdout.strategy_return == null ? '—' : `${(data.gann_angle_holdout.strategy_return * 100).toFixed(2)}%`} · 持有基准 {data.gann_angle_holdout.benchmark_return == null ? '—' : `${(data.gann_angle_holdout.benchmark_return * 100).toFixed(2)}%`} · HAC t {formatPrice(data.gann_angle_holdout.hac_t ?? null)}</p>
-                {data.gann_angle_holdout.placebo && <p>随机时点对照 · {data.gann_angle_holdout.placebo.p_value == null ? "样本状态变化不足" : `p=${data.gann_angle_holdout.placebo.p_value.toFixed(3)} · ${data.gann_angle_holdout.placebo.draws} 次`}</p>}
-                {data.gann_angle_holdout.next_open_replay && <p>次日开盘模拟 · 收益 {(data.gann_angle_holdout.next_open_replay.strategy_return * 100).toFixed(2)}% · 同轴基准 {(data.gann_angle_holdout.next_open_replay.benchmark_return * 100).toFixed(2)}% · 一字价成交假设 {data.gann_angle_holdout.next_open_replay.one_price_assumed_fills} 次</p>}
-                <p className="text-muted">主表为收盘到收盘假设收益，单边成本 {data.gann_angle_holdout.cost_bps} 基点；未模拟涨跌停、滑点和真实成交。</p>
+              {data.research?.gann_angle_holdout.samples > 0 ? <>
+                <p>校准至 {data.research?.gann_angle_holdout.calibration_end} · 留后从 {data.research?.gann_angle_holdout.holdout_start} 起 · {data.research?.gann_angle_holdout.samples} 个收益观测</p>
+                <p>模型收益 {data.research?.gann_angle_holdout.strategy_return == null ? '—' : `${(data.research?.gann_angle_holdout.strategy_return * 100).toFixed(2)}%`} · 持有基准 {data.research?.gann_angle_holdout.benchmark_return == null ? '—' : `${(data.research?.gann_angle_holdout.benchmark_return * 100).toFixed(2)}%`} · HAC t {formatPrice(data.research?.gann_angle_holdout.hac_t ?? null)}</p>
+                {data.research?.gann_angle_holdout.placebo && <p>随机时点对照 · {data.research?.gann_angle_holdout.placebo.p_value == null ? "样本状态变化不足" : `p=${data.research?.gann_angle_holdout.placebo.p_value.toFixed(3)} · ${data.research?.gann_angle_holdout.placebo.draws} 次`}</p>}
+                {data.research?.gann_angle_holdout.next_open_replay && <p>次日开盘模拟 · 收益 {(data.research?.gann_angle_holdout.next_open_replay.strategy_return * 100).toFixed(2)}% · 同轴基准 {(data.research?.gann_angle_holdout.next_open_replay.benchmark_return * 100).toFixed(2)}% · 一字价成交假设 {data.research?.gann_angle_holdout.next_open_replay.one_price_assumed_fills} 次</p>}
+                <p className="text-muted">主表为收盘到收盘假设收益，单边成本 {data.research?.gann_angle_holdout.cost_bps} 基点；未模拟涨跌停、滑点和真实成交。</p>
               </> : <p>历史不足或校准区间无价格变动。</p>}
             </details>}
             {options.period === "day" && <label className={labelClass}><input type="checkbox" checked={options.verify_intraday ?? false} onChange={e => setOptions(old => ({...old, verify_intraday:e.target.checked}))}/>用原始分钟 K 核验双极值顺序</label>}
@@ -694,10 +694,6 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 <summary className="cursor-pointer font-medium">原著版本化工具</summary>
                 {gann.original_tools.divisions && <><p>区间中点 {formatPrice(gann.original_tools.divisions.midpoint)} · 极高折半 {formatPrice(gann.original_tools.divisions.absolute_half_high)}</p>
                   <div className="max-h-36 overflow-auto">{gann.original_tools.divisions.levels.map(row => <p key={row.ratio}>{row.ratio} · 低起 {formatPrice(row.from_low)} · 高回 {formatPrice(row.from_high)} · 极高分割 {formatPrice(row.absolute_high)}</p>)}</div></>}
-                <p>历史主图表格位（不与现代根式混用）</p>
-                <details><summary>原图格位样例</summary>
-                  {gann.original_tools.chart_landmarks.map(row => <p key={row.profile_id + row.value}>{row.source} · {row.value} → ({row.x}, {row.y})</p>)}
-                </details>
                 <GannGridResearch />
                 {!!gann.research_atr_fans && <details><summary>确认锚点的波动标定 · 研究</summary>
                   {Object.entries(gann.research_atr_fans).map(([side, fan]) => <p key={side}>{side === "high" ? "高点" : "低点"} {fan.anchor_date} · {fan.known_at} 确认 · {fan.unit == null ? "标定证据不足" : `${fan.lookback} 根平均真实波幅 ${formatPrice(fan.unit)} / K 线`}</p>)}

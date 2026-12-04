@@ -475,7 +475,10 @@ def _analyze_three_theories(
                "provenance": provenance,
                "latest_bar": bars[-1]["date"] if bars else None, "bars": bars, "daily_coverage": daily_coverage,
                "chan": None, "elliott": [], "elliott_grammar": None, "elliott_cross_period": None, "elliott_top_down": None, "gann": None, "gann_timing_replay": None,
-               "gann_calendar_replay": None, "gann_trend_indicators": None, "gann_weekly_trend": None, "gann_intraday_evidence": None, "gann_angle_holdout": None, "gann_hilo_holdout": None}
+               "gann_calendar_replay": None, "gann_trend_indicators": None, "gann_weekly_trend": None, "gann_intraday_evidence": None,
+               # Holdout studies are research evidence, not Gann production
+               # output: they live under a separated `research` key.
+               "research": {"gann_angle_holdout": None, "gann_hilo_holdout": None}}
     calendar = calendar_days(VENUES[symbol.rsplit(".", 1)[-1]], end.year)
     calendar_record = next((record for record in calendar if record.trading_date == end), None)
     daily_coverage["calendar_tail_unverified"] = calendar_record is None or calendar_record.available_at > calendar_now
@@ -617,8 +620,8 @@ def _calculate_gann(payload, repo, symbol, period, now, anchor, side, unit, pric
         payload["gann_timing_replay"] = gann_timing_replay(bars)
     if period == "day":
         if not screen_only:
-            payload["gann_angle_holdout"] = angle_holdout(bars)
-            payload["gann_hilo_holdout"] = hilo_holdout(bars)
+            payload["research"]["gann_angle_holdout"] = angle_holdout(bars)
+            payload["research"]["gann_hilo_holdout"] = hilo_holdout(bars)
         orders = {}
         if verify_intraday:
             dates = {row["date"] for previous, row in pairwise(bars)
@@ -815,6 +818,9 @@ def theory_response_section(payload: dict, section: str) -> dict:
                       if key == name or key.startswith(name + "_")), None)
         if owner is not None and owner != section:
             result[key] = [] if key == "elliott" else None
+    if section != "gann":
+        # Research holdout studies belong to the Gann section only.
+        result["research"] = None
     return result
 
 

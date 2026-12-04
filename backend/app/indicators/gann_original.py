@@ -101,19 +101,6 @@ def calibrated_chart_price(profile: str, x: int, y: int, *, origin_price: str, p
     return None if number is None else Fraction(origin_price) + step * (number - 1)
 
 
-def chart_profiles() -> list[dict]:
-    result = []
-    for profile, n in COLUMN_PROFILES.items():
-        result.append({"profile_id": profile, "size": n,
-                       "rows": [[n * x + y + 1 for x in range(n)] for y in range(n - 1, -1, -1)],
-                       "coordinate_basis": "bottom_left_zero"})
-    result.append({"profile_id": "m402-spiral-v1", "size": 19,
-                   "rows": [[_SPIRAL_BY_COORD[x, y]
-                             for x in range(-9, 10)] for y in range(9, -10, -1)],
-                   "coordinate_basis": "center_zero"})
-    return result
-
-
 def hex_ring_end(ring: int) -> int:
     if not isinstance(ring, int) or isinstance(ring, bool) or ring < 0:
         raise ValueError("环号须为非负整数")
@@ -237,18 +224,6 @@ def reverse_comparison(price_distance: float, elapsed: int, prior_distance: floa
             "status": "insufficient_data" if prior_distance is None or prior_elapsed is None else "observed"}
 
 
-def risk_budget(budget: float, entry: float, stop: float, point_value: float,
-                extra_cost: float, lot: int, tradable: bool) -> dict:
-    values = (budget, entry, stop, point_value, extra_cost)
-    if not all(isfinite(v) for v in values) or budget <= 0 or point_value <= 0 or extra_cost < 0 or lot <= 0:
-        raise ValueError("风险预算参数无效")
-    if not tradable or entry == stop:
-        return {"status": "insufficient_data", "units": None}
-    risk = abs(Decimal(str(entry)) - Decimal(str(stop))) * Decimal(str(point_value)) + Decimal(str(extra_cost))
-    units = int(Decimal(str(budget)) // (risk * lot)) * lot
-    return {"status": "simulation", "units": units, "risk_per_unit": float(risk), "budget": budget}
-
-
 def volume_observation(bars: list[dict], lookback: int = 3) -> dict:
     """GN-T18: known prior volume only; no fabricated accumulation label."""
     if lookback < 1:
@@ -347,9 +322,6 @@ def original_analysis(bars: list[dict], geometry: dict) -> dict:
                                   "scope":"historical_ratio_comparison",
                                   "calibration":geometry.get("scale_mode","unspecified")}
                                   for profile in ("m123:price_per_time=2/1", "m125:price_per_time=1/2")],
-            "chart_landmarks": [chart_cell(p, v) for p, v in (
-                ("m402-spiral-v1", 73), ("m402-spiral-v1", 352), ("m403-column9-v1", 41),
-                ("m405-column19-v1", 181), ("m400-master12-v1", 66), ("m400-master12-v1", 79))],
             "hex_ring_ends": [hex_ring_end(r) for r in range(12)],
             "source_unverified": ["commodities-1941-first-edition", "outer-calendar-ring", "hexagon-orientation"],
             "continuous_square_of_nine_profile": "modern-root-projection",

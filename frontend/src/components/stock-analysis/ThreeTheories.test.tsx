@@ -122,9 +122,11 @@ it('exposes the original-course decomposition, extension and square evidence', a
       input_bars_sha256: 'analysis', raw_daily_sha256: 'raw', visible_sessions_sha256: 'calendar',
       observed_rows: 1, source_daily_rows: 1, first_bar: date, last_bar: date,
     },
-    gann_angle_holdout: {
-      samples: 1, next_open_replay: {
-        strategy_return: 0.01, benchmark_return: 0, turnover_events: 1, one_price_assumed_fills: 0,
+    research: {
+      gann_angle_holdout: {
+        samples: 1, next_open_replay: {
+          strategy_return: 0.01, benchmark_return: 0, turnover_events: 1, one_price_assumed_fills: 0,
+        },
       },
     },
     gann: {

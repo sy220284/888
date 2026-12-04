@@ -3,8 +3,8 @@ from datetime import date
 import pytest
 
 from app.indicators.gann_original import (
-    add_months, chart_cell, chart_profiles, hex_ring_end, historical_angle, level_events,
-    point_swing, price_divisions, reverse_comparison, risk_budget,
+    add_months, chart_cell, hex_ring_end, historical_angle, level_events,
+    point_swing, price_divisions, reverse_comparison,
     angle_observations, reverse_swing_observation, volume_observation,
 )
 
@@ -19,8 +19,6 @@ def test_original_grid_coordinates_and_domains():
     assert chart_cell("m405-column19-v1", 181)["y"] == 9
     assert chart_cell("m400-master12-v1", 151)["status"] == "out_of_domain"
     assert chart_cell("commodities-1941-first-edition", 1)["status"] == "source_unverified"
-    for grid in chart_profiles():
-        assert sorted(v for row in grid["rows"] for v in row) == list(range(1, grid["size"] ** 2 + 1))
     assert [hex_ring_end(r) for r in range(7)] == [1, 7, 19, 37, 61, 91, 127]
 
 
@@ -45,13 +43,11 @@ def test_original_anniversaries_and_reverse_comparison():
     assert reverse_comparison(8, 4, None, None, False)["status"] == "insufficient_data"
 
 
-def test_point_chart_exact_threshold_and_risk():
+def test_point_chart_exact_threshold():
     rows = [{"date": str(i), "price": p} for i, p in enumerate([90, 110, 101.01, 101])]
     assert point_swing(rows[:-1], 9)["turns"] == []
     assert point_swing(rows, 9)["turns"][0]["price"] == 110
     assert point_swing(rows, 9)["direction"] == "down"
-    assert risk_budget(100, 50, 48, 10, 5, 1, True)["units"] == 4
-    assert risk_budget(100, 50, 48, 10, 5, 1, False)["units"] is None
 
 
 def test_old_level_break_then_retest_requires_separate_bar():
