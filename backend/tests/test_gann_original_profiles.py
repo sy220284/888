@@ -230,3 +230,24 @@ def test_next_open_array_replay_matches_scalar_reference_exactly():
                         result["turnover_events"], result["one_price_assumed_fills"],
                         result["unknown_signal_sessions"], result["end_position_open"]) == (
                         portfolio-1., benchmark-1., trades, one_price, unknown, position)
+
+
+def test_hilo_placebo_sampling_preserves_every_draw_and_rng_sequence():
+    import numpy as np
+    from app.indicators.gann_hilo_study import _sampling_plan, _placebo_means
+
+    values = np.random.default_rng(124)
+    for draws, shapes in ((1000, ((100, 3), (98, 4), (89, 2))),
+                          (37, ((800, 700), (20, 20))), (1000, ((400, 70),))):
+        plan = _sampling_plan(486, draws, shapes)
+        assert _sampling_plan(486, draws, shapes) is plan
+        reference = np.random.default_rng(486)
+        streamed = np.random.default_rng(486)
+        for (population, count), indices in zip(shapes, plan, strict=True):
+            returns = values.normal(size=population)
+            expected = np.array([reference.choice(returns, size=count, replace=False).mean() for _ in range(draws)])
+            np.testing.assert_array_equal(_placebo_means(returns, count, draws, streamed, indices), expected)
+            np.testing.assert_array_equal(_placebo_means(returns, count, draws, streamed), expected)
+            assert not indices.flags.writeable
+        assert streamed.bit_generator.state == reference.bit_generator.state
+    _sampling_plan.cache_clear()

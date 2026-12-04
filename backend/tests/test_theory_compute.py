@@ -50,6 +50,13 @@ def test_float64_matrix_and_cached_pivots_and_ranges():
             for last in range(first,len(rows),17):
                 assert axis.interval(first,last)==(min(r["low"] for r in rows[first:last+1]),
                                                   max(r["high"] for r in rows[first:last+1]))
+        # Local repeated requests no longer touch the matrix cache. A new
+        # axis over the same registered immutable matrix must still hit it.
+        from app.indicators.theory_compute import PriceAxis
+        other = PriceAxis(rows, scope.cache, axis.market)
+        for radius in (1,2,4,8,16,420):
+            assert axis.pivots(radius) is axis.pivots(radius)
+            np.testing.assert_array_equal(other.pivots(radius), axis.pivots(radius))
         assert scope.cache.snapshot()["hits"]>=6
     assert list(pivot_events(rows,4))==reference(rows,4)
 

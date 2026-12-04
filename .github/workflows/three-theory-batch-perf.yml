@@ -11,6 +11,8 @@ on:
       - backend/app/indicators/chan_f1.py
       - backend/app/indicators/chan_compiled.py
       - backend/app/indicators/gann.py
+      - backend/app/indicators/gann_hilo_study.py
+      - backend/app/indicators/gann_angle_study.py
       - backend/app/indicators/elliott_cross_period.py
       - backend/chan/**
       - backend/app/indicators/elliott_grammar.py
