@@ -1,6 +1,13 @@
+from datetime import date, timedelta
+from itertools import pairwise
 from math import exp, log
 
-from app.indicators.elliott import Pivot, _active_extension_targets, _wave3_extension_amplitude
+from app.indicators.elliott import (
+    Pivot,
+    _active_extension_targets,
+    _wave3_extension_amplitude,
+    wave_scenarios,
+)
 
 CONFIRMED = [{"leg": "3", "status": "细分符合", "pattern": "五浪推动"}]
 UNPROVEN = [{"leg": "3", "status": "未见完整直接细分", "pattern": None}]
@@ -67,6 +74,67 @@ def test_targets_already_reached_are_dropped():
     out = _active_extension_targets(_up_points(), CONFIRMED, bars)
     assert out["evidence"]["status"] == "confirmed"
     assert out["targets"] == []
+
+
+def _linear_bars(corners):
+    # Piecewise-linear daily closes through (index, price) corners;
+    # OHLC all sit on the path so strict pivots land exactly on corners.
+    closes = {}
+    for (i0, p0), (i1, p1) in pairwise(corners):
+        for i in range(i0, i1 + 1):
+            closes[i] = p0 + (p1 - p0) * (i - i0) / (i1 - i0)
+    start = date(2025, 1, 1)
+    return [{"date": (start + timedelta(days=i)).isoformat(), "open": closes[i],
+             "high": closes[i], "low": closes[i], "close": closes[i], "volume": 1000}
+            for i in sorted(closes)]
+
+
+def _developing_record(result, prices):
+    for record in result["recognition"] + result["active"]:
+        if (record["pattern"] == "推动浪进行中" and record.get("active_leg") == "5"
+                and [point["price"] for point in record["points"]] == prices):
+            return record
+    raise AssertionError("developing impulse record not found")
+
+
+def test_wave_scenarios_confirmed_extension_targets_end_to_end():
+    # Wave 3 (105 -> 150) is an amplitude extension candidate whose own
+    # five-wave subdivision (105 -> 125 -> 121 -> 140 -> 136 -> 150) is
+    # genuinely visible at the finer pivot radius, so the production
+    # wave_scenarios path must confirm it and attach the targets.
+    bars = _linear_bars([(0, 120.0), (10, 100.0), (20, 110.0), (28, 105.0),
+                         (34, 125.0), (37, 121.0), (43, 140.0), (46, 136.0),
+                         (52, 150.0), (62, 135.0), (72, 142.0)])
+    result = wave_scenarios(bars, period="day")
+    record = _developing_record(result, [100.0, 110.0, 105.0, 150.0, 135.0])
+    leg1 = log(110.0) - log(100.0)
+    leg3 = log(150.0) - log(105.0)
+    assert record["active_extension_evidence"] == {
+        "leg": 3, "amplitude_ratio": round(leg3 / leg1, 6),
+        "basis": "subdivision_confirmed", "status": "confirmed"}
+    expected = sorted([135.0 * exp(0.618 * leg1), 135.0 * exp(leg1)],
+                      key=lambda price: abs(price - 135.0))
+    assert [row["price"] for row in record["extension_targets"]] == expected
+    assert [row["relation"] for row in record["extension_targets"]] == [
+        "wave5_0.618_of_wave1", "wave5_equality_with_wave1"]
+    assert round(record["extension_targets"][1]["price"], 6) == 148.5
+    assert all(row["basis"] == "extended_wave3_subdivision_confirmed"
+               and row["extension_leg"] == 3 and row["scale"] == "log"
+               for row in record["extension_targets"])
+
+
+def test_wave_scenarios_unproven_extension_no_crash_no_targets():
+    # Same amplitude profile but wave 3 is one straight leg: nothing can
+    # prove its subdivision.  The developing record must survive with
+    # the amplitude-only evidence row and no targets (regression: this
+    # input used to crash wave_scenarios in the subdivision recheck).
+    bars = _linear_bars([(0, 120.0), (10, 100.0), (20, 110.0), (30, 105.0),
+                         (45, 150.0), (55, 135.0), (65, 142.0)])
+    result = wave_scenarios(bars, period="day")
+    record = _developing_record(result, [100.0, 110.0, 105.0, 150.0, 135.0])
+    assert record["active_extension_evidence"]["basis"] == "amplitude_only"
+    assert record["active_extension_evidence"]["status"] == "unverified_no_subdivision_evidence"
+    assert record["extension_targets"] == []
 
 
 def test_down_impulse_targets_project_below_wave4_endpoint():
