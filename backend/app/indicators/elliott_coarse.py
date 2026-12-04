@@ -16,7 +16,6 @@ MAX_PIVOTS = 48
 RECENT_ENDS = 6
 PATH_BUDGET = 1800
 DISPLAY_LIMIT = 8
-RANGE_ENDS = 2
 RANGE_VARIANTS = 4
 RANGE_LIMIT = 96
 SHAPES = {
@@ -74,6 +73,29 @@ def _possible_tail(path, kind, pivots):
             return False
         return len(path) < 6 or values[3] > values[5]
     return len(path) < 4 or values[1] > values[3]
+
+
+def _bounded_range_keys(ranges, limit):
+    """Give each observed endpoint a slot before repeating denser buckets."""
+    endpoints = defaultdict(list)
+    for key in ranges:
+        kind, start, end = key
+        endpoints[(kind, end)].append(key)
+    tiers = [iter(sorted(values, key=lambda key: key[1]))
+             for _, values in sorted(endpoints.items(), key=lambda item: (-item[0][1], item[0][0]))]
+    selected = []
+    while tiers and len(selected) < limit:
+        pending = []
+        for tier in tiers:
+            key = next(tier, None)
+            if key is None:
+                continue
+            selected.append(key)
+            if len(selected) == limit:
+                break
+            pending.append(tier)
+        tiers = pending
+    return sorted(selected, key=lambda key: (-key[2], key[0], key[1]))
 
 
 def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII):
@@ -192,22 +214,19 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII)
     # Compact secondary drill-down for recent terminal pivots. Group by
     # interval so one start's many variants cannot hide another plausible
     # start. The user selects a range; every path is still drawn by the engine.
-    terminal = {kind: set(sorted({k[-1] for family,k in findings if family == kind},
-                                 reverse=True)[:RANGE_ENDS]) for kind in SHAPES}
     ranges = defaultdict(list)
     for (kind, indexes), evidence in findings.items():
-        if indexes[-1] in terminal[kind]:
-            ranges[(kind, indexes[0], indexes[-1])].append(((kind,indexes), evidence))
-    range_keys = sorted(ranges, key=lambda k: (-k[2], k[0], k[1]))
+        ranges[(kind, indexes[0], indexes[-1])].append(((kind,indexes), evidence))
+    range_keys = _bounded_range_keys(ranges, RANGE_LIMIT)
     compact = []
-    for kind, start, end in range_keys[:RANGE_LIMIT]:
+    for kind, start, end in range_keys:
         rows = []
         for _, (path, _, _, skipped) in sorted(ranges[(kind,start,end)], key=rank)[:RANGE_VARIANTS]:
             rows.append({"up":not path[0].high, "at":[(p.index,p.confirmed_at) for p in path],
                          "skipped":skipped})
         compact.append({"family":kind,"start":start,"end":end,"paths":rows})
 
-    out = {"candidates":candidates,"ranges":compact,"range_limit_reached":len(range_keys)>RANGE_LIMIT,
+    out = {"candidates":candidates,"ranges":compact,"range_limit_reached":len(ranges)>len(range_keys),
            "candidate_count":len(findings),"lanes":runs,"scope":"price_geometry_only"}
     if diagnostic:
         out["paths"] = [(kind, tuple(bars[i]["date"] for i in indices)) for kind,indices in findings]

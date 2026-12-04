@@ -28,7 +28,7 @@ it('opens the published screen coordinate and restores the existing results with
     await act(async()=>click('开始筛选'))
     await vi.waitFor(async()=>{await act(async()=>{});expect(host.textContent).toContain('600000.SH')})
     await act(async()=>click('600000.SH'))
-    expect(inspect).toHaveBeenLastCalledWith('600000.SH',{symbol:'600000.SH',taskId:'scan1',theory:'chan',
+    expect(inspect).toHaveBeenLastCalledWith('600000.SH',{taskId:'scan1',theory:'chan',
       options:{period:'week',as_of:'2025-01-06',price_basis:'hfq',bi_standard:'106'}})
     await act(async()=>click('返回筛选结果'))
     expect(host.textContent).toContain('600000.SH')
@@ -53,12 +53,71 @@ it('reads an earlier verified close without submitting a scan',async()=>{
   const root=createRoot(host)
   try {
     await act(async()=>root.render(<QueryClientProvider client={client}>
-      <TheoryScreenPanel asset="stock" asOf="2025-01-07" active/>
+      <TheoryScreenPanel asset="stock" asOf="" active/>
     </QueryClientProvider>))
     await vi.waitFor(async()=>{await act(async()=>{});expect(host.textContent).toContain('已核验快照：2025-01-06')})
     expect(host.textContent).toContain('新收盘结果尚未发布')
     expect(host.textContent).toContain('600000.SH')
     expect(start).not.toHaveBeenCalled()
+  } finally {
+    await act(async()=>root.unmount())
+    client.clear()
+    host.remove()
+  }
+})
+
+it('uses a single historical date for snapshot lookup, scan, and visible task',async()=>{
+  published.mockReset().mockResolvedValue(null)
+  start.mockReset().mockResolvedValue({task_id:'historical-task',as_of:'2025-01-03',total:1})
+  result.mockReset().mockResolvedValue({done:true,complete:true,task_id:'historical-task',as_of:'2025-01-03',total:1,
+    processed:1,settings:{asset_type:'stock',period:'day',price_basis:'qfq',bi_standard:'81'},
+    errors:{},absent:[],rows:[{symbol:'600001.SH',chan:1,elliott:null,gann:null}]})
+  const client=new QueryClient({defaultOptions:{queries:{retry:false}}})
+  const host=document.body.appendChild(document.createElement('div'))
+  const root=createRoot(host)
+  const render=(asOf:string)=>act(async()=>root.render(<QueryClientProvider client={client}>
+    <TheoryScreenPanel asset="stock" asOf={asOf} active/>
+  </QueryClientProvider>))
+  try {
+    await render('2025-01-03')
+    expect(published).toHaveBeenLastCalledWith(expect.objectContaining({as_of:'2025-01-03'}))
+    await act(async()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='开始筛选')!.click())
+    expect(start).toHaveBeenLastCalledWith(expect.objectContaining({as_of:'2025-01-03'}))
+    await vi.waitFor(async()=>{await act(async()=>{});expect(host.textContent).toContain('600001.SH')})
+    await render('2025-01-06')
+    expect(published).toHaveBeenLastCalledWith(expect.objectContaining({as_of:'2025-01-06'}))
+    expect(host.textContent).not.toContain('600001.SH')
+  } finally {
+    await act(async()=>root.unmount())
+    client.clear()
+    host.remove()
+  }
+})
+
+it('keeps a verified previous close visible when the new market scan fails', async()=>{
+  const settings={asset_type:'stock',period:'day',price_basis:'qfq',bi_standard:'81'}
+  published.mockReset().mockResolvedValue({
+    complete:true,done:true,task_id:'old-verified',as_of:'2025-01-06',total:1,processed:1,settings,
+    snapshot_state:'previous',requested_as_of:'2025-01-07',
+    errors:{},absent:[],rows:[{symbol:'600000.SH',chan:1,elliott:null,gann:null}]
+  })
+  start.mockReset().mockResolvedValue({task_id:'new-failed',as_of:'2025-01-07',total:1})
+  result.mockReset().mockResolvedValue({complete:false,done:true,task_id:'new-failed',as_of:'2025-01-07',
+    total:1,processed:1,settings,errors:{'000001.SZ':'模拟缺档'},absent:[],rows:[],error:'所有证券计算失败，请检查错误详情后重试'})
+  const client=new QueryClient({defaultOptions:{queries:{retry:false}}})
+  const host=document.body.appendChild(document.createElement('div'))
+  const root=createRoot(host)
+  try {
+    await act(async()=>root.render(<QueryClientProvider client={client}>
+      <TheoryScreenPanel asset="stock" asOf="" active/>
+    </QueryClientProvider>))
+    await vi.waitFor(async()=>{await act(async()=>{});expect(host.textContent).toContain('600000.SH')})
+    await act(async()=>[...host.querySelectorAll('button')].find(b=>b.textContent==='开始筛选')!.click())
+    await vi.waitFor(async()=>{await act(async()=>{});expect(host.textContent).toContain('所有证券计算失败')})
+    expect(host.textContent).toContain('已核验快照：2025-01-06')
+    expect(host.textContent).toContain('本次失败证券')
+    expect(host.textContent).toContain('000001.SZ：模拟缺档')
+    expect([...host.querySelectorAll('button')].find(b=>b.textContent==='开始筛选')?.disabled).toBe(false)
   } finally {
     await act(async()=>root.unmount())
     client.clear()

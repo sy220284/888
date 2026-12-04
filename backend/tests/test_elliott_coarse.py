@@ -73,3 +73,15 @@ def test_neighbor_diagnostics_do_not_change_coarse_candidates_or_ranks():
         assert proof["neighbors"].keys() == {str(r) for r in (row["radius"]-1,row["radius"]+1) if r>0}
         if any(s in ("search_incomplete","pending_confirmation") for s in proof["neighbors"].values()):
             assert proof["status"] == "untested"
+
+
+def test_dense_latest_wave_endpoint_does_not_hide_other_observed_endpoints():
+    from app.indicators.elliott_coarse import _bounded_range_keys
+
+    dense = {("I", start, 100) for start in range(90)}
+    alternatives = {("I", 2, 88), ("Z", 10, 88), ("I", 3, 71)}
+    selected = _bounded_range_keys(dense | alternatives, 5)
+    assert len(selected) == 5
+    assert alternatives <= set(selected)
+    assert ("I", 0, 100) in selected
+    assert selected == _bounded_range_keys(reversed(sorted(dense | alternatives)), 5)

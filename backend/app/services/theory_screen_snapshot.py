@@ -8,7 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 
 _PREFIX = "theory-snapshot-"
-_VERSION = 1
+_VERSION = 2
 _KEEP_DATES = 32
 _PROFILE_KEYS = ("asset_type", "period", "price_basis", "bi_standard")
 
@@ -51,8 +51,13 @@ def _decode(row):
         payload = json.loads(raw)
     except (zlib.error, UnicodeError, json.JSONDecodeError) as exc:
         raise SnapshotCorrupt("收盘快照无法读取") from exc
-    if (payload.get("snapshot_schema"), payload.get("task_id")) != (_VERSION, task_id):
+    version = payload.get("snapshot_schema")
+    if version not in (1, _VERSION) or payload.get("task_id") != task_id:
         raise SnapshotCorrupt("收盘快照版本或身份不一致")
+    # V1 could seal an incomplete universe, or even no successful rows.
+    # Keep older fully successful snapshots readable; skip false publications.
+    if version == 1 and (payload["errors"] or not payload["rows"]):
+        return None
     return payload
 
 
@@ -70,19 +75,25 @@ def latest(repo, settings, cutoff, *, exact=False):
         if db is None:
             return None
         comparison = "=" if exact else "<="
-        return _decode(db.execute(
+        rows = db.execute(
             f"""SELECT task_id, checksum, packed FROM snapshots
-                WHERE profile=? AND deadline{comparison}? ORDER BY deadline DESC LIMIT 1""",
+                WHERE profile=? AND deadline{comparison}? ORDER BY deadline DESC""",
             (_profile(settings), cutoff.isoformat()),
-        ).fetchone())
+        )
+        for row in rows:
+            payload = _decode(row)
+            if payload is not None:
+                return payload
+        return None
 
 
 def publish(repo, payload, *, validate):
     settings, deadline, source = (payload[k] for k in ("settings", "as_of", "source_version"))
     symbols = [row["symbol"] for row in payload["rows"]] + list(payload["errors"])
     if (not payload["complete"] or not payload["done"] or payload["absent"]
+            or payload["errors"] or not symbols
             or len(symbols) != len(set(symbols)) or len(symbols) != payload["total"]):
-        raise ValueError("只能发布逐证券均已核验或记录失败的完整收盘快照")
+        raise ValueError("只能发布所有证券均计算成功且已核验的完整收盘快照")
     profile = _profile(settings)
     task_id = _PREFIX + sha256(f"{_VERSION}/{profile}/{deadline}/{source}".encode()).hexdigest()
     payload = {**payload, "snapshot_schema": _VERSION, "task_id": task_id}

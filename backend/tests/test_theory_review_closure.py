@@ -35,12 +35,13 @@ def test_first_observation_outcome_is_immutable_and_revisions_are_versioned(tmp_
     assert next_view[old["id"]]["current_recalculation"]["status"] == "miss"
 
 
-def test_screen_chart_api_preserves_verified_coordinate_and_refuses_revision(monkeypatch):
+@pytest.mark.parametrize("complete", [True, False])
+def test_screen_chart_api_preserves_verified_coordinate_and_refuses_revision(monkeypatch, complete):
     from app.api import stock_analysis as api
     cutoff = "2025-01-06"
     symbol = "600000.SH"
     proof = {key: "f"*64 for key in screen.screen_proof({})}
-    snapshot = {"as_of": cutoff, "complete": True, "source_version": "original",
+    snapshot = {"as_of": cutoff, "complete": complete, "done": True, "error": None, "source_version": "original",
                 "settings": {"asset_type": "stock", "period": "week", "price_basis": "qfq", "bi_standard": "106"},
                 "rows": [{"symbol": symbol, "chart_proof": proof}]}
     source = {"version":"original"}

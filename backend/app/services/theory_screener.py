@@ -67,7 +67,7 @@ def screen_proof(payload):
 
 def verified_screen_row(repo, task_id, symbol, *, cutoff, period, basis, standard):
     snapshot = result(repo, task_id)
-    if not snapshot or not snapshot["complete"]:
+    if not snapshot or not snapshot["done"] or snapshot["error"]:
         raise ScreenSnapshotError("扫描结果已过期或尚未发布，请重新扫描")
     settings = snapshot["settings"]
     if (not settings or cutoff is None or (cutoff.isoformat(), period, basis, standard)
@@ -236,11 +236,19 @@ def submit(repo,request,on_submit, *, bypass_snapshot=False):
                 "errors": {symbol: error for chunk in staged.values() for symbol, error in chunk["errors"].items()},
                 "total": total, "processed": total, "absent": [], "done": True, "complete": True, "error": None,
             }, validate=verify_source)
-        if request.symbols is None:
+        has_errors = any(chunk["errors"] for chunk in staged.values())
+        has_rows = any(chunk["rows"] for chunk in staged.values())
+        if request.symbols is None and not has_errors:
             handle.publish_verified(staged, persist=persist)
         else:
+            # Keep per-security diagnostics in the task. Only a fully
+            # successful universe can replace the durable verified close.
             handle.publish_verified(staged, persist=verify_source)
-    handle=strategy_run_queue.MANAGER.get_or_submit(key,ids,job,reuse_completed_ms=300000,
+            if not has_rows:
+                handle.fail("所有证券计算失败，请检查错误详情后重试", status_code=422)
+    # The durable snapshot is the only completed-result cache for full
+    # market scans. Requests still share running work, and partials retry.
+    handle=strategy_run_queue.MANAGER.get_or_submit(key,ids,job,reuse_completed_ms=0,
         source_version=version,on_submit=on_submit)
     return {"task_id":handle.id,"as_of":cutoff.isoformat(),"total":len(observed)+len(absent)}
 
@@ -255,15 +263,17 @@ def result(repo,task_id):
         return None
     chunks=list(snapshot["results"].values())
     progress=snapshot["progress"]
+    errors = {symbol:error for chunk in chunks for symbol,error in chunk["errors"].items()}
+    absent = [symbol for chunk in chunks for symbol in chunk["absent"]]
+    complete = snapshot["done"] and not (snapshot["error"] or errors or absent)
     return {"task_id":task_id,"as_of":chunks[0]["as_of"] if chunks else None,
             "total":chunks[0]["total"] if chunks else progress.get("total"),
             "processed":progress.get("processed",0),
             "source_version":chunks[0]["source_version"] if chunks else None,
             "settings":chunks[0].get("settings") if chunks else None,
             "rows":[row for chunk in chunks for row in chunk["rows"]],
-            "errors":{symbol:error for chunk in chunks for symbol,error in chunk["errors"].items()},
-            "absent":[symbol for chunk in chunks for symbol in chunk["absent"]],
-            "complete":snapshot["done"] and not snapshot["error"],
+            "errors":errors, "absent":absent,
+            "complete":complete,
             "done":snapshot["done"],"error":snapshot["error"]}
 
 

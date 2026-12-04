@@ -255,7 +255,7 @@ def test_batch_matches_cold_individual_and_one_bulk_read(monkeypatch):
 
 
 
-def test_screen_queue_reuses_result_and_isolates_scope(tmp_path,monkeypatch):
+def test_screen_queue_retries_partial_result_and_isolates_scope(tmp_path,monkeypatch):
     from types import SimpleNamespace
     from app.services import theory_screener as screen
     from app.services.strategy_run_queue import StrategyRunManager
@@ -276,11 +276,12 @@ def test_screen_queue_reuses_result_and_isolates_scope(tmp_path,monkeypatch):
         result=screen.result(repo,task["task_id"])
         if result["done"]:break
         time.sleep(.01)
-    assert result["complete"] and result["rows"]==[{"symbol":"600000.SH"}]
+    assert result["done"] and not result["complete"] and result["error"] is None
+    assert result["rows"]==[{"symbol":"600000.SH"}]
     assert result["absent"]==["000001.SZ"] and result["total"]==2
     again=screen.submit(repo,screen.TheoryScreenRequest(as_of=now.date(),symbols=["600000.SH","000001.SZ"]),lambda:admitted.append(1))
-    assert again==task and admitted==[1]
-    assert screen.result(SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path/"other")),task["task_id"]) is None
+    assert again["task_id"]!=task["task_id"] and admitted==[1,1]
+    assert screen.result(SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path/"other")),again["task_id"]) is None
 
 
 def test_screen_rejects_midrun_revision_without_publishing_rows(tmp_path,monkeypatch):

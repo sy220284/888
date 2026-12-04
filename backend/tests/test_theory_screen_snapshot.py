@@ -23,7 +23,7 @@ def repo(path):
 def result(day=DAY, version="source"):
     return {
         "as_of": day.isoformat(), "source_version": version, "settings": SETTINGS,
-        "rows": [{"symbol": "600000.SH", "chan": None}], "errors": {"000001.SZ": "缺档截断"},
+        "rows": [{"symbol": "600000.SH", "chan": None}, {"symbol": "000001.SZ", "chan": None}], "errors": {},
         "absent": [], "processed": 2, "total": 2, "done": True, "complete": True, "error": None,
     }
 
@@ -84,36 +84,79 @@ def test_failed_or_incomplete_universe_is_never_published(tmp_path):
     assert storage.latest(r, SETTINGS, DAY) is None
 
 
-def test_scan_publishes_only_after_source_reverified(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failed", [0, 1, 2])
+def test_scan_only_seals_full_success_and_failed_or_partial_jobs_retry(tmp_path, monkeypatch, failed):
     r = repo(tmp_path)
     versions = ["source"]
     r.get_backtest_raw_daily = lambda *a, **k: pl.DataFrame({"symbol": ["600000.SH", "000001.SZ"]})
     monkeypatch.setattr(screen, "cn_now", lambda: datetime(2025, 1, 7, 16, tzinfo=CN_TZ))
     monkeypatch.setattr(screen, "source_identity", lambda *a: versions[-1])
-    envelopes = []
-
-    class Handle:
-        id = "task"
-        def set_progress(self, *_): pass
-        def cancel_requested(self): return False
-        def publish_verified(self, chunks, *, persist):
-            persist()
-            envelopes.append(chunks)
+    previous = storage.publish(r, result(DAY, "source"), validate=lambda: None)
+    tasks = {}
 
     def capture(key, ids, job, **kwargs):
-        job(Handle())
-        return Handle()
+        assert kwargs["reuse_completed_ms"] == 0
+        task_id = f"task-{len(tasks)}"
+        view = {"done": False, "error": None, "results": {}}
+        tasks[task_id] = view
+
+        class Handle:
+            id = task_id
+            def set_progress(self, processed, total): view["progress"] = {"processed": processed, "total": total}
+            def cancel_requested(self): return False
+            def publish_verified(self, chunks, *, persist):
+                persist()
+                view["results"] = chunks
+            def fail(self, message, **_):
+                view["error"] = message
+
+        handle = Handle()
+        job(handle)
+        view["done"] = True
+        return handle
 
     def analyze(repo, symbols, periods, now, cutoff, *, on_error, **kwargs):
-        assert storage.latest(r, SETTINGS, cutoff) is None
-        on_error("000001.SZ", "缺档")
-        yield "600000.SH", "day", {"symbol": "600000.SH", "period": "day"}
+        assert storage.latest(r, SETTINGS, cutoff) == previous
+        for i, symbol in enumerate(symbols):
+            if i < failed:
+                on_error(symbol, "缺档")
+            else:
+                yield symbol, "day", {"symbol": symbol, "period": "day"}
 
     monkeypatch.setattr(screen.strategy_run_queue.MANAGER, "get_or_submit", capture)
     monkeypatch.setattr(screen, "screen_row", lambda payload, cutoff: payload)
     monkeypatch.setattr(screen, "analyze_market", analyze)
-    screen.submit(r, screen.TheoryScreenRequest(as_of=DAY), None)
-    published = storage.latest(r, SETTINGS, DAY)
-    assert published["rows"] == [{"symbol": "600000.SH", "period": "day"}]
-    assert published["errors"] == {"000001.SZ": "缺档"}
-    assert len(envelopes) == 1
+    monkeypatch.setattr(screen.strategy_run_queue.MANAGER, "scoped_snapshot", lambda task_id, _: tasks[task_id])
+    req = screen.TheoryScreenRequest(as_of=NEXT)
+    first = screen.submit(r, req, None)
+    view = screen.result(r, first["task_id"])
+    assert view["done"] and view["complete"] is (failed == 0)
+    assert len(view["rows"]) == 2-failed and len(view["errors"]) == failed
+    assert bool(view["error"]) is (failed == 2)
+    if failed:
+        assert storage.latest(r, SETTINGS, NEXT) == previous
+        assert screen.submit(r, req, None)["task_id"] != first["task_id"]
+    else:
+        published = storage.latest(r, SETTINGS, NEXT)
+        assert not published["errors"] and len(published["rows"]) == 2
+        assert screen.submit(r, req, None)["task_id"] == published["task_id"]
+
+
+def test_legacy_failed_publication_does_not_hide_previous_complete_close(tmp_path):
+    import json
+    import sqlite3
+    import zlib
+    from hashlib import sha256
+
+    r = repo(tmp_path)
+    previous = storage.publish(r, result(DAY), validate=lambda: None)
+    raw_id = "theory-snapshot-" + "1" * 64
+    invalid = {**result(NEXT), "snapshot_schema": 1, "task_id": raw_id,
+               "rows": [], "errors": {"600000.SH": "失败", "000001.SZ": "失败"}}
+    encoded = json.dumps(invalid).encode()
+    with sqlite3.connect(storage._path(r)) as con:
+        con.execute("INSERT INTO snapshots VALUES(?, ?, ?, ?, ?)",
+                    ("stock/day/qfq/81", NEXT.isoformat(), raw_id, sha256(encoded).hexdigest(), zlib.compress(encoded)))
+    assert storage.read_id(r, raw_id) is None
+    assert storage.latest(r, SETTINGS, NEXT, exact=True) is None
+    assert storage.latest(r, SETTINGS, NEXT) == previous

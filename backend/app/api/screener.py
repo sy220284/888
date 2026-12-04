@@ -500,6 +500,10 @@ def published_theory_screen(request: Request, asset_type: Literal["stock", "etf"
 def run_theory_screen(req: TheoryScreenRequest, request: Request):
     try:
         return theory_screener.submit(request.app.state.repo,req,lambda:_admit_submission(request))
+    except theory_screener.theory_screen_snapshot.SnapshotCorrupt as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except WorkBusyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "1"}) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400,detail=str(exc)) from exc
 
