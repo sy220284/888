@@ -150,38 +150,46 @@ def submit(repo,request,on_submit):
         # evidence. Progress is separate from unverified rows.
         if source_identity(repo,asset,cutoff,request.price_basis)!=version:
             raise WorkBusyError("扫描期间行情、复权或停牌凭证发生更新，请重新扫描")
-        staged={}
-        processed=len(absent)
-        total=len(observed)+len(absent)
-        handle.set_progress(processed,total)
-        for sid,symbols in zip(ids,chunks,strict=True):
+        total = len(observed) + len(absent)
+        processed = set()
+        membership = {symbol: sid for sid, symbols in zip(ids, chunks, strict=True) for symbol in symbols}
+        staged = {sid: {"as_of": cutoff.isoformat(), "total": total, "rows": [], "errors": {},
+                        "absent": absent if sid == "0" else [], "source_version": version,
+                        "settings": settings} for sid in ids}
+        handle.set_progress(len(absent), total)
+
+        def admit(symbol):
+            if symbol not in membership or symbol in processed:
+                raise WorkBusyError("扫描产出重复或未知证券，请重新扫描")
+            processed.add(symbol)
+            handle.set_progress(len(processed) + len(absent), total)
+            return staged[membership[symbol]]
+
+        def record_error(symbol, error):
+            admit(symbol)["errors"][symbol] = error
+
+        # One scan, one bounded process pool. No row is visible before verification.
+        for symbol, period, payload in analyze_market(
+                repo, observed, (request.period,), now, cutoff, price_basis=request.price_basis,
+                bi_standard=request.bi_standard, on_error=record_error, screen_only=True,
+                cancelled=handle.cancel_requested):
             if handle.cancel_requested():
-                handle.fail("扫描已取消",status_code=409)
-                return
-            errors={}
-            rows=[]
-            for symbol,_,payload in analyze_market(
-                repo,symbols,(request.period,),now,cutoff,price_basis=request.price_basis,
-                bi_standard=request.bi_standard,on_error=lambda s,e:errors.__setitem__(s,e),screen_only=True,cancelled=handle.cancel_requested):
-                # Rows are kept incrementally: one bad payload must not
-                # discard the symbols already screened in this chunk.
-                try:
-                    rows.append(screen_row(payload,cutoff))
-                except MemoryError:
-                    raise
-                except Exception as exc:
-                    errors[symbol]=str(exc)
-            if handle.cancel_requested():
-                handle.fail("扫描已取消",status_code=409)
-                return
-            staged[sid]={"as_of":cutoff.isoformat(),"total":total,
-                         "rows":rows,"errors":errors,"absent":absent if sid=="0" else [],"source_version":version,
-                         "settings":settings}
-            processed+=len(symbols)
-            handle.set_progress(processed,total)
+                break
+            try:
+                row = screen_row(payload, cutoff)
+                if row["symbol"] != symbol or period != request.period:
+                    raise ValueError("扫描结果证券或周期与任务不一致")
+            except MemoryError:
+                raise
+            except Exception as exc:
+                record_error(symbol, str(exc))
+            else:
+                admit(symbol)["rows"].append(row)
         if handle.cancel_requested():
-            handle.fail("扫描已取消",status_code=409)
+            handle.fail("扫描已取消", status_code=409)
             return
+        if len(processed) != len(observed):
+            raise WorkBusyError("扫描有未产出且无失败记录的证券，请重新扫描")
         if source_identity(repo,asset,cutoff,request.price_basis)!=version:
             raise WorkBusyError("扫描期间行情、复权或停牌凭证发生更新，请重新扫描")
         handle.publish_verified(staged)

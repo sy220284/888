@@ -277,7 +277,7 @@ jobs:
         working-directory: backend
         run: |
           uv sync --extra dev --frozen
-          uv run --frozen pytest tests/test_three_theories.py tests/test_three_theories_depth.py tests/test_three_theories_regressions.py tests/test_theory_upstream_ports.py tests/test_gann_original_profiles.py tests/test_chan_f1.py tests/test_elliott_grammar.py tests/test_elliott_cross_period.py tests/test_theory_price_basis.py tests/test_theory_minute.py tests/test_theory_market_benchmark.py tests/test_tsp_cli_contract.py tests/test_assistant_auto_approve.py -q
+          uv run --frozen pytest tests/test_three_theories.py tests/test_three_theories_depth.py tests/test_three_theories_regressions.py tests/test_theory_upstream_ports.py tests/test_gann_original_profiles.py tests/test_chan_f1.py tests/test_elliott_grammar.py tests/test_elliott_paths.py tests/test_theory_checkpoint_storage.py tests/test_elliott_cross_period.py tests/test_theory_price_basis.py tests/test_theory_minute.py tests/test_theory_market_benchmark.py tests/test_tsp_cli_contract.py tests/test_assistant_auto_approve.py -q
   quality_frontend:
     runs-on: ubuntu-latest
     defaults:

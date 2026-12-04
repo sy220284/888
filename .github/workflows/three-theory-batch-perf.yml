@@ -7,6 +7,10 @@ on:
       - backend/app/services/theory_label_review.py
       - backend/app/indicators/theory_compute.py
       - backend/app/indicators/elliott.py
+      - backend/app/indicators/elliott_paths.py
+      - backend/app/indicators/chan_f1.py
+      - backend/app/indicators/chan_compiled.py
+      - backend/app/indicators/gann.py
       - backend/app/indicators/elliott_cross_period.py
       - backend/chan/**
       - backend/app/indicators/elliott_grammar.py

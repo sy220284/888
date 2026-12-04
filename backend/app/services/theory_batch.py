@@ -1,5 +1,10 @@
 """Shared multi-security closed-market calculation for screening and snapshots."""
+from concurrent.futures import ProcessPoolExecutor, TimeoutError as FutureTimeout
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta
+import multiprocessing as mp
+import os
 from types import SimpleNamespace
 
 import polars as pl
@@ -14,7 +19,49 @@ RAW_SCHEMA = {"date":pl.Date, **{f"raw_{k}":pl.Float64 for k in ("open","high","
 FACTOR_SCHEMA = {"trade_date":pl.Date,"ex_factor":pl.Float64}
 
 
-class MarketChunk:
+@dataclass
+class FrozenMarketChunk:
+    """Read-only-by-contract data adapter; no live repository handle is sent to workers."""
+
+    assets: dict
+    raw: dict
+    factors: dict
+    status: dict
+    store: object = None
+
+    def shard(self, members):
+        root = getattr(self.store, "data_dir", None)
+        return FrozenMarketChunk(
+            {s: self.assets[s] for s in members},
+            {s: self.raw[s] for s in members if s in self.raw},
+            {s: self.factors[s] for s in members if s in self.factors},
+            {s: self.status[s] for s in members if s in self.status},
+            SimpleNamespace(data_dir=root) if root is not None else None,
+        )
+
+    def resolve_asset_type(self,symbol):
+        return self.assets[symbol]
+
+    def get_backtest_raw_daily(self,symbols,start,end,**kwargs):
+        if len(symbols)!=1:
+            raise ValueError("已冻结批量行情只允许单列结构读取")
+        frame=self.raw.get(symbols[0])
+        if frame is None:
+            return pl.DataFrame(schema=RAW_SCHEMA)
+        return frame.filter(pl.col("date").is_between(start,end))
+
+    def get_theory_factor_events(self,symbol,end,asset):
+        if asset=="index":
+            raise TheoryInputError("该资产没有复权因子")
+        frame=self.factors.get(symbol)
+        return pl.DataFrame(schema=FACTOR_SCHEMA) if frame is None else frame.filter(pl.col("trade_date").is_null() | (pl.col("trade_date")<=end))
+
+    def get_daily_nontrading_evidence(self,symbol,start,end):
+        return {day:dict(value) for day,value in self.status.get(symbol,{}).items() if start<=day<=end}
+
+
+
+class MarketChunk(FrozenMarketChunk):
     """Load each asset partition and factor table once per bounded chunk."""
     def __init__(self, repo, symbols, start, end, basis):
         self.assets = {symbol:repo.resolve_asset_type(symbol) for symbol in symbols}
@@ -39,26 +86,6 @@ class MarketChunk:
             read_status=getattr(repo,"get_daily_nontrading_evidence_batch",None)
             if read_status is not None:
                 self.status.update(read_status(members,start,end,asset))
-
-    def resolve_asset_type(self,symbol):
-        return self.assets[symbol]
-
-    def get_backtest_raw_daily(self,symbols,start,end,**kwargs):
-        if len(symbols)!=1:
-            raise ValueError("已冻结批量行情只允许单列结构读取")
-        frame=self.raw.get(symbols[0])
-        if frame is None:
-            return pl.DataFrame(schema=RAW_SCHEMA)
-        return frame.filter(pl.col("date").is_between(start,end))
-
-    def get_theory_factor_events(self,symbol,end,asset):
-        if asset=="index":
-            raise TheoryInputError("该资产没有复权因子")
-        frame=self.factors.get(symbol)
-        return pl.DataFrame(schema=FACTOR_SCHEMA) if frame is None else frame.filter(pl.col("trade_date").is_null() | (pl.col("trade_date")<=end))
-
-    def get_daily_nontrading_evidence(self,symbol,start,end):
-        return {day:dict(value) for day,value in self.status.get(symbol,{}).items() if start<=day<=end}
 
 
 def _axes(prepared, periods):
@@ -85,100 +112,182 @@ class TheoryBatchError(Exception):
                 **({"period": self.period} if self.period is not None else {})}
 
 
-def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw", bi_standard="81",
-                   chunk_size=CHUNK_SIZE, cancelled=None, on_error=None, on_error_record=None,
-                   screen_only=False, wave_observations=False):
-    def report(symbol, exc, *, period=None):
-        if on_error is None and on_error_record is None:
-            raise exc
-        if on_error is not None:
-            on_error(symbol, str(exc))
-        if on_error_record is not None:
-            on_error_record(TheoryBatchError(symbol, type(exc).__name__, str(exc), period=period))
-    """Bounded matrix batches; deterministic symbol/period order; no future data.
-
-    Structural state machines remain independent per security. Missing data
-    remains missing. The packed feature matrix does not interpolate calendar
-    gaps. When the caller supplies ``on_error``, every per-symbol failure
-    (chunk construction, input errors and analysis exceptions alike) is
-    reported and the batch
-    continues with the remaining symbols; ``on_error`` keeps its legacy
-    ``(symbol, message)`` string contract, while ``on_error_record``
-    additionally receives a typed :class:`TheoryBatchError`. Process-level
-    failures (MemoryError and other BaseExceptions) always propagate.
-    """
-    symbols=tuple(symbols)
-    periods=tuple(periods)
-    if not symbols or len(set(symbols))!=len(symbols):
-        raise ValueError("证券范围必须非空且唯一")
-    if not periods or len(set(periods))!=len(periods) or set(periods)-{"day","week","month"}:
-        raise ValueError("批量分析仅接受唯一的日周月周期")
-    if not 1<=chunk_size<=128:
-        raise ValueError("批量大小须为1至128")
-    end=as_of or svc.closed_through(now)
-    if end>svc.closed_through(now):
-        raise ValueError("分析日期必须已收盘")
-    start=(end-timedelta(days=9000)).replace(day=1)
-    calendar_now=min(now,datetime.combine(end,svc.CLOSE_READY,tzinfo=now.tzinfo)) if as_of else now
-    for offset in range(0,len(symbols),chunk_size):
+def _calculate_chunk(chunk, members, periods, now, as_of, start, end, calendar_now,
+                     price_basis, bi_standard, screen_only, wave_observations, cancelled):
+    histories = {}
+    for symbol in members:
         if cancelled and cancelled():
             return
-        members=symbols[offset:offset+chunk_size]
         try:
-            chunk=MarketChunk(repo,members,start,end,price_basis)
+            histories[symbol] = svc._prepare_history(chunk, symbol, start, end, calendar_now, price_basis)
         except MemoryError:
             raise
         except Exception as exc:
-            # Chunk construction is part of the per-chunk isolation boundary:
-            # a corrupt partition or factor table degrades every member of
-            # this chunk to a recorded failure instead of aborting the run.
-            for symbol in members:
-                report(symbol, exc)
-            continue
-        histories={}
+            yield symbol, None, None, exc
+    charts = (chart for prepared in histories.values() for chart in _axes(prepared, periods))
+    with packed_theory_axes(charts):
         for symbol in members:
+            if symbol not in histories:
+                continue
             if cancelled and cancelled():
                 return
+            prepared = histories[symbol]
+            observation_axis = ()
             try:
-                prepared=svc._prepare_history(chunk,symbol,start,end,calendar_now,price_basis)
-                histories[symbol]=prepared
-            except MemoryError:
-                raise
-            except Exception as exc:
-                report(symbol, exc)
-        # The matrix consumes the iterator only if a cold structure needs a
-        # price feature. A wholly cached scan never builds chart axes.
-        charts=(chart for prepared in histories.values() for chart in _axes(prepared,periods))
-        with packed_theory_axes(charts):
-            for symbol in members:
-                if symbol not in histories:
-                    continue
-                prepared = histories[symbol]
-                observation_axis = ()
                 if wave_observations:
                     sessions = prepared.source[0]
-                    # Research tracks crossings on actual trading days, even
-                    # while the requested weekly or monthly candle stays open.
                     daily = prepared.cross_axis("day").rows
                     eligible_days = set(sessions)
                     observation_axis = tuple({"date": row["date"].isoformat(),
                                               **{k: row[k] for k in ("low", "high", "close")}}
                                              for row in daily[-420:] if row["date"] in eligible_days)
-                with theory_scope():
-                    for period in periods:
-                        if cancelled and cancelled():
-                            return
-                        try:
-                            payload = svc._analyze_three_theories(
-                                chunk, symbol, period, now, as_of, bi_standard=bi_standard,
-                                price_basis=price_basis, prepared=prepared, screen_only=screen_only,
-                            )
-                        except MemoryError:
-                            raise
-                        except Exception as exc:
-                            report(symbol, exc, period=period)
-                            continue
+            except MemoryError:
+                raise
+            except Exception as exc:
+                yield symbol, None, None, exc
+                continue
+            with theory_scope():
+                for period in periods:
+                    if cancelled and cancelled():
+                        return
+                    try:
+                        payload = svc._analyze_three_theories(
+                            chunk, symbol, period, now, as_of, bi_standard=bi_standard,
+                            price_basis=price_basis, prepared=prepared, screen_only=screen_only,
+                        )
                         if wave_observations:
                             axis = () if payload["daily_coverage"]["calendar_tail_unverified"] else observation_axis
                             payload = {**payload, "_wave_observations": axis}
+                    except MemoryError:
+                        raise
+                    except Exception as exc:
+                        yield symbol, period, None, exc
+                        continue
+                    yield symbol, period, payload, None
+
+
+_WORKER_STOP = None
+
+
+def _init_market_worker(stop):
+    global _WORKER_STOP
+    _WORKER_STOP = stop
+
+
+def _run_shard(chunk, members, *args):
+    # Error identity is data across the process boundary. Arbitrary exception
+    # classes need not be pickleable; MemoryError still propagates.
+    return [(s, p, value, None if exc is None else (type(exc).__name__, str(exc)))
+            for s, p, value, exc in _calculate_chunk(
+                chunk, members, *args, cancelled=_WORKER_STOP.is_set)]
+
+
+def _worker_count(size, requested=None):
+    if requested is not None:
+        if type(requested) is not int or not 1 <= requested <= 8:
+            raise ValueError("三理论并行进程数须为1至8")
+        return min(size, requested)
+    if size < 32:
+        return 1
+    from app.services.memory_budget import memory_budget
+    cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+    # Preserve a GiB for the server; budget 768 MiB per numerical worker.
+    memory_slots = max(1, (memory_budget().available_bytes - 1024**3) // (768 * 1024**2))
+    return max(1, min(cpu, memory_slots, 8, (size + 7) // 8))
+
+
+@contextmanager
+def _market_executor(workers):
+    if workers == 1:
+        yield None
+        return
+    context = mp.get_context("spawn")
+    stop = context.Event()
+    executor = ProcessPoolExecutor(max_workers=workers, mp_context=context,
+                                   initializer=_init_market_worker, initargs=(stop,))
+    try:
+        yield executor
+    finally:
+        stop.set()
+        executor.shutdown(wait=True, cancel_futures=True)
+
+
+def _wait_shard(future, cancelled):
+    while True:
+        if cancelled and cancelled():
+            return None
+        try:
+            return future.result(timeout=.1)
+        except FutureTimeout:
+            if future.done():
+                return future.result()
+
+
+def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw", bi_standard="81",
+                   chunk_size=CHUNK_SIZE, cancelled=None, on_error=None, on_error_record=None,
+                   screen_only=False, wave_observations=False, workers=None):
+    """Bounded matrix batches with independent, ordered process shards.
+
+    Each source chunk is read once by the owner. Workers receive only frozen
+    columns, never a live repository. Processes live for the entire scan.
+    Results retain symbol/period order; cancellation joins all workers.
+    """
+    def report(record, original=None):
+        if on_error is None and on_error_record is None:
+            raise original if original is not None else record
+        if on_error is not None:
+            on_error(record.symbol, record.message)
+        if on_error_record is not None:
+            on_error_record(record)
+
+    symbols = tuple(symbols)
+    periods = tuple(periods)
+    if not symbols or len(set(symbols)) != len(symbols):
+        raise ValueError("证券范围必须非空且唯一")
+    if not periods or len(set(periods)) != len(periods) or set(periods) - {"day", "week", "month"}:
+        raise ValueError("批量分析仅接受唯一的日周月周期")
+    if not 1 <= chunk_size <= 128:
+        raise ValueError("批量大小须为1至128")
+    end = as_of or svc.closed_through(now)
+    if end > svc.closed_through(now):
+        raise ValueError("分析日期必须已收盘")
+    start = (end - timedelta(days=9000)).replace(day=1)
+    calendar_now = min(now, datetime.combine(end, svc.CLOSE_READY, tzinfo=now.tzinfo)) if as_of else now
+    count = _worker_count(len(symbols), workers)
+    args = (periods, now, as_of, start, end, calendar_now, price_basis,
+            bi_standard, screen_only, wave_observations)
+    with _market_executor(count) as executor:
+        for offset in range(0, len(symbols), chunk_size):
+            if cancelled and cancelled():
+                return
+            members = symbols[offset:offset + chunk_size]
+            try:
+                chunk = MarketChunk(repo, members, start, end, price_basis)
+            except MemoryError:
+                raise
+            except Exception as exc:
+                for symbol in members:
+                    report(TheoryBatchError(symbol, type(exc).__name__, str(exc)), exc)
+                continue
+            if executor is None:
+                for symbol, period, payload, exc in _calculate_chunk(chunk, members, *args, cancelled):
+                    if exc is not None:
+                        report(TheoryBatchError(symbol, type(exc).__name__, str(exc), period=period), exc)
+                    else:
+                        yield symbol, period, payload
+                continue
+            # More shards than workers balance dense and sparse Elliott trees.
+            width = max(1, min(4, (len(members) + count - 1) // count))
+            groups = [members[i:i + width] for i in range(0, len(members), width)]
+            futures = [executor.submit(_run_shard, chunk.shard(group), group, *args) for group in groups]
+            for future in futures:
+                rows = _wait_shard(future, cancelled)
+                if rows is None:
+                    return
+                for symbol, period, payload, error in rows:
+                    if cancelled and cancelled():
+                        return
+                    if error is not None:
+                        report(TheoryBatchError(symbol, *error, period=period))
+                    else:
                         yield symbol, period, payload

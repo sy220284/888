@@ -148,7 +148,7 @@ def test_screen_verifies_source_before_and_after_run_not_per_chunk(tmp_path,monk
         calls.append(1)
         return "source"
     monkeypatch.setattr(screen,"source_identity",identity)
-    monkeypatch.setattr(screen,"analyze_market",lambda *args,**kwargs:iter([("600000.SH","day",{"symbol":"600000.SH"})]))
+    monkeypatch.setattr(screen,"analyze_market",lambda repo,symbols,*args,**kwargs:((s,"day",{"symbol":s}) for s in symbols))
     monkeypatch.setattr(screen,"screen_row",lambda payload,cutoff:{"symbol":payload["symbol"]})
     symbols=[f"{600000+i}.SH" for i in range(130)]  # 3 chunks of 64
     repo=SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path),
@@ -267,7 +267,7 @@ def test_screen_queue_reuses_result_and_isolates_scope(tmp_path,monkeypatch):
     now=datetime(2025,1,24,16,tzinfo=ZoneInfo("Asia/Shanghai"))
     monkeypatch.setattr(screen,"cn_now",lambda:now)
     monkeypatch.setattr(screen,"source_identity",lambda *args:"source")
-    monkeypatch.setattr(screen,"analyze_market",lambda *args,**kwargs:iter([("600000.SH","day",{"symbol":"600000.SH"})]))
+    monkeypatch.setattr(screen,"analyze_market",lambda repo,symbols,*args,**kwargs:((s,"day",{"symbol":s}) for s in symbols))
     monkeypatch.setattr(screen,"screen_row",lambda payload,cutoff:{"symbol":payload["symbol"]})
     repo=SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path),get_backtest_raw_daily=lambda *args,**kw:pl.DataFrame({"symbol":["600000.SH"]}))
     admitted=[]
@@ -299,10 +299,10 @@ def test_screen_rejects_midrun_revision_without_publishing_rows(tmp_path,monkeyp
     monkeypatch.setattr(screen,"source_identity",lambda *args:version[0])
     def analyze(repo,symbols,*args,**kwargs):
         for symbol in symbols:
+            if symbol=="600064.SH":
+                reached.set()
+                assert resume.wait(5)
             yield symbol,"day",{"symbol":symbol}
-        if symbols[0]=="600064.SH":
-            reached.set()
-            assert resume.wait(5)
     monkeypatch.setattr(screen,"analyze_market",analyze)
     monkeypatch.setattr(screen,"screen_row",lambda payload,cutoff:payload)
     symbols=[f"{600000+i}.SH" for i in range(65)]
@@ -322,3 +322,38 @@ def test_screen_rejects_midrun_revision_without_publishing_rows(tmp_path,monkeyp
         time.sleep(.01)
     assert result["done"] and not result["complete"] and not result["rows"]
     assert "发生更新" in result["error"] and result["source_version"] is None
+
+
+
+def test_spawned_market_shards_match_serial_and_preserve_source_reads():
+    symbols = ["600000.SH", "000001.SZ"]
+    now = datetime(2025, 1, 24, 16, tzinfo=ZoneInfo("Asia/Shanghai"))
+    cutoff = now.date()
+    sessions = [d for d in visible_sessions(symbols[0], date(2024, 9, 1), now) if d <= cutoff]
+    frame = pl.DataFrame([{"symbol": s, "date": d, "raw_open": p, "raw_high": p+1,
+                          "raw_low": p-1, "raw_close": p, "raw_volume": 100.}
+                         for j,s in enumerate(symbols) for i,d in enumerate(sessions)
+                         for p in [20+j+sin(i/5)*2]])
+
+    class Repo:
+        reads = 0
+
+        def resolve_asset_type(self, symbol):
+            return "stock"
+
+        def get_backtest_raw_daily(self, symbols, start, end, **kwargs):
+            self.reads += 1
+            return frame.filter(pl.col("symbol").is_in(symbols))
+
+    repo = Repo()
+    periods = ("day", "week", "month")
+    _ANALYSIS_WORK.clear()
+    _CHART_WORK.clear()
+    expected = list(analyze_market(repo, symbols, periods, now, cutoff, workers=1))
+    assert repo.reads == 1
+    repo.reads = 0
+    actual = list(analyze_market(repo, symbols, periods, now, cutoff, workers=2))
+    assert repo.reads == 1
+    assert actual == expected
+    _ANALYSIS_WORK.clear()
+    _CHART_WORK.clear()

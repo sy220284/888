@@ -107,6 +107,8 @@ def _checkpoint_key(identity):
 
 
 def _decode_checkpoint(blob, digest):
+    if not isinstance(blob, bytes):
+        raise ValueError("invalid theory checkpoint payload type")
     stream = zlib.decompressobj()
     raw = stream.decompress(blob, _MAX_RAW + 1)
     if len(raw) > _MAX_RAW or not stream.eof or stream.unused_data:
