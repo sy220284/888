@@ -229,7 +229,7 @@ function TheoryFieldPublish({ report }: { report: EngineResearchReport }) {
   const [asset, setAsset] = useState<'stock' | 'etf'>(assets[0] ?? 'stock')
   const publish = useMutation({ mutationFn: () => api.publishTheoryField(report.plan_id, report.node_id.replace(/\.report$/, ''), { period, theory, asset }) })
   if (summary.knowledge !== 'historical_versions') return <p className="text-sm text-secondary">回溯重建结果只用于观察研究，历史策略字段需要历史可知版本。</p>
-  if (summary.strategy_evidence_version !== 'theory-point-in-time-v2') return <p className="text-sm text-secondary">此报告使用旧版时点规则，重新运行研究后才能发布策略字段；原报告仍可查看和导出。</p>
+  if (summary.strategy_evidence_version !== 'theory-point-in-time-v3') return <p className="text-sm text-secondary">此报告使用旧版时点规则，重新运行研究后才能发布策略字段；原报告仍可查看和导出。</p>
   if (!list(summary.rows).some(r => record(r).strategy_evidence_eligible === true)) return <p className="text-sm text-secondary">本报告没有已核验策略截面，可重新准备证据并运行研究；原报告仍可查看和导出。</p>
   if (!assets.length) return <p className="text-sm text-secondary">指数仅用于研究筛选。</p>
   return <section className="space-y-3 border-t border-border pt-3">
@@ -242,7 +242,8 @@ function TheoryFieldPublish({ report }: { report: EngineResearchReport }) {
     </div>
     <Button disabled={publish.isPending || !periods.length} onClick={() => publish.mutate()}>{publish.isPending ? '正在校验并发布' : '发布到数据引擎'}</Button>
     {publish.error && <ErrorNotice error={publish.error}/>}
-    {publish.data && <div className="space-y-2 text-sm"><p>已发布 {publish.data.observations} 个截面，其中 {publish.data.non_null} 个有方向证据，{publish.data.withheld} 个因证据不足保留为空。</p>
+    {publish.data && <div className="space-y-2 text-sm"><p>已发布 {publish.data.observations} 个截面，其中 {publish.data.non_null} 个有可用于策略研究的方向。{publish.data.withheld} 个因历史证据不足留空
+      {!!publish.data.observation_only_withheld && `，${publish.data.observation_only_withheld} 个观察方向未发布为策略信号`}。</p>
       <p>将固定数据版本放入 prepare.versions，字段引用和执行配置放入 prepare.run，公式字段放入策略定义。不会修改现有策略。</p>
       <pre className="whitespace-pre-wrap break-all">{JSON.stringify({versions:[publish.data.dataset],extension_fields:[publish.data.field_reference],formula_operand:publish.data.formula_operand,execution:{timeframe:"1d",signal_at:"bar_close",fill_at:publish.data.execution_policy.fill_at,decision_delay_seconds:publish.data.execution_policy.minimum_delay_seconds}},null,2)}</pre></div>}
   </section>

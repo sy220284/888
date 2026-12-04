@@ -1041,13 +1041,13 @@ test('three-theory report filters structural evidence without showing financial 
 test('verified theory report publishes a strategy field with the delayed daily execution template', async () => {
   const publish = vi.spyOn(api, 'publishTheoryField').mockResolvedValue({
     dataset:{dataset_id:'theory.data',version_id:'immutable'}, field_reference:{dataset_id:'theory.data',field_sha256:'proof'},
-    formula_operand:{alias:'ext_day_chan_selected_direction'}, observations:2, non_null:1, withheld:1,
+    formula_operand:{alias:'ext_day_chan_selected_direction'}, observations:3, non_null:1, withheld:1, observation_only_withheld:1,
     execution_policy:{fill_at:'next_open',valid_until:'through_next_trading_day',minimum_delay_seconds:2100},
     availability:'15:35 Asia/Shanghai; valid through the next trading day',scope:'research',archive_id:'fixed',
   })
   await render(<Report report={{...report('theory','research.report'),
     execution:{kind:'theory_scan',identity:'verified-report',path:'output'},
-    summary:{kind:'theory_scan',knowledge:'historical_versions',strategy_evidence_version:'theory-point-in-time-v2',rows:[
+    summary:{kind:'theory_scan',knowledge:'historical_versions',strategy_evidence_version:'theory-point-in-time-v3',rows:[
       {period:'day',asset:'etf',symbol:'510300.SH',strategy_evidence_eligible:true},
       {period:'day',asset:'index',symbol:'000001.SH',strategy_evidence_eligible:true},
     ]},
@@ -1056,13 +1056,14 @@ test('verified theory report publishes a strategy field with the delayed daily e
   await click('发布到数据引擎')
   expect(publish).toHaveBeenCalledWith('theory','research',{period:'day',theory:'chan',asset:'etf'})
   expect(host.textContent).toContain('"decision_delay_seconds": 2100')
-  expect(host.textContent).toContain('1 个因证据不足保留为空')
+  expect(host.textContent).toContain('1 个因历史证据不足留空')
+  expect(host.textContent).toContain('1 个观察方向未发布为策略信号')
 })
 
 test('legacy theory reports stay readable but cannot publish obsolete timing evidence', async () => {
   await render(<Report report={{...report('theory','research.report'),
     execution:{kind:'theory_scan',identity:'old-report',path:'output'},
-    summary:{kind:'theory_scan',knowledge:'historical_versions',rows:[
+    summary:{kind:'theory_scan',knowledge:'historical_versions',strategy_evidence_version:'theory-point-in-time-v2',rows:[
       {period:'day',asset:'stock',symbol:'600000.SH',strategy_evidence_eligible:true},
     ]},
   }} />)

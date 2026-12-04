@@ -87,7 +87,11 @@ export function TheoryScreenPanel({asset,asOf,maxDate,active}: {
       {r.calendar_prefix_unverified?' / 早期日历待核':''}
       {r.quarantined_closed_day_count ? ` / 已隔离 ${r.quarantined_closed_day_count} 根休市日 K` : ''}
     </> : '—'
-    else if (r && (col.id==='chan'||col.id==='elliott'||col.id==='gann')) value=<DirBlock value={r[col.id]}/>
+    else if (r && (col.id==='chan'||col.id==='elliott'||col.id==='gann')) {
+      const grade=r.signal_evidence?.[col.id]?.grade
+      value=<><DirBlock value={r[col.id]}/>
+        {grade&&<span className="ml-1 text-xs text-muted">{grade==='confirmed_movement'?'结构':'观察'}</span>}</>
+    }
     else if (r) value=r[col.id as 'f1_count'|'elliott_count'|'latest_bar'] ?? '—'
     return <td className={`px-3 py-2 ${col.id==='coverage'?'break-words':'whitespace-nowrap'}`}>{value}</td>
   }

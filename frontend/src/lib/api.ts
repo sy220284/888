@@ -3315,7 +3315,10 @@ interface TodayResearch {
 
 type TheoryScreenResult = {
     task_id:string; as_of:string|null; total:number|null; processed?:number; source_version?:string|null; done:boolean; complete:boolean; error:string|null;
-    rows:{symbol:string;period:string;latest_bar:string|null;coverage:string;calendar_prefix_unverified:boolean;quarantined_closed_day_count?:number;f1_count:number;elliott_count:number;cross_status:string|null;chan:number|null;elliott:number|null;gann:number|null}[];
+    rows:{symbol:string;period:string;latest_bar:string|null;coverage:string;calendar_prefix_unverified:boolean;quarantined_closed_day_count?:number;f1_count:number;elliott_count:number;cross_status:string|null;chan:number|null;elliott:number|null;gann:number|null;
+      signal_evidence?: Partial<Record<'chan'|'elliott'|'gann',{
+        grade:'confirmed_movement'|'observation_only'; method:string; scope:string; evidence_known_at:string
+      }>>}[];
     settings?: { asset_type: 'stock' | 'etf'; period: 'day' | 'week' | 'month'; price_basis: 'raw' | 'qfq' | 'hfq'; bi_standard: '81' | '106' | '2007-09-18' } | null;
     errors:Record<string,string>;absent:string[]
   }
@@ -3366,7 +3369,7 @@ export const api = {
     { quiet: true },
   ),
   publishTheoryField: (id: string, nodeId: string, body: { period: 'day' | 'week' | 'month'; theory: 'chan' | 'elliott' | 'gann'; asset: 'stock' | 'etf' }) =>
-    request<{ dataset: { dataset_id: string; version_id: string }; field_reference: { dataset_id: string; field_sha256: string }; formula_operand: Record<string, unknown>; observations: number; non_null: number; withheld: number; execution_policy: { fill_at: "next_open"; valid_until: "through_next_trading_day"; minimum_delay_seconds: number }; availability: string; scope: string; archive_id: string }>(
+    request<{ dataset: { dataset_id: string; version_id: string }; field_reference: { dataset_id: string; field_sha256: string }; formula_operand: Record<string, unknown>; observations: number; non_null: number; withheld: number; observation_only_withheld?: number; execution_policy: { fill_at: "next_open"; valid_until: "through_next_trading_day"; minimum_delay_seconds: number }; availability: string; scope: string; archive_id: string }>(
       `/api/engine-jobs/${encodeURIComponent(id)}/reports/${encodeURIComponent(nodeId)}/theory-field`,
       { method: 'POST', body: JSON.stringify(body), quiet: true, timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS },
     ),
