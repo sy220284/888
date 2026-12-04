@@ -9,7 +9,7 @@ from datetime import datetime
 
 from app.indicators.theory_search_budget import SearchBudget
 from app.indicators.elliott_paths import reachable_paths
-from app.indicators.elliott_grammar import allowed_parent, flat_b_deep_enough, geometry, geometry_inputs, geometry_prepared, parse_wave_grammar, projected_wave5_respects_wave3, swing_price_pair
+from app.indicators.elliott_grammar import allowed_parent, axis_geometry_inputs, flat_b_deep_enough, geometry, geometry_inputs, geometry_prepared, parse_wave_grammar, projected_wave5_respects_wave3, swing_price_pair
 from app.indicators.elliott_active import active_projection, fibonacci_time_windows, projection_axis
 from app.indicators.elliott_degree import describe_degree
 from app.indicators.elliott_governance import govern_scenarios, projection_coverage
@@ -93,7 +93,9 @@ def _shape(points: Sequence[Pivot], bars: Sequence[dict] | None = None) -> list[
                     else:
                         low, high = axis.interval(left.index+1,right.index-1)
                         extrema.append((min(left.price,right.price,low),max(left.price,right.price,high)))
-            prepared = geometry_inputs(prices, [p.index for p in points], extrema)
+                prepared = axis_geometry_inputs(axis, prices, [p.index for p in points], extrema)
+            else:
+                prepared = geometry_inputs(prices, [p.index for p in points])
         return geometry_prepared(kind, prepared)
 
     labels = ("0", "1", "2", "3", "4", "5")

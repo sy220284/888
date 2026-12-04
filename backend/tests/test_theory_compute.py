@@ -254,3 +254,45 @@ def test_pen_only_context_matches_full_analysis(standard):
     for count in (0,4,55,120,260):
         raw = _chan_inputs([{**r,"date":date.fromisoformat(r["date"])} for r in bars(count)])
         assert chan_pen_tail(raw, standard) == tail_state(analyze_chan_profile(raw, standard))
+
+
+def test_pivot_axis_reuses_same_observation_without_prefix_revalidation(monkeypatch):
+    from app.indicators import theory_compute as tc
+    rows = bars(420)
+    original = tc._PIVOT_PREFIXES.evaluate
+    calls = []
+    def counted(*args, **kwargs):
+        calls.append(args[4])
+        return original(*args, **kwargs)
+    monkeypatch.setattr(tc._PIVOT_PREFIXES, "evaluate", counted)
+    with tc.theory_scope():
+        tc.bind_axis(rows, "600000.SH", ("pivot-reuse-test", "day"))
+        axis = tc.price_axis(rows)
+        for radius in (1, 2, 4, 8, 16):
+            first = axis.pivots(radius)
+            assert axis.pivots(radius) is first
+            assert not first.flags.writeable
+            np.testing.assert_array_equal(first, tc._strict_pivots(axis.high, axis.low, radius))
+    assert calls == [1, 2, 4, 8, 16]
+
+
+def test_axis_geometry_grid_matches_original_exact_coordinates():
+    from app.indicators.elliott_grammar import axis_geometry_inputs, geometry_inputs, geometry_prepared
+    rows = bars(420)
+    with theory_scope():
+        axis = price_axis(rows)
+        for radius in (1, 2, 4, 8):
+            pivots = list(pivot_events(rows, radius))
+            for count, kinds in ((4, ("Z", "F")), (6, ("I", "L", "E", "T"))):
+                for first in range(len(pivots)-count+1):
+                    points = pivots[first:first+count]
+                    prices = [p.price for p in points]
+                    times = [p.index for p in points]
+                    extrema = []
+                    for a, b in zip(points, points[1:]):
+                        lo, hi = axis.interval(a.index+1, b.index-1) if b.index-a.index>1 else (a.price,b.price)
+                        extrema.append((min(a.price,b.price,lo,hi), max(a.price,b.price,lo,hi)))
+                    optimized = axis_geometry_inputs(axis, prices, times, extrema)
+                    reference = geometry_inputs(prices, times, extrema)
+                    for kind in kinds:
+                        assert geometry_prepared(kind, optimized) == geometry_prepared(kind, reference)

@@ -172,6 +172,28 @@ def geometry_inputs(prices, times=None, extrema=None):
             tuple(tuple(grid(p) for p in pair) for pair in ranges) if ranges is not None else None)
 
 
+@lru_cache(maxsize=65_536)
+def _grid_price(scale, value):
+    """Convert an exact decimal to a shared axis grid, never round."""
+    price = _exact_price(value)
+    quotient, remainder = divmod(scale, price.denominator)
+    if remainder:
+        raise ValueError("价格不在声明的精确坐标网格内")
+    return price.numerator * quotient
+
+
+def axis_geometry_inputs(axis, prices, times, extrema):
+    """Use the same exact integer grid as the recursive grammar."""
+    scale = axis.decimal_scale
+    exact = tuple(_exact_price(p) for p in prices)
+    scale = lcm(scale, *(p.denominator for p in exact))
+    # Extrema come from the axis and the endpoints; both are on this grid.
+    points = tuple(_grid_price(scale, p) for p in exact)
+    relative = tuple(t-times[0] for t in times)
+    ranges = tuple(tuple(_grid_price(scale, p) for p in pair) for pair in extrema)
+    return points, relative, ranges
+
+
 def geometry_prepared(kind, prepared):
     return dict(_geometry_cached(kind, *prepared))
 
@@ -462,7 +484,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     scale = lcm(axis.decimal_scale, *(p.denominator for p in exact_prices)) if len(pivots) >= 4 else 1
 
     def units(price):
-        return price.numerator * (scale // price.denominator)
+        return _grid_price(scale, price)
 
     prices = tuple(units(p) for p in exact_prices)
     bar_indices = tuple(p.index for p in pivots)

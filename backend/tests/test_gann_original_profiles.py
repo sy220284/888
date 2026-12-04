@@ -187,3 +187,46 @@ def test_adapted_point_threshold_does_not_backdate_evidence_before_calibration()
     chart = original_analysis(bars,geometry)["point_swing"]
     assert chart["initial_turn"]["threshold_reached_at"] == "2025-01-02"
     assert chart["initial_turn"]["confirmed_at"] == chart["threshold_known_at"] == "2025-01-04"
+
+
+def test_next_open_array_replay_matches_scalar_reference_exactly():
+    import numpy as np
+    import pandas as pd
+    from app.indicators.gann_angle_study import next_open_replay
+
+    rng = np.random.default_rng(20261204)
+    for n in (2, 10, 420):
+        opens = rng.uniform(1, 200, n)
+        closes = rng.uniform(1, 200, n)
+        frame = pd.DataFrame({"open": opens, "close": closes,
+                              "high": np.maximum(opens, closes), "low": np.minimum(opens, closes)})
+        frame.loc[::7, ["high", "low"]] = 10.
+        desired = pd.Series(rng.choice([0., 1., np.nan], n))
+        for start in sorted({1, n//2, n-1}):
+            for cost in (0., 2., 19.3):
+                position = False
+                portfolio = benchmark = 1.
+                trades = one_price = unknown = 0
+                for i in range(start, n):
+                    row, prior = frame.iloc[i], frame.iloc[i-1]
+                    overnight = float(row["open"]/prior["close"])
+                    intraday = float(row["close"]/row["open"])
+                    portfolio *= overnight if position else 1.
+                    benchmark *= intraday*(overnight if i>start else 1.)
+                    signal = desired.iloc[i-1]
+                    if pd.isna(signal):
+                        unknown += 1
+                        target = position
+                    else:
+                        target = bool(signal)
+                    if target != position:
+                        trades += 1
+                        one_price += int(row["high"] == row["low"])
+                        portfolio *= 1.-cost/10000
+                        position = target
+                    portfolio *= intraday if position else 1.
+                result = next_open_replay(frame, desired, start, cost)
+                assert (result["strategy_return"], result["benchmark_return"],
+                        result["turnover_events"], result["one_price_assumed_fills"],
+                        result["unknown_signal_sessions"], result["end_position_open"]) == (
+                        portfolio-1., benchmark-1., trades, one_price, unknown, position)

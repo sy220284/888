@@ -237,14 +237,19 @@ def next_open_replay(frame: pd.DataFrame, desired: pd.Series, start: int, cost_b
     portfolio = benchmark = 1.0
     trades = one_price_trades = unknown_signal_sessions = 0
     open_count = len(frame) - start
-    for i in range(start, len(frame)):
-        row, prior = frame.iloc[i], frame.iloc[i - 1]
-        overnight = float(row["open"] / prior["close"])
-        intraday = float(row["close"] / row["open"])
+    # The required columns were already validated and converted once above.
+    # Iterate numeric arrays rather than allocating two Series per session.
+    # Keep the original sequential products and transaction order.
+    open_prices, highs, lows, closes = required.T
+    overnight_returns = open_prices[1:] / closes[:-1]
+    intraday_returns = closes[1:] / open_prices[1:]
+    one_price = highs[1:] == lows[1:]
+    signal_values = signals.to_numpy(dtype=float, na_value=np.nan)
+    for i, (overnight, intraday, signal) in enumerate(zip(overnight_returns, intraday_returns, signal_values, strict=True)):
+        overnight, intraday = float(overnight), float(intraday)
         portfolio *= overnight if position else 1.0
-        benchmark *= intraday * (overnight if i > start else 1.0)
-        signal = desired.iloc[i - 1]
-        if pd.isna(signal):
+        benchmark *= intraday * (overnight if i else 1.0)
+        if np.isnan(signal):
             # No new instruction: retain the position already held through the open.
             unknown_signal_sessions += 1
             target = position
@@ -252,7 +257,7 @@ def next_open_replay(frame: pd.DataFrame, desired: pd.Series, start: int, cost_b
             target = bool(signal)
         if target != position:
             trades += 1
-            one_price_trades += int(row["high"] == row["low"])
+            one_price_trades += int(one_price[i])
             portfolio *= 1.0 - cost_bps / 10_000
             position = target
         portfolio *= intraday if position else 1.0

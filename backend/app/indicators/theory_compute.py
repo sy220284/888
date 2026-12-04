@@ -168,6 +168,7 @@ class PriceAxis:
         self.high = market.high[:, 0] if market is not None else np.asarray([b["high"] for b in bars], dtype=np.float64)
         self.low = market.low[:, 0] if market is not None else np.asarray([b["low"] for b in bars], dtype=np.float64)
         self._extrema = None
+        self._pivot_results = {}
         self.batch = None
         self.column = None
         self.incremental_identity = None
@@ -194,9 +195,15 @@ class PriceAxis:
             if self.batch is not None:
                 return self.batch.pivots(radius, self.column)
             return self._compute("theory.strict_pivots", radius, lambda: _strict_pivots(self.high, self.low, radius))
-        if self.incremental_identity is not None:
-            return _PIVOT_PREFIXES.evaluate(self.incremental_identity, self.dates, self.high, self.low, radius, cold)
-        return cold()
+        # A PriceAxis is bound to one immutable observation. The many wave
+        # parsers and scenario passes on that axis must not revalidate or
+        # copy the same prefix on every pivot request.
+        if radius not in self._pivot_results:
+            result = (_PIVOT_PREFIXES.evaluate(self.incremental_identity, self.dates, self.high, self.low, radius, cold)
+                      if self.incremental_identity is not None else cold())
+            result.setflags(write=False)
+            self._pivot_results[radius] = result
+        return self._pivot_results[radius]
 
     def interval(self, first, last):
         """Inclusive low/high query, preserving the original binary64 extrema."""
@@ -235,6 +242,7 @@ class TheoryScope:
         axis = batch.axis(bars) if batch is not None else None
         if axis is not None:
             axis = copy(axis)
+            axis._pivot_results = {}
             axis.incremental_identity, axis.dates = identity, tuple(str(b['date']) for b in bars)
             self.axes[id(bars)] = axis
             # Retain the concrete list: otherwise CPython may reuse its id.
