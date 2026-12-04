@@ -7,7 +7,12 @@ import { ThreeTheories, type TheoryScreenPreview } from '@/components/stock-anal
 type Period = 'day'|'week'|'month'
 type Basis = 'raw'|'qfq'|'hfq'
 type Standard = '81'|'106'|'2007-09-18'
-const label=(n:number|null)=>n===1?'向上':n===-1?'向下':'—'
+// 方向矩阵用色块呈现：箭头+文字双编码，颜色不冒充价格涨跌（红绿只用于价格方向）。
+const DirBlock=({value}:{value:number|null})=>value===1
+  ?<span className="inline-block rounded bg-sky-400/15 px-1.5 py-0.5 font-medium text-sky-300">↑ 向上</span>
+  :value===-1
+    ?<span className="inline-block rounded bg-zinc-400/15 px-1.5 py-0.5 font-medium text-zinc-300">↓ 向下</span>
+    :<span className="text-muted">— 不足</span>
 export function TheoryScreenDialog({asset,asOf,onClose}:{asset:'stock'|'etf';asOf:string;onClose:()=>void}) {
   const [period,setPeriod]=useState<Period>('day')
   const [basis,setBasis]=useState<Basis>('qfq')
@@ -65,12 +70,13 @@ export function TheoryScreenDialog({asset,asOf,onClose}:{asset:'stock'|'etf';asO
       {task&&running&&<button disabled={cancel.isPending||cancel.isSuccess} onClick={()=>cancel.mutate()} className="ml-2 px-3 py-2 rounded-btn border border-border text-sm">{cancel.isSuccess?'取消请求已提交':'取消扫描'}</button>}
       {task&&<div className="text-sm space-y-1"><p>{task.as_of} · 已处理 {done}/{task.total} · {data?.complete?'完成':data?.done?'失败':done===task.total?'核验行情版本':'计算中'}</p><progress className="w-full" max={task.total} value={done}/></div>}
       {(launch.error||query.error||cancel.error||data?.error)&&<p role="alert" className="text-sm text-red-500">{String(launch.error||query.error||cancel.error||data?.error)}</p>}
-      {data?.complete&&<>
+      {data&&(data.rows.length>0||Object.keys(data.errors).length>0)&&<>
+        {!data.complete&&<p role="status" className="text-xs text-muted">扫描{data.done?'已结束':'进行中'}，已完成的结果先行展示；失败标的在表内行内标原因，不整单作废。</p>}
         <div className="flex flex-wrap items-center gap-2 text-sm"><select aria-label="筛选条件" value={filter} onChange={e=>{setFilter(e.target.value);setPage(0)}} className="border border-border rounded-btn bg-surface p-2"><option value="up">三理论一致向上</option><option value="down">三理论一致向下</option><option value="conflict">方向冲突</option><option value="chan">缠论向上</option><option value="elliott">波浪向上</option><option value="gann">江恩向上</option><option value="all">全部证据</option></select><input aria-label="搜索证券" value={search} onChange={e=>{setSearch(e.target.value);setPage(0)}} placeholder="搜索代码" className="border border-border rounded-btn bg-surface p-2"/><span className="text-muted">{rows.length} 项 · {Object.keys(data.errors).length} 项数据错误 · {data.absent.length} 项无当日行情</span></div>
-        <div className="overflow-x-auto"><table className="w-full text-xs whitespace-nowrap"><thead><tr>{['证券','缠论','波浪','江恩','F1','浪形','最后收盘','覆盖'].map(s=><th key={s} className="text-left p-2">{s}</th>)}</tr></thead><tbody>{rows.slice(page*50,page*50+50).map(r=><tr key={r.symbol} className="border-t border-border"><td className="p-2"><button className="text-accent" disabled={!data.settings} onClick={()=>open(r.symbol)}>{r.symbol}</button></td><td>{label(r.chan)}</td><td>{label(r.elliott)}</td><td>{label(r.gann)}</td><td>{r.f1_count}</td><td>{r.elliott_count}</td><td>{r.latest_bar||'—'}</td><td>{r.coverage==='checked'?'已核验':r.coverage==='unverified'?'待核验':'缺档截断'}{r.calendar_prefix_unverified?' / 早期日历待核':''}{r.quarantined_closed_day_count ? ` / 已隔离 ${r.quarantined_closed_day_count} 根休市日 K` : ''}</td></tr>)}</tbody></table></div>
+        <div className="overflow-x-auto"><table className="w-full text-xs whitespace-nowrap"><thead><tr>{['证券','缠论','波浪','江恩','F1','浪形','最后收盘','覆盖'].map(s=><th key={s} className="text-left p-2">{s}</th>)}</tr></thead><tbody>{rows.slice(page*50,page*50+50).map(r=><tr key={r.symbol} className="border-t border-border"><td className="p-2"><button className="text-accent" disabled={!data.settings} onClick={()=>open(r.symbol)}>{r.symbol}</button></td><td><DirBlock value={r.chan}/></td><td><DirBlock value={r.elliott}/></td><td><DirBlock value={r.gann}/></td><td>{r.f1_count}</td><td>{r.elliott_count}</td><td>{r.latest_bar||'—'}</td><td>{r.coverage==='checked'?'已核验':r.coverage==='unverified'?'待核验':'缺档截断'}{r.calendar_prefix_unverified?' / 早期日历待核':''}{r.quarantined_closed_day_count ? ` / 已隔离 ${r.quarantined_closed_day_count} 根休市日 K` : ''}</td></tr>)}{Object.entries(data.errors).map(([s,e])=><tr key={`err-${s}`} className="border-t border-border text-warning"><td className="p-2">{s}</td><td colSpan={7} className="p-2 whitespace-normal">计算失败：{e}</td></tr>)}</tbody></table></div>
         {!rows.length&&<p className="text-sm text-muted">当前已返回结果中没有符合条件的证券。</p>}
         <div className="flex items-center gap-3 text-sm"><button disabled={page===0} onClick={()=>setPage(p=>p-1)}>上一页</button><span>{page+1}/{Math.max(1,Math.ceil(rows.length/50))}</span><button disabled={(page+1)*50>=rows.length} onClick={()=>setPage(p=>p+1)}>下一页</button></div>
-        {(Object.keys(data.errors).length>0||data.absent.length>0)&&<details className="text-xs"><summary>查看未纳入证券与原因</summary>{Object.entries(data.errors).map(([s,e])=><p key={s}>{s}：{e}</p>)}{data.absent.length>0&&<p>无当日行情：{data.absent.join('、')}</p>}</details>}
+        {data.absent.length>0&&<details className="text-xs"><summary>查看无当日行情的证券</summary><p>无当日行情：{data.absent.join('、')}</p></details>}
       </>}
       </>}
     </div>

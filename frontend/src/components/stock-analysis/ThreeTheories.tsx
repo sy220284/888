@@ -18,9 +18,11 @@ import {
   wavePathBasisName,
 } from '@/lib/theoryLabels'
 import type { PlotSeries } from '@/lib/lightweight-model'
+import type { PlotDrawing } from '@/lib/custom-chart-indicators'
 import { QK } from '@/lib/queryKeys'
 import { StrictChanEvidence } from './StrictChanEvidence'
 import { ChanCenterExitEvidence } from './ChanCenterExitEvidence'
+import { ResearchBadge, TheoryStatus } from './TheoryStatus'
 
 type Tab = 'chan' | 'elliott' | 'gann'
 type Point = { date: string; price: number }
@@ -165,6 +167,7 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
   const [side, setSide] = useState<'low' | 'high'>('low')
   const [unitDraft, setUnitDraft] = useState('')
   const [anchorPicking, setAnchorPicking] = useState(false)
+  const [insp, setInsp] = useState<'evidence' | 'research' | 'provenance'>('evidence')
   useEffect(() => {
     const url = new URL(window.location.href)
     if (locked || url.pathname !== '/stock-analysis') return
@@ -201,7 +204,6 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
   const cross = data?.elliott_cross_period
   const crossStatus = data?.overview?.cross_status ?? cross?.status
   const adjacentStatus = data?.overview?.adjacent_status ?? cross?.adjacent_period?.status
-  const gannSession = data?.overview?.gann_session ?? data?.gann_calendar_replay?.session
   const gannAnchor = data?.overview?.gann_anchor ?? gann?.anchor
   const chart = useMemo(() => {
     const intraday = data?.period === 'minute'
@@ -210,6 +212,7 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
       data: (data?.bars ?? []).map(row => ({ time: chartTime(row.date, intraday), open: row.open, high: row.high, low: row.low, close: row.close })),
     }]
     const markers: SeriesMarker<Time>[] = []
+    const drawings: PlotDrawing[] = []
     if (tab === 'chan' && data?.chan) {
       const structures = data.chan
       const strokes = structures.bis.map(b => ({
@@ -233,14 +236,19 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
         [{ date: segment.start[0], price: segment.start[1] }, { date: segment.end[0], price: segment.end[1] }],
         '#f59e0b', segment.complete ? 0 : 2, intraday,
       )))
-      for (const [kind, zones, color] of [
-        ['bi', structures.bi_zss, '#818cf8'], ['xd', structures.xd_zss, '#c084fc'],
+      for (const [kind, zones, color, fill] of [
+        ['bi', structures.bi_zss, '#818cf8', 'rgba(129,140,248,0.20)'], ['xd', structures.xd_zss, '#c084fc', 'rgba(192,132,252,0.20)'],
       ] as const) {
         zones.slice(-12).forEach((z, i) => {
+          // 中枢画成半透明色带（band 原语填充 ZG—ZD 之间），边沿保留实线标出上下沿价位。
+          drawings.push({ kind: 'band', color: fill, points: [
+            { time: chartTime(z.start_dt, intraday), value: z.zg, end_value: z.zd },
+            { time: chartTime(z.end_dt, intraday), value: z.zg, end_value: z.zd },
+          ] })
           for (const bound of ['zg', 'zd'] as const) {
             series.push(line(`${kind}-${i}-${bound}`, [
               { date: z.start_dt, price: z[bound] }, { date: z.end_dt, price: z[bound] },
-            ], color, 2, intraday))
+            ], color, 0, intraday))
           }
         })
       }
@@ -253,6 +261,10 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
     }
     if (tab === 'elliott' && wave) {
       series.push(line('waves', wave.points, '#a78bfa', 0, intraday))
+      // 备选情景以灰色虚线幽灵线同图呈现，分歧落在哪一浪一眼可见。
+      data.elliott.forEach((item, i) => {
+        if (i !== scenario && item.points.length > 1) series.push(line(`wave-alt-${i}`, item.points, '#71717a', 2, intraday))
+      })
       for (const point of wave.points) markers.push({
         time: chartTime(point.date, intraday), color: '#a78bfa', text: point.label, position: 'aboveBar', shape: 'circle',
       })
@@ -268,9 +280,20 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
           { date: gann.anchor.date, price: gann.anchor.price }, { date: last, price: ray.price },
         ], ray.ratio === '1×1' ? '#f59e0b' : '#64748b', ray.ratio === '1×1' ? 0 : 2, intraday), range })
       }
+      // 时间窗在主图底部打标记（落在可见行情区间内的窗口），与下方时间窗表同源。
+      if (!intraday) {
+        const firstBar = data.bars[0]?.date.slice(0, 10)
+        const lastBar = data.bars.at(-1)?.date.slice(0, 10)
+        for (const w of gann.time_windows) {
+          const d = w.bar_date ?? w.session_date ?? w.calendar_date
+          if (d && firstBar && lastBar && d >= firstBar && d <= lastBar) markers.push({
+            time: chartTime(d, false), color: '#f59e0b', text: `窗 ${w.count}`, position: 'belowBar', shape: 'circle',
+          })
+        }
+      }
     }
     markers.sort((a, b) => String(a.time).localeCompare(String(b.time)))
-    return { series, markers }
+    return { series, markers, drawings: drawings.length ? [drawings] : undefined }
   }, [data, tab, wave, gann])
 
   function changeWindow(period: TheoryPeriod, asOf: string) {
@@ -280,6 +303,102 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
     setAnchorPicking(false)
     setOptions(current => ({ period, as_of: asOf || undefined, bi_standard: current.bi_standard, price_basis: current.price_basis, verify_intraday: current.verify_intraday, minutes: current.minutes, session_count: current.session_count }))
   }
+
+  // 检查器「溯源」页签：复算指纹、搜索预算与规则书版本集中在此，不占正文。
+  const provenancePane = data?.provenance ? <div className="space-y-1 break-all text-xs text-muted">
+    <p>分析 K 线 {data.provenance.observed_rows} 根 · {data.provenance.first_bar} 至 {data.provenance.last_bar}</p>
+    <p>分析 K 线 SHA-256 {data.provenance.input_bars_sha256}</p>
+    <p>原始日 K SHA-256 {data.provenance.raw_daily_sha256}</p>
+    <p>可见交易日历 SHA-256 {data.provenance.visible_sessions_sha256}</p>
+    {data.provenance.rulebook && <p>规则书 {data.provenance.rulebook.version} · 成笔口径 {data.provenance.rulebook.chan_stroke_profile}</p>}
+    {data.elliott_search_budget && <p>波浪搜索 {data.elliott_search_budget.spent.toLocaleString()} / {data.elliott_search_budget.budget.toLocaleString()} 步{data.elliott_search_budget.exhausted ? ' · 有阶段触及上限' : ''}</p>}
+    {data.elliott_subdivision_search?.[data.period] && <p>细分搜索 {data.elliott_subdivision_search[data.period]!.spent.toLocaleString()} / {data.elliott_subdivision_search[data.period]!.budget.toLocaleString()} 步{data.elliott_subdivision_search[data.period]!.exhausted ? ' · 触及上限，未找到 ≠ 不存在' : ''}</p>}
+  </div> : <p className="text-xs text-muted">暂无溯源信息。</p>
+
+  // 检查器「研究」页签：研究层与规则层物理分区，研究数字不进入结论条。
+  const researchPane = <div className="space-y-3 text-xs">
+    <p className="flex items-center gap-2 text-muted"><ResearchBadge />研究层证据仅供人工核查，不进入结论条与规则层判断。</p>
+    {!!data?.elliott_grammar?.review_candidates?.length && <details className="space-y-2">
+      <summary className="cursor-pointer font-medium">波浪特殊浪型 · 研究待核 {data.elliott_grammar.review_candidate_count ?? data.elliott_grammar.review_candidates.length} <ResearchBadge /></summary>
+      <p className="text-muted">子型待定和顺势平台等形态仅供人工核查，不计入普通候选或跨周期确认。</p>
+      {data.elliott_grammar.review_candidates.map((node, i) => <GrammarTree node={node} key={i} />)}
+    </details>}
+    {data?.gann_timing_replay && <details className="space-y-2 rounded-md border border-border/60 p-3">
+      <summary className="cursor-pointer font-medium">江恩时间窗样本外对照 <ResearchBadge /></summary>
+      {data.gann_timing_replay.samples ? <>
+        <p>留后区间从 {data.gann_timing_replay.holdout_start} 起 · 窗口 ±{data.gann_timing_replay.tolerance_bars} 根 K 线</p>
+        <p>江恩窗口 {data.gann_timing_replay.hits}/{data.gann_timing_replay.samples} · 后移 {data.gann_timing_replay.baseline_shift_bars} 根对照 {data.gann_timing_replay.baseline_hits}/{data.gann_timing_replay.samples} · 独立目标日期 {data.gann_timing_replay.unique_target_dates} 个</p>
+        <p className="text-muted">同一目标日可能来自多个锚点，命中比例按窗口配对计算。</p>
+        <div className="max-h-36 overflow-auto">
+          {data.gann_timing_replay.windows.map((row, i) => <p key={i}>{row.count} 根 · {row.target} {row.hit ? '命中' : '未命中'} · 对照 {row.baseline} {row.baseline_hit ? '命中' : '未命中'}</p>)}
+        </div>
+      </> : <p className="text-muted">留后区间内可同时验证的窗口不足。</p>}
+    </details>}
+    {data?.gann_calendar_replay && <details className="space-y-2 rounded-md border border-border/60 p-3">
+      <summary className="cursor-pointer font-medium">江恩自然日与交易日留后对照 <ResearchBadge /></summary>
+      <p className="text-muted">使用锚点确认时已经公开的交易日历。自然日非交易日顺延；缺少行情或日历的窗口不计入命中率。</p>
+      {(['calendar', 'session'] as const).map(axis => {
+        const row = data.gann_calendar_replay![axis]
+        const name = axis === 'calendar' ? '自然日' : '交易日'
+        return <div key={axis} className="space-y-1">
+          <p>{name} · {row.samples ? `江恩 ${row.hits}/${row.samples} · 后移 ${row.baseline_shift_units} ${name}对照 ${row.baseline_hits}/${row.samples}` : '可验证窗口不足'} · 去重目标日 {row.unique_target_dates}</p>
+          {row.target_only_hit != null && <p>仅江恩命中 {row.target_only_hit} 次 · 仅对照命中 {row.baseline_only_hit} 次{row.hit_rate_delta != null && ` · 命中率差 ${(row.hit_rate_delta * 100).toFixed(1)} 个百分点`}</p>}
+          {row.exclusions && <p>纳入对照 {row.eligible_rate != null ? `${(row.eligible_rate * 100).toFixed(1)}%` : '—'} · 日历待发布 {row.exclusions.unpublished_calendar} · 行情缺档 {row.exclusions.missing_market_bar} · 未结算 {row.exclusions.unsettled} · 确认前 {row.exclusions.pre_confirmation} · 目标与对照同日 {row.exclusions.same_target}</p>}
+          <div className="max-h-28 overflow-auto">{row.windows.map((item, i) => <p key={i}>{item.count} {name} · {item.target} {item.hit ? '命中' : '未命中'} · 对照 {item.baseline} {item.baseline_hit ? '命中' : '未命中'}</p>)}</div>
+        </div>
+      })}
+    </details>}
+    {data?.research?.gann_hilo_holdout && <details className="space-y-1"><summary className="cursor-pointer font-medium">Krausz 后期衍生 HiLo 指标与留后对照（非江恩原典） <ResearchBadge /></summary><p>{data.research.gann_hilo_holdout.period} 日 · {data.research.gann_hilo_holdout.direction ? moveKindName(data.research.gann_hilo_holdout.direction) : "数据不足"} · {formatPrice(data.research.gann_hilo_holdout.line ?? null)}</p>{data.research.gann_hilo_holdout.horizons.map(row => <p key={row.horizon}>{row.horizon} 日 · {row.samples} 个完成窗口 · 模型均值 {row.mean_return == null ? "—" : `${(row.mean_return*100).toFixed(2)}%`} · 随机对照 {row.random_mean == null ? "—" : `${(row.random_mean*100).toFixed(2)}%`} · p {row.p_value?.toFixed(3) ?? "—"}</p>)}</details>}
+    {data?.research?.gann_angle_holdout && <details className="space-y-2 rounded-md border border-border/60 p-3">
+      <summary className="cursor-pointer font-medium">江恩 1×1 角度留后收益检验 <ResearchBadge /></summary>
+      {data.research.gann_angle_holdout.samples > 0 ? <>
+        <p>校准至 {data.research.gann_angle_holdout.calibration_end} · 留后从 {data.research.gann_angle_holdout.holdout_start} 起 · {data.research.gann_angle_holdout.samples} 个收益观测</p>
+        <p>模型收益 {data.research.gann_angle_holdout.strategy_return == null ? '—' : `${(data.research.gann_angle_holdout.strategy_return * 100).toFixed(2)}%`} · 持有基准 {data.research.gann_angle_holdout.benchmark_return == null ? '—' : `${(data.research.gann_angle_holdout.benchmark_return * 100).toFixed(2)}%`} · HAC t {formatPrice(data.research.gann_angle_holdout.hac_t ?? null)}</p>
+        {data.research.gann_angle_holdout.placebo && <p>随机时点对照 · {data.research.gann_angle_holdout.placebo.p_value == null ? "样本状态变化不足" : `p=${data.research.gann_angle_holdout.placebo.p_value.toFixed(3)} · ${data.research.gann_angle_holdout.placebo.draws} 次`}</p>}
+        {data.research.gann_angle_holdout.next_open_replay && <p>次日开盘模拟 · 收益 {(data.research.gann_angle_holdout.next_open_replay.strategy_return * 100).toFixed(2)}% · 同轴基准 {(data.research.gann_angle_holdout.next_open_replay.benchmark_return * 100).toFixed(2)}% · 一字价成交假设 {data.research.gann_angle_holdout.next_open_replay.one_price_assumed_fills} 次</p>}
+        <p className="text-muted">主表为收盘到收盘假设收益，单边成本 {data.research.gann_angle_holdout.cost_bps} 基点；未模拟涨跌停、滑点和真实成交。</p>
+      </> : <p>历史不足或校准区间无价格变动。</p>}
+    </details>}
+    {!!gann?.research_atr_fans && <details className="space-y-1"><summary className="cursor-pointer font-medium">江恩确认锚点的波动标定 <ResearchBadge /></summary>
+      {Object.entries(gann.research_atr_fans).map(([side, fan]) => <p key={side}>{side === "high" ? "高点" : "低点"} {fan.anchor_date} · {fan.known_at} 确认 · {fan.unit == null ? "标定证据不足" : `${fan.lookback} 根平均真实波幅 ${formatPrice(fan.unit)} / K 线`}</p>)}
+    </details>}
+    {!data?.elliott_grammar?.review_candidates?.length && !data?.gann_timing_replay && !data?.gann_calendar_replay && !data?.research?.gann_hilo_holdout && !data?.research?.gann_angle_holdout && !gann?.research_atr_fans && <p className="text-muted">当前截面没有研究层证据。</p>}
+  </div>
+
+  // 检查器「证据」页签：随当前理论页签切换的规则层证据。
+  const evidencePane = <div className="space-y-3">
+    {tab === 'chan' && <>
+      <StrictChanEvidence key={symbol} symbol={symbol} />
+      {chan?.auxiliary && <details className="space-y-2 text-xs text-muted">
+        <summary className="cursor-pointer font-medium">原著辅助规则：均线、力度、缺口与 MACD</summary>
+        <p>均线 {chan.auxiliary.ma_periods.join(' / ')} · 体位 {chan.auxiliary.alignment === 'up' ? '短均线在上' : chan.auxiliary.alignment === 'down' ? '短均线在下' : chan.auxiliary.alignment ?? '待确认'} · MACD 双线负区 {chan.auxiliary.macd_below_zero == null ? '待确认' : chan.auxiliary.macd_below_zero ? '是' : '否'}</p>
+        {chan.auxiliary.ma_strength && <p>即时平均力度 {formatPrice(chan.auxiliary.ma_strength.avg_cur)} · 前次 {formatPrice(chan.auxiliary.ma_strength.avg_prev)} · {chan.auxiliary.ma_strength.forming_weak == null ? '证据不足' : chan.auxiliary.ma_strength.forming_weak ? '力度减弱候选' : '未减弱'}</p>}
+        <p>均线吻 {chan.auxiliary.kisses.length} · 面积背驰候选 {chan.auxiliary.ma_divergence_candidates.length} · 平均力度背驰候选 {chan.auxiliary.ma_average_divergence_candidates.length}</p>
+        {chan.auxiliary.ma_divergence_candidates.slice(-4).map(row => <p key={row.idx}>{data?.bars[row.idx]?.date} · {row.note}</p>)}
+        {chan.auxiliary.ma_warning && <p>均线当下预警 · {chanMaWarningStatusName(chan.auxiliary.ma_warning.status)}</p>}
+        {chan.auxiliary.ma_points?.slice(-4).map((point, i) => <p key={i}>{chanMaPointKindName(point.kind)} · {point.dt.slice(0,10)} · {formatPrice(point.price)} · {point.confirmed_dt.slice(0,10)} 确认</p>)}
+        {chan.auxiliary.fractal_power && <p>最近分型 {chan.auxiliary.fractal_power.kind === 'top' ? '顶' : '底'} · {chan.auxiliary.fractal_power.formed_on.slice(0, 10)} · 力度 {chanFxPowerName(String(chan.auxiliary.fractal_power.power.power ?? chan.auxiliary.fractal_power.power.kind ?? '见计算证据'))} · 均线突破 {chan.auxiliary.fractal_power.ma_break.state ? chanMaBreakName(String(chan.auxiliary.fractal_power.ma_break.state)) : '待确认'}</p>}
+        {chan.auxiliary.rebound_strength && <p>固定下跌笔后反弹 · 起点 {chan.auxiliary.rebound_strength.start_date.slice(0, 10)} · 类别 {chan.auxiliary.rebound_strength.class_no ?? '证据不足'} · 未攻克均线 {chan.auxiliary.rebound_strength.unconquered_period ?? '—'}</p>}
+        {chan.auxiliary.bollinger && <div>
+          <p>布林通道 · {chan.auxiliary.bollinger.state ? chanBollStateName(chan.auxiliary.bollinger.state) : '样本不足'} · {chan.auxiliary.bollinger.band?.map(formatPrice).join(' / ')}</p>
+          {chan.auxiliary.bollinger.first_point_hints.slice(-4).map(row => <p key={row.index}>{data?.bars[row.index]?.date} · {row.kind === 'bs1_buy_hint' ? '一买辅助提示' : '一卖辅助提示'}</p>)}
+        </div>}
+        <p>缺口 {chan.auxiliary.gaps.length} 个（原始 K 线，含可能的除权跳变）</p>
+        {chan.auxiliary.gaps.slice(-6).map(row => <p key={row.dt_b}>{row.dt_b.slice(0, 10)} · {formatPrice(row.lower)}—{formatPrice(row.upper)} · {chanGapStatusName(row.status)}</p>)}
+      </details>}
+      {!chan?.auxiliary && <p className="text-xs text-muted">辅助规则证据随缠论结构一并返回，当前截面暂无。</p>}
+    </>}
+    {tab === 'elliott' && <>
+      {wave && wave.subdivision.length > 0 ? <details open>
+        <summary className="cursor-pointer text-xs">子浪细分与逐层校验</summary>
+        <WaveTree rows={wave.subdivision} />
+      </details> : <p className="text-xs text-muted">当前情景没有子浪细分证据。</p>}
+    </>}
+    {tab === 'gann' && <>
+      {data?.gann_intraday_evidence ? <details className="text-xs space-y-1" open><summary>参与摆动计算的日内顺序证据 · {data.gann_intraday_evidence.ordered_count ?? 0}/{data.gann_intraday_evidence.requested_count ?? 0}</summary><p>{data.gann_intraday_evidence.reason ?? gannIntradayStatusName(data.gann_intraday_evidence.status)}</p>{data.gann_intraday_evidence.rows.map(row => <p key={row.date}>{row.date} · {row.order === "high_then_low" ? "先高后低" : row.order === "low_then_high" ? "先低后高" : "顺序未能唯一确定"} · {gannIntradayStatusName(row.status)}</p>)}</details>
+      : <p className="text-xs text-muted">未启用日内顺序核验，或当前截面无顺序证据。</p>}
+    </>}
+  </div>
 
   return (
     <section aria-label="三理论分析" className="overflow-hidden rounded-card border border-border/60 bg-surface/40">
@@ -301,6 +420,10 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
       </div>
       <div className="space-y-3 px-4 py-3">
         {screenPreview && <p className="text-xs text-muted">{reconstructed ? '同一日期重新计算 · 结果可能与原扫描不同' : '选股截面 · 按原扫描口径核对'}</p>}
+        {options.as_of && !locked && <div role="status" className="flex flex-wrap items-center gap-3 rounded-md border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
+          <span>回放模式 · 历史截面复算，不计入前瞻观察，也不能生成次日观察。</span>
+          <button className={buttonClass} onClick={() => changeWindow(options.period, '')}>回到最新</button>
+        </div>}
         <div className="flex flex-wrap gap-2" aria-label="选择理论">
           {(Object.keys(tabs) as Tab[]).map(key => (
             <button key={key} aria-pressed={key === tab} className={`${buttonClass} ${key === tab ? 'bg-sky-400/15 text-sky-300' : 'text-muted'}`}
@@ -342,26 +465,76 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
           {!locked && <button className={buttonClass} onClick={() => changeWindow(options.period, data.historical_preview!.as_of)}>按该日重新分析</button>}
         </div>}
         {data?.bars.length === 0 && !data.historical_preview && <p className="py-8 text-sm text-muted">截止当日没有可用的完整已收盘行情，请同步对应周期数据或调整回放日期。</p>}
-        {tab === 'chan' && <StrictChanEvidence key={symbol} symbol={symbol} />}
         {data && data.bars.length > 0 && <>
           <p className="text-xs text-muted">{data.price_basis} · 截至 {data.cutoff} · 最后 K 线 {data.latest_bar}</p>
-          <button type="button" className={buttonClass} aria-pressed={joint} onClick={() => setJoint(value => !value)}>
-            {joint ? '返回单理论' : '计算联合研判'}
-          </button>
-          <dl className={`grid gap-2 rounded-md border border-border/60 p-3 text-xs${joint ? ' sm:grid-cols-3' : ''}`} aria-label={joint ? '同一行情的三理论证据' : '当前理论证据'}>
-            {(joint || tab === 'chan') && <div><dt className="font-medium">缠论走势</dt><dd className="text-muted">
-              {currentMovements > 0 ? `${currentMovements} 段最低层走势按回放起点条件确认` : '完整走势待证'}
-            </dd></div>}
-            {(joint || tab === 'elliott') && <div><dt className="font-medium">波浪结构</dt><dd className="text-muted">
-              {adjacentStatus === 'exact_month_week_day' ? adjacentStatusName(adjacentStatus)
-                : crossStatus ? crossPeriodStatusName(crossStatus)
-                  : `${data.overview?.elliott_count ?? data.elliott_grammar?.candidates.length ?? data.elliott.length} 套候选数浪`}
-            </dd></div>}
-            {(joint || tab === 'gann') && <div><dt className="font-medium">江恩窗口</dt><dd className="text-muted">
-              {gannSession?.samples ? `交易日命中 ${gannSession.hits}/${gannSession.samples} · 对照 ${gannSession.baseline_hits}/${gannSession.samples}`
-                : gannAnchor ? `锚点 ${gannAnchor.date} · ${formatPrice(gannAnchor.price)}` : '窗口证据待补'}
-            </dd></div>}
-          </dl>
+          <div className="space-y-1" aria-label="三理论结论">
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="space-y-1 rounded-md border border-border/60 p-3 text-xs">
+                <p className="text-sm font-medium">缠论</p>
+                {chan ? <>
+                  <p>{chan.f1?.levels[0]?.movements.length
+                    ? `最低层完整走势 ${chan.f1.levels[0].movements.length} 段 · 最新${moveKindName(chan.f1.levels[0].movements.at(-1)!.kind)} ${chan.f1.levels[0].movements.at(-1)!.end_dt.slice(0, 10)}`
+                    : currentMovements > 0 ? `${currentMovements} 段最低层走势按回放起点条件确认` : '完整走势待证'}</p>
+                  {(() => { const latest = [...chan.buy_points.map(s => ({ ...s, side: 'buy' as const })), ...chan.sell_points.map(s => ({ ...s, side: 'sell' as const }))].sort((a, b) => b.dt.localeCompare(a.dt))[0]
+                    return latest ? <p className="text-muted">最新买卖点 {chanPointName(latest.type, latest.side)}候选 · {formatPrice(latest.price)} · {latest.dt.slice(0, 10)}</p> : <p className="text-muted">暂无买卖点候选</p> })()}
+                  {chan.f1 && <p className="text-muted">{chanF1StatusName(chan.f1.status)}</p>}
+                </> : <p className="text-muted">{data.overview ? `${data.overview.f1_count} 段最低层走势（摘要）` : '切到缠论页签查看结构'}</p>}
+              </div>
+              <div className="space-y-1 rounded-md border border-border/60 p-3 text-xs">
+                <p className="text-sm font-medium">波浪</p>
+                {data.elliott.length > 0 ? <>
+                  <p>主情景 {data.elliott[0].pattern} · {data.elliott[0].direction} · {data.elliott[0].status}</p>
+                  {(() => { const count = data.elliott_top_down?.counts.find(c => c.period === options.period)
+                    return count?.wave_path
+                      ? <p>浪位路径 <span className="font-medium">{count.wave_path}</span> · <TheoryStatus kind={count.wave_path_basis === 'reconciled' ? 'confirmed' : 'pending'}>{wavePathBasisName(count.wave_path_basis ?? 'reconciled')}</TheoryStatus></p>
+                      : <p className="text-muted">浪位路径 —（无父结构，不显示）</p> })()}
+                  <p className="text-muted">失效位 {formatPrice(data.elliott[0].invalidation)}</p>
+                  {(data.elliott_subdivision_search?.[data.period]?.exhausted || data.elliott_search_budget?.exhausted) && <p className="text-warning">部分细分搜索触及上限，未找到 ≠ 不存在（见检查器溯源）</p>}
+                </> : <p className="text-muted">{adjacentStatus === 'exact_month_week_day' ? adjacentStatusName(adjacentStatus)
+                  : crossStatus ? crossPeriodStatusName(crossStatus)
+                    : data.overview ? `${data.overview.elliott_count} 套候选数浪（摘要）` : '当前样本没有通过规则的候选浪型'}</p>}
+              </div>
+              <div className="space-y-1 rounded-md border border-border/60 p-3 text-xs">
+                <p className="text-sm font-medium">江恩</p>
+                {gann ? <>
+                  <p>锚点 {gann.anchor.date} · {formatPrice(gann.anchor.price)}</p>
+                  {(() => { const future = data.forecast?.gann_time[0]; const win = gann.time_windows.find(w => w.bar_date || w.session_date || w.calendar_date)
+                    return future ? <p className="text-muted">最近时间窗 {future.date} · {methodName(future.method)}</p>
+                      : win ? <p className="text-muted">时间窗 {win.count} 根 · {win.bar_date ?? win.session_date ?? win.calendar_date}</p>
+                        : <p className="text-muted">时间窗证据待补</p> })()}
+                  <p className="text-muted">时价共振 {gann.confluence.active ? '进入窗口' : '未重合'}</p>
+                </> : <p className="text-muted">{gannAnchor ? `锚点 ${gannAnchor.date} · ${formatPrice(gannAnchor.price)}（摘要）` : '窗口证据待补'}</p>}
+              </div>
+              <div className="space-y-1 rounded-md border border-border/60 p-3 text-xs">
+                <p className="flex items-center justify-between gap-2"><span className="text-sm font-medium">联合研判</span>
+                  <button type="button" className={buttonClass} aria-pressed={joint} onClick={() => setJoint(value => !value)}>
+                    {joint ? '返回单理论' : '计算联合研判'}
+                  </button></p>
+                {joint && data.forecast ? <>
+                  <p>{({ unanimous: '三方方向一致（未校准）', partial_agreement: '部分方向一致', conflict: '方向有冲突', insufficient: '共同证据不足' } as Record<string, string>)[data.forecast.agreement.status] ?? '待证'}</p>
+                  <p className="text-muted">{(Object.keys(tabs) as Tab[]).map(key => `${tabs[key]} ${data.forecast!.selected[key] ? (data.forecast!.selected[key]!.direction === 'up' ? '向上' : '向下') : '证据不足'}`).join(' · ')}</p>
+                </> : joint ? <p className="text-muted">共同证据不足，暂不形成联合结论。</p>
+                  : <p className="text-muted">未计算。计算后按同一行情截面汇总三方方向，只报一致/冲突，不合成总分。</p>}
+              </div>
+            </div>
+            <p className="text-xs text-muted">{options.as_of ? '历史截面复算，不计入前瞻观察。' : '有效期：至下一交易日收盘。'}</p>
+          </div>
+          {data.elliott_top_down && <div className="flex flex-wrap items-center gap-2" aria-label="多周期嵌套">
+            <span className="text-xs text-muted">多周期嵌套</span>
+            {(['month', 'week', 'day'] as const).map(p => {
+              const count = data.elliott_top_down!.counts.find(c => c.period === p)
+              if (!count) return null
+              return <button key={p} type="button" className={`${buttonClass} text-left ${p === options.period ? 'bg-violet-400/15 text-violet-200' : 'text-muted'}`}
+                onClick={() => changeWindow(p, options.as_of ?? '')}>
+                {periods[p]} · {count.pattern ?? '证据不足'} · {count.direction ? directionName(count.direction) : '—'}
+                {count.wave_path && <> · 浪位路径 {count.wave_path}（{wavePathBasisName(count.wave_path_basis ?? 'reconciled')}）</>}
+              </button>
+            })}
+            {data.elliott_top_down.links.map(link => <span key={link.child} className="text-xs">
+              <TheoryStatus kind={link.verdict === 'consistent' ? 'confirmed' : link.verdict === 'tension' ? 'pending' : 'invalid'}>
+                {periods[link.parent]}→{periods[link.child]} {({ consistent: '一致', tension: '存在冲突', contradiction: '方向或时间不符' } as Record<string, string>)[link.verdict]}
+              </TheoryStatus></span>)}
+          </div>}
           {options.as_of && data.forecast && <p className="text-xs text-muted">历史截面条件复算，不计入前瞻观察。</p>}
           {data.forecast && <ForecastPanel forecast={data.forecast} tab={tab} joint={joint}/>}
           {!options.as_of && options.period !== 'minute' && (options.price_basis ?? 'raw') === 'raw'
@@ -391,16 +564,23 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
               {observation.isSuccess && <p role="status" className="text-xs text-muted">已保存。<a href="/today-research" className="underline">前往今日研究核对</a></p>}
             </form>}
           </>}
-          {data.provenance && <details className="space-y-1 break-all text-xs text-muted">
-            <summary>复算所用行情</summary>
-            <p>分析 K 线 {data.provenance.observed_rows} 根 · {data.provenance.first_bar} 至 {data.provenance.last_bar}</p>
-            <p>分析 K 线 SHA-256 {data.provenance.input_bars_sha256}</p>
-            <p>原始日 K SHA-256 {data.provenance.raw_daily_sha256}</p>
-            <p>可见交易日历 SHA-256 {data.provenance.visible_sessions_sha256}</p>
-          </details>}
-          <FinancialPlot scope={`${symbol}-${options.period}-${options.minutes ?? 5}-${options.session_count ?? 10}-${options.price_basis ?? "raw"}-${data.cutoff}-theories`} series={chart.series}
-            markers={chart.markers} intraday={data.period === "minute"} height={390} paneHeights={[390]} mainTimeAxis visibleBars={105}
-            onSelect={data.period !== 'minute' && anchorPicking && tab === 'gann' ? time => { setAnchorDraft(time); setAnchorPicking(false) } : undefined} />
+          <div className="grid items-start gap-3 xl:grid-cols-[minmax(0,1fr)_320px]">
+            <FinancialPlot scope={`${symbol}-${options.period}-${options.minutes ?? 5}-${options.session_count ?? 10}-${options.price_basis ?? "raw"}-${data.cutoff}-theories`} series={chart.series}
+              markers={chart.markers} paneDrawings={chart.drawings} intraday={data.period === "minute"} height={390} paneHeights={[390]} mainTimeAxis visibleBars={105}
+              onSelect={data.period !== 'minute' && anchorPicking && tab === 'gann' ? time => { setAnchorDraft(time); setAnchorPicking(false) } : undefined} />
+            <aside className="space-y-2 rounded-md border border-border/60 p-3" aria-label="检查器">
+              <div className="flex gap-2" aria-label="检查器页签">
+                {([['evidence', '证据'], ['research', '研究'], ['provenance', '溯源']] as const).map(([key, name]) => (
+                  <button key={key} type="button" aria-pressed={insp === key}
+                    className={`${buttonClass} ${insp === key ? 'bg-sky-400/15 text-sky-300' : 'text-muted'}`}
+                    onClick={() => setInsp(key)}>{name}</button>
+                ))}
+              </div>
+              {insp === 'evidence' && evidencePane}
+              {insp === 'research' && researchPane}
+              {insp === 'provenance' && provenancePane}
+            </aside>
+          </div>
           {tab === 'chan' && chan && <div className="space-y-3 text-sm">
             <label className={labelClass}>成笔标准
               <select className={inputClass} value={options.bi_standard ?? '81'}
@@ -416,30 +596,20 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
               ).map(point => point && <p key={point.group_date}>合并组 {point.group_date} · 原 K {point.source_dates.join('、') || '坐标待核'}</p>)}
             </details>}
             <p>趋势背驰 {chan.trend_bc.length} · 盘整背驰 {chan.pan_bc.length} · 买卖点候选 {chan.buy_points.length + chan.sell_points.length}</p>
-            {([...chan.buy_points, ...chan.sell_points]).length > 0 && <details className="text-xs text-muted">
-              <summary>展开买卖点依据</summary>
-              {[...chan.buy_points.map(signal => ({ ...signal, side: 'buy' as const })), ...chan.sell_points.map(signal => ({ ...signal, side: 'sell' as const }))]
-                .sort((a, b) => b.dt.localeCompare(a.dt)).slice(0, 12).map((signal, index) => <p key={index}>
-                  {signal.dt.slice(0, 10)} · {chanPointName(signal.type, signal.side)}候选 · {formatPrice(signal.price)} · {signal.basis}
-                </p>)}
-            </details>}
-            {chan.auxiliary && <details className="space-y-2 text-xs text-muted">
-              <summary className="cursor-pointer font-medium">原著辅助规则：均线、力度、缺口与 MACD</summary>
-              <p>均线 {chan.auxiliary.ma_periods.join(' / ')} · 体位 {chan.auxiliary.alignment === 'up' ? '短均线在上' : chan.auxiliary.alignment === 'down' ? '短均线在下' : chan.auxiliary.alignment ?? '待确认'} · MACD 双线负区 {chan.auxiliary.macd_below_zero == null ? '待确认' : chan.auxiliary.macd_below_zero ? '是' : '否'}</p>
-              {chan.auxiliary.ma_strength && <p>即时平均力度 {formatPrice(chan.auxiliary.ma_strength.avg_cur)} · 前次 {formatPrice(chan.auxiliary.ma_strength.avg_prev)} · {chan.auxiliary.ma_strength.forming_weak == null ? '证据不足' : chan.auxiliary.ma_strength.forming_weak ? '力度减弱候选' : '未减弱'}</p>}
-              <p>均线吻 {chan.auxiliary.kisses.length} · 面积背驰候选 {chan.auxiliary.ma_divergence_candidates.length} · 平均力度背驰候选 {chan.auxiliary.ma_average_divergence_candidates.length}</p>
-              {chan.auxiliary.ma_divergence_candidates.slice(-4).map(row => <p key={row.idx}>{data.bars[row.idx]?.date} · {row.note}</p>)}
-              {chan.auxiliary.ma_warning && <p>均线当下预警 · {chanMaWarningStatusName(chan.auxiliary.ma_warning.status)}</p>}
-              {chan.auxiliary.ma_points?.slice(-4).map((point, i) => <p key={i}>{chanMaPointKindName(point.kind)} · {point.dt.slice(0,10)} · {formatPrice(point.price)} · {point.confirmed_dt.slice(0,10)} 确认</p>)}
-              {chan.auxiliary.fractal_power && <p>最近分型 {chan.auxiliary.fractal_power.kind === 'top' ? '顶' : '底'} · {chan.auxiliary.fractal_power.formed_on.slice(0, 10)} · 力度 {chanFxPowerName(String(chan.auxiliary.fractal_power.power.power ?? chan.auxiliary.fractal_power.power.kind ?? '见计算证据'))} · 均线突破 {chan.auxiliary.fractal_power.ma_break.state ? chanMaBreakName(String(chan.auxiliary.fractal_power.ma_break.state)) : '待确认'}</p>}
-              {chan.auxiliary.rebound_strength && <p>固定下跌笔后反弹 · 起点 {chan.auxiliary.rebound_strength.start_date.slice(0, 10)} · 类别 {chan.auxiliary.rebound_strength.class_no ?? '证据不足'} · 未攻克均线 {chan.auxiliary.rebound_strength.unconquered_period ?? '—'}</p>}
-              {chan.auxiliary.bollinger && <div>
-                <p>布林通道 · {chan.auxiliary.bollinger.state ? chanBollStateName(chan.auxiliary.bollinger.state) : '样本不足'} · {chan.auxiliary.bollinger.band?.map(formatPrice).join(' / ')}</p>
-                {chan.auxiliary.bollinger.first_point_hints.slice(-4).map(row => <p key={row.index}>{data.bars[row.index]?.date} · {row.kind === 'bs1_buy_hint' ? '一买辅助提示' : '一卖辅助提示'}</p>)}
-              </div>}
-              <p>缺口 {chan.auxiliary.gaps.length} 个（原始 K 线，含可能的除权跳变）</p>
-              {chan.auxiliary.gaps.slice(-6).map(row => <p key={row.dt_b}>{row.dt_b.slice(0, 10)} · {formatPrice(row.lower)}—{formatPrice(row.upper)} · {chanGapStatusName(row.status)}</p>)}
-            </details>}
+            {([...chan.buy_points, ...chan.sell_points]).length > 0 && <div className="space-y-1 text-xs">
+              <p className="font-medium text-sm">买卖点候选清单（笔级）</p>
+              <ul className="divide-y divide-border/50 rounded-md border border-border/60">
+                {[...chan.buy_points.map(signal => ({ ...signal, side: 'buy' as const })), ...chan.sell_points.map(signal => ({ ...signal, side: 'sell' as const }))]
+                  .sort((a, b) => b.dt.localeCompare(a.dt)).slice(0, 12).map((signal, index) => <li key={index} className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-1.5">
+                    <span className={`rounded px-1.5 py-0.5 font-medium ${signal.side === 'buy' ? 'bg-sky-400/15 text-sky-300' : 'bg-zinc-400/15 text-zinc-300'}`}>{chanPointName(signal.type, signal.side)}候选</span>
+                    <span>{signal.dt.slice(0, 10)}</span>
+                    <span>价格 {formatPrice(signal.price)}</span>
+                    <span className="text-muted">依据 {signal.basis}</span>
+                  </li>)}
+              </ul>
+              <p className="text-muted">笔级候选与走势级（一买/二买/三买）分开呈现；走势级条件点位见下方级别递归。</p>
+            </div>}
+
             {chan.f1 && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
               <summary className="cursor-pointer font-medium">自动完整走势与级别递归</summary>
               <p className="text-muted">已完成线段 {chan.f1.segments.length}{chan.f1.observed_bars ? ` · 回放 ${chan.f1.observed_bars} 根` : ""} · {chanF1StatusName(chan.f1.status)}</p>
@@ -486,10 +656,10 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
                 </p>)}
               </details>)}
             </details>}
-            <p className="text-xs text-muted">蓝线为笔，橙线为线段，橙色虚线为未完成线段，紫色上下沿为中枢。</p>
+            <p className="text-xs text-muted">蓝线为笔，橙线为线段，橙色虚线为未完成线段，半透明色带为中枢（靛色为笔中枢、紫色为段中枢，色带上沿 ZG、下沿 ZD）。</p>
           </div>}
           {tab === 'elliott' && <div className="space-y-3 text-sm">
-            {data.elliott_search_budget && <p className="text-xs text-muted">本次波浪搜索 {data.elliott_search_budget.spent.toLocaleString()} / {data.elliott_search_budget.budget.toLocaleString()} 步{data.elliott_search_budget.exhausted ? " · 有阶段触及上限" : ""}</p>}
+
             {data.elliott_subdivision_search?.[data.period]?.exhausted && <p role="status" className="text-xs text-warning">
               部分细分搜索触及预算上限，未找到的细分不能视为不存在。
             </p>}
@@ -506,11 +676,7 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
                 </p>)}
               </details>}
               {data.elliott_grammar.candidates.map((node, i) => <GrammarTree node={node} key={i} />)}
-              {!!data.elliott_grammar.review_candidates?.length && <details className="space-y-2">
-                <summary>特殊浪型 · 研究待核 {data.elliott_grammar.review_candidate_count ?? data.elliott_grammar.review_candidates.length}</summary>
-                <p className="text-muted">子型待定和顺势平台等形态仅供人工核查，不计入普通候选或跨周期确认。</p>
-                {data.elliott_grammar.review_candidates.map((node, i) => <GrammarTree node={node} key={i} />)}
-              </details>}
+
             </details>}
             {data.elliott_top_down && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
               <summary className="cursor-pointer font-medium">月线 → 周线 → 日线联立分析</summary>
@@ -523,20 +689,19 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
               {data.elliott_top_down.links.map(link => <p key={link.child}>{periods[link.parent]} {link.context.parent_leg} 浪 → {periods[link.child]} · {({ consistent: '一致', tension: '存在冲突', contradiction: '方向或时间不符' } as Record<string, string>)[link.verdict]} · {link.reason} · {link.survivors} 个候选</p>)}
             </details>}
             {wave ? <>
-              <label className={labelClass}>浪型方案
-                <select className={inputClass} value={scenario} onChange={e => setScenario(Number(e.target.value))}>
-                  {data.elliott.map((item, i) => <option key={i} value={i}>
-                    {i === 0 ? '主方案' : `备选 ${i}`} · {item.pattern} · {item.direction} · {item.status}
-                  </option>)}
-                </select>
-              </label>
+              <div className="flex flex-wrap gap-2" aria-label="浪型方案">
+                {data.elliott.map((item, i) => <button key={i} type="button" aria-pressed={i === scenario} onClick={() => setScenario(i)}
+                  className={`space-y-0.5 rounded-md border p-2.5 text-left text-xs ${i === scenario ? 'border-violet-400/60 bg-violet-400/10' : 'border-border/60 text-muted'}`}>
+                  <span className="block font-medium text-foreground">{i === 0 ? '主情景' : `备选 ${i}`}</span>
+                  <span className="block">{item.pattern}</span>
+                  <span className="block">{item.direction} · {item.status}{item.guidelines?.score != null ? ` · 排序分 ${(item.guidelines.score * 100).toFixed(1)}（非概率）` : ''}</span>
+                </button>)}
+              </div>
+              <p className="text-xs text-muted">主情景紫色实线，备选情景灰色虚线同图对照。</p>
               <p>{wave.active_leg && `当前推演 ${wave.active_leg} 浪 · `}拐点确认 {wave.as_of} · 跨 {wave.degree.bars} 根 K 线 · 失效边界 {formatPrice(wave.invalidation)}{waveDegreeName(wave.wave_degree) && ` · 浪级 ${waveDegreeName(wave.wave_degree)}（相对浪级）`}</p>
               {wave.extension_leg && <p>第 {wave.extension_leg} 浪符合延长幅度指引，细分证据见下方。</p>}
               {!!wave.extension_targets?.length && <p>延长目标 · {wave.extension_targets.map(item => `${extensionRelationName(item.relation)} ${formatPrice(item.price)}`).join(' · ')}</p>}
-              {wave.subdivision.length > 0 && <details>
-                <summary className="cursor-pointer text-xs">展开子浪与逐层校验</summary>
-                <WaveTree rows={wave.subdivision} />
-              </details>}
+
               {wave.guidelines?.score != null && <p>软规则匹配 {(wave.guidelines.score * 100).toFixed(1)}%（排序分，非成功概率） · {Object.entries(wave.guidelines.components ?? {}).map(([key, value]) => `${guidelineComponentName(key)} ${(value * 100).toFixed(0)}`).join(' · ')}</p>}
               {wave.market_guidelines?.volume && <p>量能规则 · {guidelineStatusName(wave.market_guidelines.volume.status)} · {Object.entries(wave.market_guidelines.volume.legs).map(([leg, v]) => `${leg} ${v ?? "缺失"}`).join(" / ")}</p>}
               {wave.market_guidelines?.momentum && <p>动量背离 · {guidelineStatusName(wave.market_guidelines.momentum.status)} · RSI {formatPrice(wave.market_guidelines.momentum.reference_rsi)} → {formatPrice(wave.market_guidelines.momentum.final_rsi)}</p>}
@@ -569,30 +734,7 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
                 max="1000000" step="any" placeholder="自动" value={unitDraft} onChange={e => setUnitDraft(e.target.value)} /></label>
               <button className={buttonClass} type="submit">应用</button>
             </form>}
-            {data.gann_timing_replay && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs">
-              <summary className="cursor-pointer font-medium">时间窗样本外对照</summary>
-              {data.gann_timing_replay.samples ? <>
-                <p>留后区间从 {data.gann_timing_replay.holdout_start} 起 · 窗口 ±{data.gann_timing_replay.tolerance_bars} 根 K 线</p>
-                <p>江恩窗口 {data.gann_timing_replay.hits}/{data.gann_timing_replay.samples} · 后移 {data.gann_timing_replay.baseline_shift_bars} 根对照 {data.gann_timing_replay.baseline_hits}/{data.gann_timing_replay.samples} · 独立目标日期 {data.gann_timing_replay.unique_target_dates} 个</p>
-                <p className="text-muted">同一目标日可能来自多个锚点，命中比例按窗口配对计算。</p>
-                <div className="max-h-36 overflow-auto">
-                  {data.gann_timing_replay.windows.map((row, i) => <p key={i}>{row.count} 根 · {row.target} {row.hit ? '命中' : '未命中'} · 对照 {row.baseline} {row.baseline_hit ? '命中' : '未命中'}</p>)}
-                </div>
-              </> : <p className="text-muted">留后区间内可同时验证的窗口不足。</p>}
-            </details>}
-            {data.research?.gann_hilo_holdout && <details className="space-y-1 text-xs"><summary>Krausz 后期衍生 HiLo 指标与留后对照（非江恩原典）</summary><p>{data.research?.gann_hilo_holdout.period} 日 · {data.research?.gann_hilo_holdout.direction ? moveKindName(data.research?.gann_hilo_holdout.direction) : "数据不足"} · {formatPrice(data.research?.gann_hilo_holdout.line ?? null)}</p>{data.research?.gann_hilo_holdout.horizons.map(row => <p key={row.horizon}>{row.horizon} 日 · {row.samples} 个完成窗口 · 模型均值 {row.mean_return == null ? "—" : `${(row.mean_return*100).toFixed(2)}%`} · 随机对照 {row.random_mean == null ? "—" : `${(row.random_mean*100).toFixed(2)}%`} · p {row.p_value?.toFixed(3) ?? "—"}</p>)}</details>}
-            {data.research?.gann_angle_holdout && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs">
-              <summary className="cursor-pointer font-medium">1×1 角度留后收益检验</summary>
-              {data.research?.gann_angle_holdout.samples > 0 ? <>
-                <p>校准至 {data.research?.gann_angle_holdout.calibration_end} · 留后从 {data.research?.gann_angle_holdout.holdout_start} 起 · {data.research?.gann_angle_holdout.samples} 个收益观测</p>
-                <p>模型收益 {data.research?.gann_angle_holdout.strategy_return == null ? '—' : `${(data.research?.gann_angle_holdout.strategy_return * 100).toFixed(2)}%`} · 持有基准 {data.research?.gann_angle_holdout.benchmark_return == null ? '—' : `${(data.research?.gann_angle_holdout.benchmark_return * 100).toFixed(2)}%`} · HAC t {formatPrice(data.research?.gann_angle_holdout.hac_t ?? null)}</p>
-                {data.research?.gann_angle_holdout.placebo && <p>随机时点对照 · {data.research?.gann_angle_holdout.placebo.p_value == null ? "样本状态变化不足" : `p=${data.research?.gann_angle_holdout.placebo.p_value.toFixed(3)} · ${data.research?.gann_angle_holdout.placebo.draws} 次`}</p>}
-                {data.research?.gann_angle_holdout.next_open_replay && <p>次日开盘模拟 · 收益 {(data.research?.gann_angle_holdout.next_open_replay.strategy_return * 100).toFixed(2)}% · 同轴基准 {(data.research?.gann_angle_holdout.next_open_replay.benchmark_return * 100).toFixed(2)}% · 一字价成交假设 {data.research?.gann_angle_holdout.next_open_replay.one_price_assumed_fills} 次</p>}
-                <p className="text-muted">主表为收盘到收盘假设收益，单边成本 {data.research?.gann_angle_holdout.cost_bps} 基点；未模拟涨跌停、滑点和真实成交。</p>
-              </> : <p>历史不足或校准区间无价格变动。</p>}
-            </details>}
-            {!locked && options.period === "day" && <label className={labelClass}><input type="checkbox" checked={options.verify_intraday ?? false} onChange={e => setOptions(old => ({...old, verify_intraday:e.target.checked}))}/>用原始分钟 K 核验双极值顺序</label>}
-            {data.gann_intraday_evidence && <details className="text-xs space-y-1" open><summary>参与摆动计算的日内顺序证据 · {data.gann_intraday_evidence.ordered_count ?? 0}/{data.gann_intraday_evidence.requested_count ?? 0}</summary><p>{data.gann_intraday_evidence.reason ?? gannIntradayStatusName(data.gann_intraday_evidence.status)}</p>{data.gann_intraday_evidence.rows.map(row => <p key={row.date}>{row.date} · {row.order === "high_then_low" ? "先高后低" : row.order === "low_then_high" ? "先低后高" : "顺序未能唯一确定"} · {gannIntradayStatusName(row.status)}</p>)}</details>}
+{!locked && options.period === "day" && <label className={labelClass}><input type="checkbox" checked={options.verify_intraday ?? false} onChange={e => setOptions(old => ({...old, verify_intraday:e.target.checked}))}/>用原始分钟 K 核验双极值顺序</label>} (前端：三理论工作台三段布局——结论条四卡常驻（缠论/波浪/江恩/联合）+多周期嵌套条+主图右侧检查器（证据/研究/溯源页签）；研究层（留后对照/HiLo/角度检验/ATR标定/波浪研究待核）移入研究页签并带研究徽标，溯源与搜索预算移入溯源页签，辅助规则与细分校验移入证据页签；回放模式加横幅)
             {data.gann_weekly_trend && <p className="text-xs">已收盘周线主趋势 · {data.gann_weekly_trend.direction ? directionName(data.gann_weekly_trend.direction) : "待确认"} · 结构突破 {data.gann_weekly_trend.structural_break_direction ? directionName(data.gann_weekly_trend.structural_break_direction) : "未确认"}</p>}
             {data.gann?.original_tools?.volume_observation && <p className="text-xs">当前量 / 前 {data.gann.original_tools.volume_observation.lookback} 根均量 · {data.gann.original_tools.volume_observation.ratio?.toFixed(2) ?? "数据不足"} 倍</p>}
             {data.gann?.original_tools?.angle_observations && <details className="space-y-1 text-xs"><summary>投影线触位与突破</summary>{data.gann.original_tools.angle_observations.map(ray => <p key={ray.ratio}>{ray.ratio} · {gannAnglePositionName(ray.position)} · {ray.events.map(event => `${event.date} ${gannAngleEventKindName(event.kind)}`).join("；") || "暂无已观测事件"}</p>)}</details>}
@@ -611,20 +753,7 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
                 </div>
               })}
             </details>}
-            {data.gann_calendar_replay && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs">
-              <summary className="cursor-pointer font-medium">自然日与交易日留后对照</summary>
-              <p className="text-muted">使用锚点确认时已经公开的交易日历。自然日非交易日顺延；缺少行情或日历的窗口不计入命中率。</p>
-              {(['calendar', 'session'] as const).map(axis => {
-                const row = data.gann_calendar_replay![axis]
-                const name = axis === 'calendar' ? '自然日' : '交易日'
-                return <div key={axis} className="space-y-1">
-                  <p>{name} · {row.samples ? `江恩 ${row.hits}/${row.samples} · 后移 ${row.baseline_shift_units} ${name}对照 ${row.baseline_hits}/${row.samples}` : '可验证窗口不足'} · 去重目标日 {row.unique_target_dates}</p>
-                  {row.target_only_hit != null && <p>仅江恩命中 {row.target_only_hit} 次 · 仅对照命中 {row.baseline_only_hit} 次{row.hit_rate_delta != null && ` · 命中率差 ${(row.hit_rate_delta * 100).toFixed(1)} 个百分点`}</p>}
-                  {row.exclusions && <p>纳入对照 {row.eligible_rate != null ? `${(row.eligible_rate * 100).toFixed(1)}%` : '—'} · 日历待发布 {row.exclusions.unpublished_calendar} · 行情缺档 {row.exclusions.missing_market_bar} · 未结算 {row.exclusions.unsettled} · 确认前 {row.exclusions.pre_confirmation} · 目标与对照同日 {row.exclusions.same_target}</p>}
-                  <div className="max-h-28 overflow-auto">{row.windows.map((item, i) => <p key={i}>{item.count} {name} · {item.target} {item.hit ? '命中' : '未命中'} · 对照 {item.baseline} {item.baseline_hit ? '命中' : '未命中'}</p>)}</div>
-                </div>
-              })}
-            </details>}
+
             {gann ? <>
               <p>锚点 {gann.anchor.date} / {formatPrice(gann.anchor.price)} · {gann.scale_mode === 'manual' ? '手动图表单位' : '工程摆动速度投影'} {formatPrice(gann.scale)} / 根 · 时价共振 {gann.confluence.active ? '进入窗口' : '未重合'}</p>
               {gann.time_count_modes && <p className="text-xs text-muted">普通时间窗口不计锚点当日；原版方正的自然日轴另有含首日口径。</p>}
@@ -665,9 +794,7 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
                 {gann.original_tools.divisions && <><p>区间中点 {formatPrice(gann.original_tools.divisions.midpoint)} · 极高折半 {formatPrice(gann.original_tools.divisions.absolute_half_high)}</p>
                   <div className="max-h-36 overflow-auto">{gann.original_tools.divisions.levels.map(row => <p key={row.ratio}>{row.ratio} · 低起 {formatPrice(row.from_low)} · 高回 {formatPrice(row.from_high)} · 极高分割 {formatPrice(row.absolute_high)}</p>)}</div></>}
                 <GannGridResearch />
-                {!!gann.research_atr_fans && <details><summary>确认锚点的波动标定 · 研究</summary>
-                  {Object.entries(gann.research_atr_fans).map(([side, fan]) => <p key={side}>{side === "high" ? "高点" : "低点"} {fan.anchor_date} · {fan.known_at} 确认 · {fan.unit == null ? "标定证据不足" : `${fan.lookback} 根平均真实波幅 ${formatPrice(fan.unit)} / K 线`}</p>)}
-                </details>}
+
                 <p>六角环末 {gann.original_tools.hex_ring_ends.join(' · ')}</p>
                 {gann.original_tools.point_swing.initial_turn && <p>首个已确认摆动锚 · {gann.original_tools.point_swing.initial_turn.date} · {gann.original_tools.point_swing.initial_turn.confirmed_at} 确认</p>}
                 <p>适配版收盘价点数摆动 · {formatPrice(gann.original_tools.point_swing.reversal_points ?? null)} 点 · {moveKindName(gann.original_tools.point_swing.direction ?? 'incomplete')}</p>
