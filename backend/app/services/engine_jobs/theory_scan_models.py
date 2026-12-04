@@ -6,7 +6,7 @@ from tivelo_contracts.artifacts import ArchiveFile
 from tivelo_contracts.base import CalendarDate, Contract, Digest, Key, UTCDateTime, fingerprint
 
 
-STRATEGY_EVIDENCE_VERSION = "theory-point-in-time-v2"
+STRATEGY_EVIDENCE_VERSION = "theory-point-in-time-v3"
 
 
 class TheoryInstrument(Contract):
@@ -64,7 +64,7 @@ class TheoryScanContents(Contract):
     index_version: Literal["theory-structures-v1"] | None = Field(default=None,exclude_if=lambda v:v is None)
 
     strategy_eligible_rows: tuple[int,...] | None = Field(default=None,exclude_if=lambda v:v is None)
-    strategy_evidence_version: Literal["theory-point-in-time-v2"] | None = Field(
+    strategy_evidence_version: Literal["theory-point-in-time-v2","theory-point-in-time-v3"] | None = Field(
         default=None, exclude_if=lambda v:v is None
     )
     # Cells lost to recorded per-symbol failures. A scan may publish partial

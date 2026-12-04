@@ -68,10 +68,23 @@ def frozen_atr_fan(bars, anchor_index, known_index, price, direction, *, lookbac
                      "price": price + direction * unit * p / t * elapsed} for p, t in RATIOS]}
 
 
+def frozen_swing_iqr(slopes, *, known_at):
+    """Middle half of already confirmed adjacent swing speeds, in price/bar."""
+    from statistics import quantiles
+
+    if len(slopes) < 4:
+        return {"status": "insufficient_anchors", "known_at": known_at, "sample_size": len(slopes)}
+    if any(not isfinite(s) or s <= 0 for s in slopes):
+        raise ValueError("摆动速度必须为有限正数")
+    low, _, high = quantiles(slopes, n=4, method="inclusive")
+    return {"status": "available", "known_at": known_at, "sample_size": len(slopes),
+            "low": low, "high": high}
+
+
 def gann_geometry(
     bars: Sequence[dict], index: int, price: float, direction: int, scale: float,
     sessions: Sequence[date] = (), *, bar_only: bool = False,
-    scale_basis: str = "explicit_price_per_bar",
+    scale_basis: str = "explicit_price_per_bar", swing_iqr: dict | None = None,
 ) -> dict:
     if not isfinite(scale) or scale <= 0:
         raise ValueError("角度线基准须为有限正数")
@@ -92,6 +105,12 @@ def gann_geometry(
          "price": price + direction * scale * p / t * elapsed}
         for p, t in RATIOS
     ]
+    if swing_iqr is not None and scale_basis != "median_recent_swing_speed":
+        raise ValueError("摆动速度区间只适用于中位数摆动速度扇")
+    if swing_iqr is not None and swing_iqr["status"] == "available":
+        for row, (p, t) in zip(line_values, RATIOS, strict=True):
+            low, high = sorted(direction * value * p / t for value in (swing_iqr["low"], swing_iqr["high"]))
+            row.update(slope_low=low, slope_high=high, price_low=price+elapsed*low, price_high=price+elapsed*high)
     future_sessions = [session for session in sessions if session > anchor] if anchor in sessions else []
     windows = []
     for count in CYCLES:
@@ -114,7 +133,7 @@ def gann_geometry(
         for side in ("upper", "lower"):
             value = row[side]
             if value is not None and abs(value - close) <= tolerance:
-                near_levels.append({"angle": row["angle"], "side": side, "price": value})
+                near_levels.append({"angle": row["angle"], "side": side, "price": value, "family": "modern_square_of_nine"})
     days = [
         {"axis": key, "date": window[key], "count": window["count"]}
         for window in windows for key in ("calendar_date", "bar_date", "session_date")
@@ -123,13 +142,15 @@ def gann_geometry(
     if bar_only:
         days = [{"axis":"bar","date":w["bar_date"],"count":w["count"]} for w in windows
                 if w["bar_date"] and abs(w["count"]-elapsed)<=2]
+    days = [{**hit, "family": "fixed_cycle"} for hit in days]
+    families = sorted({hit["family"] for hit in (*near_levels, *days)})
     return {
         "time_axis": "bar" if bar_only else "calendar_and_bar",
         "anchor": {"date": anchor_label, "price": price, "direction": direction},
         "scale": scale, "elapsed_bars": elapsed, "square_of_nine": wheel, "fan": line_values,
         "fan_calibration": {"basis":scale_basis,"scope":
             "engineering_speed_projection" if scale_basis=="median_recent_swing_speed" else "explicit_chart_scale",
-            "unit":"price_per_chart_bar"},
+            "unit":"price_per_chart_bar", **({"swing_iqr": swing_iqr} if swing_iqr is not None else {})},
         "time_count_modes":dict(TIME_COUNT_MODES),
         "square_of_nine_profile": "modern-root-projection",
         "time_windows": windows, "range_divisions": divisions,
@@ -141,7 +162,7 @@ def gann_geometry(
         "price_time_square": {"price": price + direction * elapsed * scale,
                               "elapsed_bars": elapsed, "units_moved": (close - price) / scale},
         "confluence": {"price_hits": near_levels, "time_hits": days, "tolerance_pct": 1,
-                       "active": bool(near_levels and days)},
+                       "active": bool(near_levels and days), "families": families, "family_count": len(families)},
     }
 
 

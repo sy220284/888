@@ -39,6 +39,7 @@ from app.indicators.elliott import wave_scenarios
 from app.services.theory_archive import Archive, ReplayRepo, archive_symbol
 from app.services.theory_market_benchmark import sample_symbols
 from app.services.theory_price_basis import project_prices
+from app.services.theory_paired_evidence import evidence_pairs, summarize_evidence_pairs
 from app.services.theory_truth_metrics import (
     HORIZONS,
     evaluate_chan_points,
@@ -151,6 +152,7 @@ def main():
     parser.add_argument("--shard", type=int, default=0)
     parser.add_argument("--shards", type=int, default=1)
     parser.add_argument("--stride", choices=("month", "quarter", "year"), default="month")
+    parser.add_argument("--gann-ab", action="store_true", help="记录同样本江恩时间窗启用/停用的配对证据")
     parser.add_argument("--legacy-pooled-baseline", action="store_true",
                         help="额外计算不可用于验收的旧版全行情对照；全市场禁止使用该内存密集诊断")
     args = parser.parse_args()
@@ -184,6 +186,7 @@ def main():
                 "observations_evaluated": 0, "ineligible_cutoffs": 0,
                 "stale_daily": 0, "analysis_error": 0}
     evaluated_symbols = []
+    pairs = [] if args.gann_ab else None
 
     for source in sources:
         coverage["symbols_attempted"] += 1
@@ -254,6 +257,9 @@ def main():
                 finally:
                     elliott_governance.PROPORTION_PROXY_TOLERANCE = DEFAULT_TOLERANCE
             forecast = payload.get("forecast") or {}
+            if pairs is not None:
+                pairs.extend({**row, "symbol":symbol, "segment":segment}
+                             for row in evidence_pairs(forecast, future, cutoff, session_axis, seen))
             if forecast.get("status") == "available":
                 gann_windows = forecast.get("gann_time", [])
                 if gann_windows:
@@ -317,6 +323,13 @@ def main():
         "adopted_tolerance": adopted,
         "scope": "real market data (archived qlib_bin through 2026-12-02); day period, qfq basis only",
     }
+    if pairs is not None:
+        evidence_file = Path(args.output + ".gann-ab.jsonl")
+        with evidence_file.open("w", encoding="utf-8") as stream:
+            for row in pairs:
+                stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+        result["gann_ab"] = {"scope":"directional_research_h5_same_denominator", "events":len(pairs),
+                             "by_cell":summarize_evidence_pairs(pairs) if args.shards==1 else None}
     Path(args.output).write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps({"evaluated": coverage["observations_evaluated"],
                       "errors": len(errors), "adopted_tolerance": adopted,

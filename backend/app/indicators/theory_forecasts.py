@@ -10,7 +10,7 @@ from itertools import pairwise
 from math import isfinite
 from statistics import median
 from app.market_time import CN_TZ
-from app.indicators.gann import gann_geometry, gann_swing_indicator, price_time_squares
+from app.indicators.gann import frozen_swing_iqr, gann_geometry, gann_swing_indicator, price_time_squares
 from app.indicators.gann_original import anniversaries, price_divisions
 
 
@@ -193,7 +193,8 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
             if any((b["low"]<p["price"] if direction==1 else b["high"]>p["price"]) for b in [*bars[index+1:],*post_bars]):
                 continue
             item=gann_geometry(bars,index,p["price"],direction,median(slopes),sessions,bar_only=period=="minute",
-                               scale_basis="median_recent_swing_speed")
+                               scale_basis="median_recent_swing_speed",
+                                swing_iqr=frozen_swing_iqr(slopes, known_at=p["confirmed_at"]))
             item["anchor"]["confirmed_at"]=p["confirmed_at"]
             pair={("low" if kind=="bottom" else "high"):{"index":index,"price":p["price"],"known_index":known_index}}
             opposite=next((row for row in reversed(known_turns) if row["kind"]!=kind),None)

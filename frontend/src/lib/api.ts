@@ -548,6 +548,7 @@ export interface TheoryResult {
   elliott_coarse_search?: { candidate_count: number; displayed: number; scope: string; lanes: { radius: number; pivots: number; examined: number; pivot_window_limited: boolean; exhausted: boolean }[] } | null
   elliott: {
     recognition_scope?: "coarse_geometry_only"; skipped_pivots?: number
+    radius_stability?: {status:"stable"|"param_sensitive"|"untested"; neighbors: Record<string,string>; scope:string}
     pattern: string; direction: string; status: string; as_of: string
     degree: { bars: number; pivot_radius: number }; points: TheoryPoint[]
     invalidation: number | null; active_leg: string | null; targets: { ratio: number; price: number }[]
@@ -621,7 +622,7 @@ export interface TheoryResult {
   gann: {
     anchor: { date: string; price: number }
     scale: number; elapsed_bars: number
-    fan: { ratio: string; price: number }[]
+    fan: { ratio: string; price: number; price_low?: number; price_high?: number }[]
     square_of_nine: { angle: number; lower: number | null; upper: number }[]
     time_windows: { count: number; session_status?: string; calendar_date: string | null; session_date: string | null; bar_date: string | null }[]
     range_divisions: { ratio: number; price: number }[]
@@ -632,7 +633,7 @@ export interface TheoryResult {
     square_of_nine_profile?: string
     research_atr_fans?: Record<string, { status: string; known_at: string; anchor_date: string; unit: number | null; lookback: number }>
     original_tools?: { profile_id: string; anniversaries: { basis: string; count: number; date: string }[]; divisions: { midpoint: number; absolute_half_high: number; levels: { ratio: string; from_low: number; from_high: number; absolute_high: number }[] } | null; anchor_events: { date: string; level: number; kind: string }[]; hex_ring_ends: number[]; source_unverified: string[]; point_swing: { direction: string | null; reversal_points?: number; initial_turn?: { date: string; price: number; kind: string; confirmed_at: string } | null; turns: { date: string; price: number; kind: string; confirmed_at: string }[] }; point_swing_scope: string; volume_observation?: { status: string; ratio: number | null; lookback: number }; angle_observations?: { ratio: string; price: number; position: string; events: { date: string; kind: string; price: number }[] }[]; historical_angles?: { profile_id: string; status: string; price: number }[] }
-    confluence: { active: boolean }
+    confluence: { active: boolean; families?: string[]; family_count?: number }
     original_squares?: {
       kind: 'high' | 'low' | 'range'; anchor_date: string; known_at?: string; price_points: number; period: TheoryPeriod
       breached_at: string | null
@@ -3312,6 +3313,14 @@ interface TodayResearch {
   observations: ResearchObservation[]
 }
 
+type TheoryScreenResult = {
+    task_id:string; as_of:string|null; total:number|null; processed?:number; source_version?:string|null; done:boolean; complete:boolean; error:string|null;
+    rows:{symbol:string;period:string;latest_bar:string|null;coverage:string;calendar_prefix_unverified:boolean;quarantined_closed_day_count?:number;f1_count:number;elliott_count:number;cross_status:string|null;chan:number|null;elliott:number|null;gann:number|null}[];
+    settings?: { asset_type: 'stock' | 'etf'; period: 'day' | 'week' | 'month'; price_basis: 'raw' | 'qfq' | 'hfq'; bi_standard: '81' | '106' | '2007-09-18' } | null;
+    errors:Record<string,string>;absent:string[]
+  }
+type TheoryScreenSettings = NonNullable<TheoryScreenResult['settings']>
+
 export const api = {
   todayResearch: () => request<TodayResearch>('/api/today-research', { quiet: true }),
   createResearchObservation: (input: ResearchObservationInput) =>
@@ -4296,12 +4305,14 @@ export const api = {
   startTheoryScreen: (body: { asset_type: 'stock' | 'etf'; as_of?: string; period: 'day' | 'week' | 'month'; price_basis: 'raw' | 'qfq' | 'hfq'; bi_standard: '81' | '106' | '2007-09-18'; symbols?: string[] }) =>
     request<{task_id:string; as_of:string; total:number}>('/api/screener/theory-screen',{method:'POST',body:JSON.stringify(body)}),
   cancelTheoryScreen: (taskId:string) => request<{cancel_requested:boolean}>(`/api/screener/theory-screen/${encodeURIComponent(taskId)}/cancel`,{method:'POST'}),
-  theoryScreenResult: (taskId:string) => request<{
-    task_id:string; as_of:string|null; total:number|null; processed?:number; source_version?:string|null; done:boolean; complete:boolean; error:string|null;
-    rows:{symbol:string;period:string;latest_bar:string|null;coverage:string;calendar_prefix_unverified:boolean;quarantined_closed_day_count?:number;f1_count:number;elliott_count:number;cross_status:string|null;chan:number|null;elliott:number|null;gann:number|null}[];
-    settings?: { asset_type: 'stock' | 'etf'; period: 'day' | 'week' | 'month'; price_basis: 'raw' | 'qfq' | 'hfq'; bi_standard: '81' | '106' | '2007-09-18' } | null;
-    errors:Record<string,string>;absent:string[]
-  }>(`/api/screener/theory-screen/${encodeURIComponent(taskId)}`),
+  theoryScreenPublished: (options: TheoryScreenSettings & {as_of?: string}) => {
+    const params = new URLSearchParams()
+    for (const [key, value] of Object.entries(options)) if (value) params.set(key,value)
+    return request<(TheoryScreenResult & {
+      snapshot_state: 'current'|'previous'|'source_changed'; requested_as_of: string
+    }) | null>(`/api/screener/theory-screen/published?${params}`, {quiet:true})
+  },
+  theoryScreenResult: (taskId:string) => request<TheoryScreenResult>(`/api/screener/theory-screen/${encodeURIComponent(taskId)}`),
   screenerRunPreset: (strategy_id: string, pool?: string[], asOf?: string, extColumns?: string, assetType: 'stock' | 'etf' = 'stock', timeframe: '1d' | '1m' = '1d', ensure = false) =>
     request<ScreenerResult>('/api/screener/run_preset', {
       method: 'POST',

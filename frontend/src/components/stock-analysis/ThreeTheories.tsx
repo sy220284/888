@@ -986,6 +986,9 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
                 </button>)}
               </div>
               <p className="text-xs text-muted">{wave.recognition_scope ? `已核对跨过的 ${wave.skipped_pivots ?? 0} 个小拐点及其间 K 线，只画形态，子浪待确认。` : "主情景紫色实线，备选情景灰色虚线同图对照。"}</p>
+              {wave.radius_stability && <p className="text-xs text-muted">相邻拐点尺度 · {
+                wave.radius_stability.status==='stable'?'端点一致':
+                wave.radius_stability.status==='param_sensitive'?'对尺度敏感':'等待确认或搜索未测完'}</p>}
               <p>{wave.active_leg && `当前推演 ${wave.active_leg} 浪 · `}拐点确认 {wave.as_of} · 跨 {wave.degree.bars} 根 K 线 · 失效边界 {formatPrice(wave.invalidation)}{waveDegreeName(wave.wave_degree) && ` · 浪级 ${waveDegreeName(wave.wave_degree)}（相对浪级）`}</p>
               {wave.extension_leg && <p>第 {wave.extension_leg} 浪符合延长幅度指引，细分证据见下方。</p>}
               {!!wave.extension_targets?.length && <p>延长目标 · {wave.extension_targets.map(item => `${extensionRelationName(item.relation)} ${formatPrice(item.price)}`).join(' · ')}</p>}
@@ -1048,6 +1051,11 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
             {gann ? <>
               <p>锚点 {gann.anchor.date} / {formatPrice(gann.anchor.price)} · {gann.scale_mode === 'manual' ? '手动图表单位' : '工程摆动速度投影'} {formatPrice(gann.scale)} / 根 · 时价共振 {gann.confluence.active ? '进入窗口' : '未重合'}</p>
               {gann.time_count_modes && <p className="text-xs text-muted">普通时间窗口不计锚点当日；原版方正的自然日轴另有含首日口径。</p>}
+              {!!gann.confluence.family_count && <p className="text-xs text-muted">命中 {gann.confluence.family_count} 类证据，同类重复窗口只计一次。</p>}
+              {gann.fan.some(ray=>ray.price_low!==undefined)&&<details className="space-y-1 text-xs">
+                <summary>角度线价格区间</summary>
+                {gann.fan.map(ray=><p key={ray.ratio}>{ray.ratio} · {formatPrice(ray.price_low ?? null)} 至 {formatPrice(ray.price_high ?? null)}</p>)}
+              </details>}
               <p>时价方正参考价 {formatPrice(gann.price_time_square.price)} · 已走 {gann.elapsed_bars} 根</p>
               <div className="grid gap-4 xl:grid-cols-2">
                 <div className="space-y-2">

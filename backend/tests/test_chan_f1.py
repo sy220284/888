@@ -521,3 +521,29 @@ def test_causal_partition_is_shared_across_completion_consumers(monkeypatch):
         assert len(calls) == 1
     finally:
         completion._causal_partition.cache_clear()
+
+
+def test_unchanged_upstream_movements_reuse_upper_levels(monkeypatch):
+    from app.indicators import chan_f1
+    from datetime import datetime, timedelta
+
+    first = datetime(2025, 1, 1)
+    rows = [{"dt":first + timedelta(days=i), "open":10., "high":11.,
+             "low":9., "close":10., "volume":100.} for i in range(24)]
+    checkpoint = {}
+    reference = chan_f1.analyze_f1(rows, "81")
+    chan_f1.analyze_f1(rows[:-1], "81", checkpoint=checkpoint)
+    original = chan_f1.analyze_movement_levels
+    calls = []
+
+    def trace(*args):
+        calls.append(args)
+        return original(*args)
+
+    monkeypatch.setattr(chan_f1, "analyze_movement_levels", trace)
+    assert chan_f1.analyze_f1(rows, "81", checkpoint=checkpoint) == reference
+    assert not calls
+    changed = [dict(r) for r in rows]
+    changed[0]["high"] = 12.
+    chan_f1.analyze_f1(changed, "81", checkpoint=checkpoint)
+    assert len(calls) == 1

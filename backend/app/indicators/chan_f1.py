@@ -332,6 +332,7 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
     resumed = False
     stroke_state = {} if checkpoint is not None else None
     segment_replay = {}
+    previous_levels = None
     if checkpoint is not None:
         old = checkpoint.get("count", 0)
         # An externally supplied terminal result is valid only at its own
@@ -341,6 +342,7 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
         if (0 < old <= len(raw) and checkpoint.get("standard") == bi_standard
                 and checkpoint.get("prefix") == _prefix_digest(inputs[:old])):
             count = old
+            previous_levels = checkpoint.get("movement_levels")
             saved = list(checkpoint["batches"])
             stroke_state = dict(checkpoint.get("stroke_state", {}))
             if "segment_replay" in checkpoint:
@@ -402,7 +404,19 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
             checkpoint["segment_replay"] = _encode_segment_replay(segment_replay, index)
         if final_segments is None and state:
             checkpoint["frozen_state"] = _encode_frozen_state(state)
-    levels = analyze_movement_levels(base, inputs)
+    # All F2+ inputs are completed F1 movements and their causal price
+    # evidence. With an identical input prefix and identical ordered movements
+    # no higher level receives a new event. Pending stroke revisions do not
+    # alter this snapshot; revisions to the evidence prefix already reset it.
+    movement_digest = _prefix_digest([item.to_dict() for item in base])
+    if previous_levels is not None and previous_levels["movement_digest"] == movement_digest:
+        from copy import deepcopy
+        levels = deepcopy(previous_levels["levels"])
+    else:
+        levels = analyze_movement_levels(base, inputs)
+    if checkpoint is not None and finished and final_segments is None:
+        from copy import deepcopy
+        checkpoint["movement_levels"] = {"movement_digest": movement_digest, "levels": deepcopy(levels)}
     return {"status": status, "origin": "window_start_unknown",
             "confirmation_basis": "closed_bar_prefix_model",
             "force_basis": "unit_travel_proxy_and_macd_auxiliary",

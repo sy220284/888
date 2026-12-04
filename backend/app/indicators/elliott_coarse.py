@@ -76,7 +76,7 @@ def _possible_tail(path, kind, pivots):
     return len(path) < 4 or values[1] > values[3]
 
 
-def coarse_wave_recognition(bars, *, period=None, diagnostic=False):
+def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII):
     """Keep both legacy adjacent pivots and coarser OHLC-validated hypotheses.
 
     Search complete ordinary impulses and zigzag price skeletons only. Do
@@ -86,7 +86,8 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False):
     axis = price_axis(bars)
     findings = {}
     runs = []
-    for radius in RADII:
+    lane_limits = {}
+    for radius in radii:
         events = list(pivot_events(bars, radius))
         pivots = events[-MAX_PIVOTS:]
         pred = _legs(pivots, axis)
@@ -143,6 +144,7 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False):
                     exhausted = False
                     visit((end,), length, kind)
                     truncated |= exhausted
+        lane_limits[radius] = (pivots[0].index, pivots[-RECENT_ENDS:][0].index) if pivots else None
         runs.append({"radius":radius,"pivots":len(pivots),"examined":count,
                      "pivot_window_limited":len(events)>MAX_PIVOTS,"exhausted":truncated})
 
@@ -209,4 +211,51 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False):
            "candidate_count":len(findings),"lanes":runs,"scope":"price_geometry_only"}
     if diagnostic:
         out["paths"] = [(kind, tuple(bars[i]["date"] for i in indices)) for kind,indices in findings]
+        out["path_lanes"] = {key: frozenset(item[1]) for key,item in findings.items()}
+        out["lane_limits"] = lane_limits
     return out
+
+
+def coarse_wave_stability(bars, *, period=None):
+    """Diagnostic only. Exact endpoints, bounded search, no votes or penalties."""
+    base = coarse_wave_recognition(bars, period=period, diagnostic=True)
+    visible = base["candidates"]
+    if visible:
+        # Create only the additional lanes needed by the visible shortlist.
+        vicinity = {k for row in visible for k in (row["radius"]-1,row["radius"]+1) if k > 0}
+        extra = tuple(sorted(vicinity-set(RADII)))
+        compared = coarse_wave_recognition(bars, period=period, diagnostic=True, radii=extra) if extra else None
+        coverage = {lane["radius"]: lane for lane in base["lanes"]}
+        limits = dict(base["lane_limits"])
+        paths = dict(base["path_lanes"])
+        if compared:
+            coverage.update((lane["radius"],lane) for lane in compared["lanes"])
+            limits.update(compared["lane_limits"])
+            for key, value in compared["path_lanes"].items():
+                paths[key] = paths.get(key, frozenset()) | value
+        dates = {row["date"]: i for i, row in enumerate(bars)}
+        families = {shape.name: kind for kind, shape in SHAPES.items()}
+        for row in visible:
+            indexes = tuple(dates[point["date"]] for point in row["points"])
+            available = paths.get((families[row["pattern"]], indexes), ())
+            checks = {}
+            for radius in (row["radius"]-1, row["radius"]+1):
+                if radius <= 0:
+                    continue
+                lane = coverage[radius]
+                edges = limits[radius]
+                if radius in available:
+                    status = "matched"
+                elif indexes[-1]+radius >= len(bars):
+                    status = "pending_confirmation"
+                elif lane["exhausted"] or (edges and (indexes[0] < edges[0] and lane["pivot_window_limited"]
+                                                      or indexes[-1] < edges[1] and lane["pivots"]>RECENT_ENDS)):
+                    status = "search_incomplete"
+                else:
+                    status = "not_matched"
+                checks[str(radius)] = status
+            verdict = ("untested" if any(v in ("pending_confirmation","search_incomplete") for v in checks.values())
+                       else "param_sensitive" if "not_matched" in checks.values() else "stable")
+            row["radius_stability"] = {"status": verdict, "neighbors": checks,
+                                       "scope": "coarse_geometry_same_endpoints_only"}
+    return {k:v for k,v in base.items() if k not in ("path_lanes","paths","lane_limits")}

@@ -58,3 +58,18 @@ def test_closed_wave_geometry_can_be_reused_across_suffix_and_is_not_mutated():
             if shared["recognition"]:
                 shared["recognition"][0]["points"].clear()
                 assert wave_scenarios(fixed, geometry_seed=seed, **params) == full
+
+
+def test_neighbor_diagnostics_do_not_change_coarse_candidates_or_ranks():
+    from app.indicators.elliott_coarse import coarse_wave_stability
+    bars = candles(P)
+    ordinary = coarse_wave_recognition(bars)
+    study = coarse_wave_stability(bars)
+    assert study["candidates"]
+    assert [{k:v for k,v in row.items() if k!="radius_stability"} for row in study["candidates"]] == ordinary["candidates"]
+    assert study["ranges"] == ordinary["ranges"]
+    for row in study["candidates"]:
+        proof = row["radius_stability"]
+        assert proof["neighbors"].keys() == {str(r) for r in (row["radius"]-1,row["radius"]+1) if r>0}
+        if any(s in ("search_incomplete","pending_confirmation") for s in proof["neighbors"].values()):
+            assert proof["status"] == "untested"

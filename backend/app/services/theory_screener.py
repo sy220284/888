@@ -7,9 +7,9 @@ import polars as pl
 from pydantic import BaseModel,Field,model_validator
 from app.market_time import cn_now
 from app.repository import daily_dirname
-from app.services import daily_health, strategy_run_queue
+from app.services import daily_health, strategy_run_queue, theory_screen_snapshot
 from app.services.daily_trade_status import _path as status_path
-from app.services.engine_jobs.theory_index import direction_value
+from app.services.engine_jobs.theory_index import direction_value, strategy_evidence_grade
 from app.services.shared_work import WorkBusyError
 from app.services.theory_batch import analyze_market,CHUNK_SIZE
 from app.services.theory_structure_store import code_version
@@ -106,25 +106,62 @@ def screen_row(payload,cutoff):
          "quarantined_closed_day_count":payload["daily_coverage"].get("quarantined_closed_day_count",0),
          "f1_count":summary["overview"]["f1_count"],"elliott_count":summary["overview"]["elliott_count"],
          "cross_status":summary["overview"]["cross_status"]}
+    selected = (payload.get("forecast") or {}).get("selected", {})
+    evidence = {}
     for theory in ("chan","elliott","gann"):
         row[theory]=direction_value(payload,theory,cutoff)
+        signal = selected.get(theory)
+        if row[theory] is not None and signal:
+            evidence[theory] = {k: signal.get(k) for k in (
+                "anchor_date", "evidence_known_at", "method", "scope", "targets", "invalidation",
+            )}
+            evidence[theory]["grade"] = strategy_evidence_grade(theory,signal.get("method"),signal.get("scope"))
+    row["signal_evidence"] = evidence
     proof = screen_proof(payload)
     if all(proof.values()):
         row["chart_proof"] = proof
     return row
 
 
-def submit(repo,request,on_submit):
-    now=cn_now()
-    cutoff=request.as_of
-    if cutoff is None:
-        from app.services.today_research import expected_day
-        cutoff=expected_day(now)
-    if cutoff is None or cutoff>closed_through(now):
+def _settings(request):
+    return request.model_dump(include={"asset_type", "period", "price_basis", "bi_standard"})
+
+
+def _cutoff(request, now):
+    from app.services.today_research import expected_day
+
+    cutoff = request.as_of or expected_day(now)
+    if cutoff is None or cutoff > closed_through(now):
         raise ValueError("缺少可确认的已收盘交易日期")
+    return cutoff
+
+
+def published(repo, request):
+    cutoff = _cutoff(request, cn_now())
+    snapshot = theory_screen_snapshot.latest(repo, _settings(request), cutoff, exact=request.as_of is not None)
+    if snapshot is None:
+        return None
+    actual = date.fromisoformat(snapshot["as_of"])
+    try:
+        check_screen_source(repo, snapshot, actual)
+    except ScreenSnapshotError:
+        state = "source_changed"
+    else:
+        state = "current" if actual == cutoff else "previous"
+    return {**snapshot, "snapshot_state": state, "requested_as_of": cutoff.isoformat()}
+
+
+def submit(repo,request,on_submit, *, bypass_snapshot=False):
+    now=cn_now()
+    cutoff=_cutoff(request,now)
     root=str(Path(repo.store.data_dir).resolve())
     asset=request.asset_type
     version=source_identity(repo,asset,cutoff,request.price_basis)
+    settings=_settings(request)
+    if request.symbols is None and not bypass_snapshot:
+        snapshot=theory_screen_snapshot.latest(repo,settings,cutoff,exact=True)
+        if snapshot and snapshot["source_version"]==version:
+            return {k:snapshot[k] for k in ("task_id","as_of","total")}
     # Historical universe is taken from the actual cutoff partition, never
     # the current listing list. No-data and suspended symbols are disclosed.
     frame=repo.get_backtest_raw_daily([],cutoff,cutoff,asset_type=asset,include_volume=True)
@@ -142,8 +179,6 @@ def submit(repo,request,on_submit):
          request.bi_standard,tuple(observed),tuple(absent),version)
     chunks=[observed[i:i+CHUNK_SIZE] for i in range(0,len(observed),CHUNK_SIZE)]
     ids=[str(i) for i in range(len(chunks))]
-    settings = {"asset_type": asset, "period": request.period, "price_basis": request.price_basis,
-                "bi_standard": request.bi_standard}
     def job(handle):
         # Verify before reading, then stage all rows and verify again before
         # publication. A mid-run revision must never release mixed-version
@@ -190,15 +225,30 @@ def submit(repo,request,on_submit):
             return
         if len(processed) != len(observed):
             raise WorkBusyError("扫描有未产出且无失败记录的证券，请重新扫描")
-        if source_identity(repo,asset,cutoff,request.price_basis)!=version:
-            raise WorkBusyError("扫描期间行情、复权或停牌凭证发生更新，请重新扫描")
-        handle.publish_verified(staged)
+        def verify_source():
+            if source_identity(repo,asset,cutoff,request.price_basis)!=version:
+                raise WorkBusyError("扫描期间行情、复权或停牌凭证发生更新，请重新扫描")
+
+        def persist():
+            theory_screen_snapshot.publish(repo, {
+                "settings": settings, "as_of": cutoff.isoformat(), "source_version": version,
+                "rows": [row for chunk in staged.values() for row in chunk["rows"]],
+                "errors": {symbol: error for chunk in staged.values() for symbol, error in chunk["errors"].items()},
+                "total": total, "processed": total, "absent": [], "done": True, "complete": True, "error": None,
+            }, validate=verify_source)
+        if request.symbols is None:
+            handle.publish_verified(staged, persist=persist)
+        else:
+            handle.publish_verified(staged, persist=verify_source)
     handle=strategy_run_queue.MANAGER.get_or_submit(key,ids,job,reuse_completed_ms=300000,
         source_version=version,on_submit=on_submit)
     return {"task_id":handle.id,"as_of":cutoff.isoformat(),"total":len(observed)+len(absent)}
 
 
 def result(repo,task_id):
+    sealed=theory_screen_snapshot.read_id(repo,task_id)
+    if sealed is not None:
+        return sealed
     root=str(Path(repo.store.data_dir).resolve())
     snapshot=strategy_run_queue.MANAGER.scoped_snapshot(task_id,("theory-screen",root))
     if snapshot is None:
@@ -221,3 +271,19 @@ def result(repo,task_id):
 def cancel(repo,task_id):
     root=str(Path(repo.store.data_dir).resolve())
     return strategy_run_queue.MANAGER.cancel_scoped(task_id,("theory-screen",root))
+
+
+def enqueue_close_snapshots(repo, assets):
+    """Called after the existing daily ingest succeeds, for the default profile."""
+    import logging
+
+    status = {}
+    for asset in assets:
+        try:
+            status[asset] = submit(repo, TheoryScreenRequest(asset_type=asset), None)
+        except (ValueError, WorkBusyError, OSError) as exc:
+            # The ingest already committed. Surface materialization failure
+            # separately; the last verified snapshot is still readable.
+            logging.getLogger(__name__).warning("收盘选股快照未入队 (%s): %s", asset, exc)
+            status[asset] = {"error": str(exc)}
+    return status

@@ -42,6 +42,21 @@ def direction_value(payload, theory, cutoff):
     return {"up":1,"down":-1}.get(selected.get("direction"))
 
 
+_CHAN_CONFIRMED_METHODS = frozenset(("f1_first_points", "f1_second_points", "f1_third_points"))
+_CHAN_CONFIRMED_SCOPES = frozenset(f"conditional_f1_L{level}" for level in range(1, 9))
+
+
+def strategy_evidence_grade(theory, method, scope):
+    """Only selected observations can advance; do not promote a lower-ranked alternative."""
+    if theory == "chan" and method in _CHAN_CONFIRMED_METHODS and scope in _CHAN_CONFIRMED_SCOPES:
+        return "confirmed_movement"
+    if method is None and scope is None:
+        return "absent"
+    # An Elliott projection or a Gann trend/structural-break proxy can inform
+    # research. Neither currently certifies a publishable directional signal.
+    return "observation_only"
+
+
 def structure_row(payload, instrument, cutoff, period, overview, evidence, digest):
     row = {"instrument_id":instrument.instrument_id,"symbol":instrument.symbol,"asset":instrument.asset,
            "cutoff":cutoff,"period":period,"latest_bar":payload["latest_bar"],

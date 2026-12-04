@@ -103,7 +103,11 @@ class StrategyRunHandle:
         return self._cancel.is_set()
 
     def request_cancel(self):
-        self._cancel.set()
+        with self._lock:
+            if self._done or not self._remaining:
+                return False
+            self._cancel.set()
+            return True
 
     def complete(self, sid: str, payload: dict) -> None:
         with self._lock:
@@ -118,13 +122,15 @@ class StrategyRunHandle:
         with self._lock:
             self._progress = {"processed": processed, "total": total}
 
-    def publish_verified(self, results: dict[str, dict]) -> None:
+    def publish_verified(self, results: dict[str, dict], *, persist=None) -> None:
         """Publish all staged chunks together after a source-version check."""
         with self._lock:
             if self._done or self._cancel.is_set():
                 raise WorkBusyError("扫描已取消")
             if set(results) != set(self._remaining):
                 raise ValueError("verified publication must cover all pending chunks")
+            if persist is not None:
+                persist()
             self._results.update(results)
             self._remaining.clear()
 
@@ -280,8 +286,7 @@ class StrategyRunManager:
             handle=next((h for h in self._handles.values() if h.id==task_id and h.key[:len(prefix)]==prefix),None)
         if handle is None:
             return False
-        handle.request_cancel()
-        return True
+        return handle.request_cancel()
 
     def scoped_snapshot(self, task_id: str, prefix: tuple) -> dict | None:
         """Return the full result only to the corresponding task family/data root."""

@@ -42,14 +42,14 @@ from app.indicators.chan_expansion import center_expansions, quasi_third_points
 from app.indicators.chan_f1 import analyze_f1
 from app.indicators.chan_strokes import BiStandard, analyze_chan_profile, chan_pen_tail
 from app.indicators.elliott import confirmed_pivots, wave_geometry_seed, wave_scenarios
-from app.indicators.elliott_coarse import coarse_wave_recognition
+from app.indicators.elliott_coarse import coarse_wave_stability
 from app.indicators.theory_forecasts import build_forecast
 from app.indicators.elliott_cross_period import reconcile_candidates, reconcile_month_through_weeks
 from app.indicators.elliott_grammar import parse_wave_grammar
 from app.indicators.theory_search_budget import SearchLedger
 from app.indicators.elliott_top_down import top_down_analysis
 from app.indicators.gann import (
-    frozen_atr_fan,
+    frozen_atr_fan, frozen_swing_iqr,
     gann_calendar_replay,
     gann_geometry,
     gann_swing_indicator,
@@ -307,7 +307,8 @@ def _gann(
         return None
     result = gann_geometry(bars, index, price, -1 if high else 1,
                            unit if unit is not None else median(slopes), sessions, bar_only=period == "minute",
-                           scale_basis="manual_price_per_bar" if unit is not None else "median_recent_swing_speed")
+                           scale_basis="manual_price_per_bar" if unit is not None else "median_recent_swing_speed",
+                           swing_iqr=None if unit is not None else frozen_swing_iqr(slopes, known_at=bars[known]["date"]))
     result["anchor"].update({"confirmed_at": confirmed_at, "mode": "manual" if anchor else "confirmed_pivot"})
     result["scale_mode"] = "manual" if unit is not None else "median_recent_swing"
     # Fix the pair at the selected anchor's confirmation rather than taking
@@ -981,7 +982,7 @@ def add_coarse_wave_observation(payload):
     if not bars or period == "minute":
         return payload
     with theory_scope():
-        coarse = _shared_chart(bars, "wave_coarse", lambda: coarse_wave_recognition(bars, period=period),
+        coarse = _shared_chart(bars, "wave_coarse", lambda: coarse_wave_stability(bars, period=period),
                                period, chart_digest=payload["provenance"]["input_bars_sha256"])
     def identity(row):
         return row["pattern"], tuple(point["date"] for point in row["points"])

@@ -275,7 +275,23 @@ def production(args):
     analyze(ReplayRepo(probes[0], *histories[probes[0]], cutoff), probes[0], cutoff, "day")
     profiler.disable()
     report = StringIO()
-    pstats.Stats(profiler, stream=report).strip_dirs().sort_stats("cumulative").print_stats(30)
+    profile = pstats.Stats(profiler, stream=report)
+    stages = {
+        "data_prepare": ("three_theories.py", "_prepare_history"),
+        "adjust_prices": ("theory_price_basis.py", "project_prices"),
+        "chan": ("three_theories.py", "_calculate_chan"),
+        "gann": ("three_theories.py", "_calculate_gann"),
+        "wave_search": ("elliott_grammar.py", "parse_wave_grammar"),
+        "wave_scenarios": ("elliott.py", "wave_scenarios"),
+        "wave_cross_period": ("three_theories.py", "_cross_period_wave"),
+        "forward_evidence": ("theory_forecasts.py", "build_forecast"),
+    }
+    summary["single_probe_inclusive_stage_ms"] = {
+        label: round(sum(values[3]*1000 for (filename, _, name), values in profile.stats.items()
+                         if Path(filename).name == file and name == call),2)
+        for label,(file,call) in stages.items()
+    }
+    profile.strip_dirs().sort_stats("cumulative").print_stats(30)
     summary["cold_cpu_profile"] = report.getvalue()
     summary["failed_performance_targets"] = production_performance_failures(summary)
     Path(args.output).write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")

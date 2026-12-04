@@ -39,13 +39,24 @@ export function TheoryScreenPanel({asset,asOf,maxDate,active}: {
   const [filter,setFilter]=useState('up')
   const [search,setSearch]=useState('')
   const {sort,toggle,sortRows}=useTableSort<ResultRow>(sortValue)
-  const [task,setTask]=useState<{task_id:string;as_of:string;total:number}|null>(null)
+  const lookupKey=JSON.stringify([asset,chosenDay,period,basis,standard,pool])
+  const [submitted,setTask]=useState<{task_id:string;as_of:string;total:number;key:string}|null>(null)
+  const task=submitted?.key===lookupKey?submitted:null
   const [preview,setPreview]=useState<(TheoryScreenPreview & { symbol:string })|null>(null)
-  const launch=useMutation({mutationFn:()=>api.startTheoryScreen({asset_type:asset,as_of:day||undefined,period,price_basis:basis,bi_standard:standard,symbols:pool.trim()?Array.from(new Set(pool.trim().toUpperCase().split(/[\s,，]+/))):undefined}),onSuccess:value=>{setTask(value);cancel.reset()}})
+  const published=useQuery({
+    queryKey:['theory-screen-published',lookupKey],
+    queryFn:()=>api.theoryScreenPublished({asset_type:asset,as_of:chosenDay||undefined,period,price_basis:basis,bi_standard:standard}),
+    enabled:active&&!pool.trim(),
+  })
+  const launch=useMutation({mutationFn:async()=>({
+    ...await api.startTheoryScreen({asset_type:asset,as_of:day||undefined,period,price_basis:basis,bi_standard:standard,symbols:pool.trim()?Array.from(new Set(pool.trim().toUpperCase().split(/[\s,，]+/))):undefined}),
+    key:lookupKey,
+  }),onSuccess:value=>{setTask(value);cancel.reset()}})
   const query=useQuery({queryKey:QK.theoryScreen(task?.task_id ?? ''),queryFn:()=>api.theoryScreenResult(task!.task_id),enabled:!!task && active,refetchInterval:q=>q.state.data?.done||q.state.error?false:1500})
   const cancel=useMutation({mutationFn:()=>api.cancelTheoryScreen(task!.task_id)})
-  const data=query.data
-  const running=launch.isPending||!!task&&!data?.done&&!query.error
+  const shownSnapshot=query.data?.complete?null:published.data
+  const data=shownSnapshot??query.data
+  const running=launch.isPending||!!task&&!query.data?.done&&!query.error
   const normalizedSearch=search.trim().toUpperCase()
   const rows=useMemo(()=>sortRows((data?.rows??[]).filter(r=>{
     const v=[r.chan,r.elliott,r.gann]
@@ -56,7 +67,7 @@ export function TheoryScreenPanel({asset,asOf,maxDate,active}: {
   }).map(evidence=>({symbol:evidence.symbol,evidence})),SCREEN_COLUMNS),[data?.rows,filter,normalizedSearch,sortRows])
   const failures=Object.entries(data?.errors??{}).filter(([symbol])=>symbol.includes(normalizedSearch))
   const tableRows: ResultRow[]=[...rows,...failures.map(([symbol,error])=>({symbol,error}))]
-  const done=data?.processed??((data?.rows.length??0)+Object.keys(data?.errors??{}).length+(data?.absent.length??0))
+  const done=query.data?.processed??0
   const open = (symbol: string) => {
     if (!data?.settings || !data.as_of) return
     const settings = data.settings
@@ -68,7 +79,7 @@ export function TheoryScreenPanel({asset,asOf,maxDate,active}: {
     const r=row.evidence
     let value: ReactNode='—'
     if (col.id === 'symbol') value=r
-      ? <button type="button" className="text-accent disabled:text-muted" disabled={!data?.settings}
+      ? <button type="button" className="text-accent disabled:text-muted" disabled={!data?.settings||shownSnapshot?.snapshot_state==='source_changed'}
           onClick={()=>open(r.symbol)} aria-label={r.symbol}>{r.symbol}</button>
       : <span>{row.symbol}</span>
     else if (col.id === 'coverage') value=row.error ? `计算失败：${row.error}` : r ? <>
@@ -98,8 +109,13 @@ export function TheoryScreenPanel({asset,asOf,maxDate,active}: {
       <label className="block text-sm">证券池（留空扫描全市场）<input value={pool} disabled={running} onChange={e=>setPool(e.target.value)} placeholder="600000.SH, 000001.SZ" className="w-full border border-border rounded-btn bg-surface p-2"/></label>
       <button disabled={running} onClick={()=>launch.mutate()} className="px-3 py-2 bg-accent text-white rounded-btn text-sm disabled:opacity-50">{running?'计算中':'开始筛选'}</button>
       {task&&running&&<button disabled={cancel.isPending||cancel.isSuccess} onClick={()=>cancel.mutate()} className="ml-2 px-3 py-2 rounded-btn border border-border text-sm">{cancel.isSuccess?'取消请求已提交':'取消扫描'}</button>}
-      {task&&<div className="text-sm space-y-1"><p>{task.as_of} · 已处理 {done}/{task.total} · {data?.complete?'完成':data?.done?'失败':done===task.total?'核验行情版本':'计算中'}</p><progress className="w-full" max={task.total} value={done}/></div>}
-      {(launch.error||query.error||cancel.error||data?.error)&&<p role="alert" className="text-sm text-red-500">{String(launch.error||query.error||cancel.error||data?.error)}</p>}
+      {task&&<div className="text-sm space-y-1"><p>{task.as_of} · 已处理 {done}/{task.total} · {query.data?.complete?'完成':query.data?.done?'失败':done===task.total?'核验行情版本':'计算中'}</p><progress className="w-full" max={task.total} value={done}/></div>}
+      {shownSnapshot&&<p role="status" className="text-xs text-muted">
+        已核验快照：{shownSnapshot.as_of}{shownSnapshot.snapshot_state==='previous'?'（新收盘结果尚未发布）':
+          shownSnapshot.snapshot_state==='source_changed'?'（源数据已更新，等待重新核验）':''}
+      </p>}
+      {published.error&&<p role="alert" className="text-xs text-warning">收盘快照读取失败：{String(published.error)}</p>}
+      {(launch.error||query.error||cancel.error||query.data?.error)&&<p role="alert" className="text-sm text-red-500">{String(launch.error||query.error||cancel.error||query.data?.error)}</p>}
       {data&&(data.rows.length>0||Object.keys(data.errors).length>0)&&<>
         {!data.complete&&<p role="status" className="text-xs text-muted">扫描{data.done?'已结束':'进行中'}，已完成的结果先行展示；失败标的在表内行内标原因，不整单作废。</p>}
         <div className="flex flex-wrap items-center gap-2 text-sm"><select aria-label="筛选条件" value={filter} onChange={e=>setFilter(e.target.value)} className="border border-border rounded-btn bg-surface p-2"><option value="up">三理论一致向上</option><option value="down">三理论一致向下</option><option value="conflict">方向冲突</option><option value="chan">缠论向上</option><option value="elliott">波浪向上</option><option value="gann">江恩向上</option><option value="insufficient">证据不足</option><option value="all">全部证据</option></select><input aria-label="搜索证券" value={search} onChange={e=>setSearch(e.target.value)} placeholder="搜索代码" className="border border-border rounded-btn bg-surface p-2"/><span className="text-muted">{rows.length} 项 · {Object.keys(data.errors).length} 项数据错误 · {data.absent.length} 项无当日行情</span></div>

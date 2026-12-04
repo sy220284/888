@@ -20,7 +20,7 @@ from app.market_time import CN_TZ
 from .artifacts import read_document, read_published_report
 from .storage import JobError
 from .theory_scan_models import STRATEGY_EVIDENCE_VERSION, TheoryScanArchive
-from .theory_index import direction_value, read_index
+from .theory_index import direction_value, read_index, strategy_evidence_grade
 import polars as pl
 
 
@@ -83,13 +83,19 @@ def publish_theory_field(store, job_id, node_id, request):
     records=[]
     nonnull=0
     withheld=0
+    held_observations=0
     frame=read_index(store,root,archive).with_row_index("sequence").filter(
         (pl.col("asset")==request.asset)&(pl.col("period")==request.period))
     symbols_by_id = {instrument.instrument_id: instrument.symbol for instrument in instruments}
-    observations=frame.select("instrument_id","cutoff",request.theory+"_direction","evidence_sha256","sequence").iter_rows()
-    for instrument_id,cutoff,value,revision,sequence in observations:
+    theory = request.theory
+    observations=frame.select("instrument_id","cutoff",theory+"_direction","evidence_sha256","sequence",
+                              theory+"_method",theory+"_scope").iter_rows()
+    for instrument_id,cutoff,value,revision,sequence,method,scope in observations:
         if sequence not in eligible:
             withheld+=1
+            value=None
+        elif value is not None and strategy_evidence_grade(theory,method,scope)!="confirmed_movement":
+            held_observations+=1
             value=None
         observed=datetime.combine(cutoff,THEORY_FIELD_READY,CN_TZ)
         expires=field_valid_until(cutoff, symbols_by_id[instrument_id])
@@ -115,6 +121,7 @@ def publish_theory_field(store, job_id, node_id, request):
             "formula_operand":{"dataset_id":dataset_id,"field_sha256":digest,
                                "alias":f"ext_{field.field_id}","value_type":"int"},
             "observations":len(records),"non_null":nonnull,"withheld":withheld,
+            "observation_only_withheld":held_observations,
             "execution_policy":theory_field_policy(field),
             "availability":"15:35 Asia/Shanghai; valid through the next trading day",
             "scope":"historical_input_derived_hypothesis_not_trade_order",

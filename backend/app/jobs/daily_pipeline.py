@@ -855,6 +855,16 @@ def run_now(
     if stage_errors:
         raise PipelineStageError(stage_errors)
 
+    # The existing verified ingestion event drives materialization. No new timer,
+    # no computation on read, and no claim that unfinished data is the new close.
+    if daily_allowed and (new_daily_days or etf_daily_rows or affected_symbols or etf_adj_symbols):
+        from app.services.theory_screener import enqueue_close_snapshots
+
+        assets = [asset for asset, changed in (
+            ("stock", new_daily_days or affected_symbols),
+            ("etf", etf_daily_rows or etf_adj_symbols),
+        ) if changed]
+        result["theory_snapshots"] = enqueue_close_snapshots(repo, assets)
     return result
 
 

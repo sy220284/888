@@ -1633,8 +1633,8 @@ def test_theory_field_direction_requires_exact_observation_and_visible_evidence(
 
 
 @pytest.mark.parametrize(("decision_day", "fill_day", "limit_blocked"), [(2, 3, False), (3, 6, False), (3, 6, True)])
-def test_theory_native_field_drives_delayed_next_open_backtest(make_manager,seed,decision_day,fill_day,limit_blocked):
-    """A synthetic known Gann reversal becomes a real controlled-strategy operand."""
+def test_theory_native_field_drives_delayed_next_open_backtest(make_manager,seed,decision_day,fill_day,limit_blocked,monkeypatch):
+    """Exercise ingestion, an observation blocked at export, and an admitted synthetic point."""
     from datetime import datetime,date,timezone,timedelta
     from tivelo_contracts.base import canonical_bytes
     from tivelo_contracts.artifacts import SnapshotBundle
@@ -1686,13 +1686,29 @@ def test_theory_native_field_drives_delayed_next_open_backtest(make_manager,seed
         "theory":{"instruments":[{"instrument_id":"A","symbol":"600000.SH"}],
                   "cutoffs":[f"2025-01-{decision_day:02d}","2025-01-06"],
                   "periods":["day"],"price_basis":"raw"}}]})
+    from app.services import theory_batch
+    calculate = theory_batch.analyze_market
+
+    def with_frozen_point(*args, **kwargs):
+        for symbol, period, payload in calculate(*args, **kwargs):
+            selected = payload["forecast"]["selected"]
+            if signal := selected.get("gann"):
+                # A controlled fixture for the field/engine contract only; this
+                # does not assert the historical input forms a real Chan point.
+                selected["chan"] = {**signal, "method":"f1_first_points", "scope":"conditional_f1_L1"}
+            yield symbol, period, payload
+
+    monkeypatch.setattr(theory_batch, "analyze_market", with_frozen_point)
     scan_job=manager.submit(request)["job_id"]
     state=drain(manager,scan_job,maximum=64)
     assert state["status"]=="succeeded",state
     report=read_published_report(manager.store,scan_job,"theory")
     assert report.summary["rows"][0]["directions"]["gann"]==1,report.summary["rows"][0]
-    field=publish_theory_field(manager.store,scan_job,"theory",
+    observation=publish_theory_field(manager.store,scan_job,"theory",
         TheoryFieldRequest(period="day",theory="gann"))
+    assert observation["non_null"]==0 and observation["observation_only_withheld"]>=1
+    field=publish_theory_field(manager.store,scan_job,"theory",
+        TheoryFieldRequest(period="day",theory="chan"))
     assert field["non_null"]>=1
     strategy=manager.store.path("inputs/theory-fill-strategy")
     strategy.mkdir()
