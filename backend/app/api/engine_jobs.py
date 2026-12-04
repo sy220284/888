@@ -11,6 +11,7 @@ from app.services.engine_jobs.models import JobRequest
 from app.services.engine_jobs.price_variants import SavePriceVariant, save_price_variant
 from app.services.engine_jobs.schedule_models import ScheduleControl, ScheduleRequest
 from app.services.engine_jobs.storage import JobError
+from app.services.engine_jobs.theory_fields import TheoryFieldRequest, publish_theory_field
 
 router = APIRouter(prefix="/api/engine-jobs", tags=["engine-jobs"])
 
@@ -157,6 +158,11 @@ def retry(request: Request, job_id: str):
 def report(request: Request, job_id: str, node_id: str):
     store = manager(request).store
     return invoke(lambda: read_published_report(store, job_id, node_id).model_dump(mode="json"))
+
+
+@router.post("/{job_id}/reports/{node_id}/theory-field")
+def theory_field(request: Request, job_id: str, node_id: str, body: TheoryFieldRequest):
+    return invoke(lambda: publish_theory_field(manager(request).store,job_id,node_id,body))
 
 
 class _ResultDownload(StreamingResponse):

@@ -1535,7 +1535,38 @@ def test_native_theory_scan_uses_snapshot_and_verified_export(make_manager):
         evidence=json.loads(z.read("output/evidence/000000.json"))
         assert evidence["symbol"]=="600000.SH"
         assert evidence["bars"][-1]["date"]=="2025-01-06"
+    from app.services.engine_jobs.theory_fields import TheoryFieldRequest, publish_theory_field
+    from tivelo_data import DataEngine
+    from tivelo_contracts.extension_fields import ExtensionQuery
+    field=publish_theory_field(manager.store,job_id,"theory",TheoryFieldRequest(period="day",theory="chan"))
+    assert field["observations"]==1
+    engine=DataEngine(manager.store.path("data"))
+    snapshot=engine.create_snapshot((field["dataset"]["version_id"],))
+    with engine.open_reader(snapshot.snapshot_id) as reader:
+        ref=field["field_reference"]
+        def values(at):
+            return reader.extension_values(ExtensionQuery(**ref,instrument_ids=("A",),effective_at=at,as_of=at))
+        assert not values("2025-01-06T07:34:59Z")
+        assert len(values("2025-01-06T07:35:00Z"))==1
     path=manager.store.path(report.execution.path,"evidence/000000.json")
     path.write_bytes(path.read_bytes()+b" ")
     with pytest.raises(JobError,match="摘要"):
         read_published_report(manager.store,job_id,"theory")
+
+
+def test_theory_field_direction_requires_exact_observation_and_visible_evidence():
+    from datetime import date
+    from app.services.engine_jobs.theory_fields import direction_value
+    cutoff=date(2025,1,6)
+    candidate={"direction":"up","evidence_known_at":"2025-01-03","observed_at":"2025-01-06"}
+    payload={"forecast":{"status":"available","observed_at":"2025-01-06","origin_date":"2025-01-06",
+                        "selected":{"chan":candidate}}}
+    assert direction_value(payload,"chan",cutoff)==1
+    assert direction_value(payload,"elliott",cutoff) is None
+    candidate["direction"]="down"
+    assert direction_value(payload,"chan",cutoff)==-1
+    candidate["evidence_known_at"]="2025-01-07"
+    with pytest.raises(JobError,match="超出"):
+        direction_value(payload,"chan",cutoff)
+    payload["forecast"]["origin_date"]="2025-01-03"
+    assert direction_value(payload,"chan",cutoff) is None
