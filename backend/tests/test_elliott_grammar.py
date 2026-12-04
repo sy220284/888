@@ -183,6 +183,7 @@ def test_interrupted_grammar_cell_never_joins_structural_candidate_list(monkeypa
     # drive the actual pivot, recurrence, budget and output paths. Endpoint
     # rejection equivalence is covered independently below.
     monkeypatch.setattr(elliott_grammar, "_partition_endpoint_possible", lambda *args: True)
+    monkeypatch.setattr(elliott_grammar, "_partition_prefix_possible", lambda *args: True)
     monkeypatch.setattr(elliott_grammar, "_geometry_cached", lambda *args: {
         "status": "geometry_pass", "subtype": "regular", "direction": "up",
     })
@@ -243,4 +244,45 @@ def test_endpoint_gate_preserves_recursive_tree_and_budget(monkeypatch):
     optimized = [grammar.parse_wave_grammar(bars, budget=n) for n in (700, 18000)]
     monkeypatch.setattr(grammar, "_partition_endpoint_possible", lambda kind, points: True)
     reference = [grammar.parse_wave_grammar(bars, budget=n) for n in (700, 18000)]
+    assert optimized == reference
+
+
+def test_prefix_branch_pruning_never_rejects_geometry_survivors():
+    from random import Random
+    from app.indicators import elliott_grammar as grammar
+
+    rng = Random(261204)
+    for family in grammar.FAMILIES:
+        for count in (3, 5):
+            if not grammar.child_templates(family, count):
+                continue
+            for _ in range(600):
+                prices = [rng.randrange(100, 200)]
+                direction = rng.choice((-1, 1))
+                for i in range(count):
+                    prices.append(prices[-1] + direction*(-1)**i*rng.randrange(1, 30))
+                if grammar.geometry(family, prices)["status"] == "invalid":
+                    continue
+                for size in range(2, count+1):
+                    assert grammar._partition_prefix_possible(family, prices[:size], prices[-1])
+
+
+def test_branch_and_bound_retains_exact_finite_budget_outputs(monkeypatch):
+    from datetime import date, timedelta
+    from random import Random
+    from app.indicators import elliott_grammar as grammar
+
+    rng = Random(20261204)
+    fixtures = []
+    for _ in range(3):
+        fixtures.append([
+            {"date": (date(2025,1,1)+timedelta(days=i)).isoformat(),
+             "high": price+.1, "low": price-.1, "close": price}
+            for i in range(70)
+            for price in [100+(-1)**i*rng.randrange(5,40)]
+        ])
+    budgets = (1, 47, 700, 18000)
+    optimized = [[grammar.parse_wave_grammar(bars,budget=n) for n in budgets] for bars in fixtures]
+    monkeypatch.setattr(grammar, "_partition_prefix_possible", lambda *args: True)
+    reference = [[grammar.parse_wave_grammar(bars,budget=n) for n in budgets] for bars in fixtures]
     assert optimized == reference

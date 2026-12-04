@@ -323,6 +323,48 @@ def _partition_endpoint_possible(kind, p):
     raise ValueError("未知浪型分区")
 
 
+def _partition_prefix_possible(kind, prefix, terminal):
+    """Necessary hard-rule constraints on a partial endpoint assignment.
+
+    The terminal is fixed before partitioning. A rejected prefix eliminates
+    every completion below it; it never certifies a shape. The complete
+    endpoint and OHLC oracles still check every surviving partition.
+    """
+    if len(prefix) < 2:
+        return True
+    sign = 1 if prefix[1] > prefix[0] else -1
+    q = tuple(sign*p for p in prefix)
+    end = sign*terminal
+    if any((b-a)*(-1 if i%2 else 1) <= 0 for i,(a,b) in enumerate(pairwise(q))):
+        return False
+    size = len(q)
+    if kind in ("I", "L", "E"):
+        if size >= 3 and q[2] <= q[0]:
+            return False
+        if size >= 4 and q[3] <= q[1]:
+            return False
+        if size >= 5 and (q[4] <= q[2] or kind == "I" and q[4] <= q[1]):
+            return False
+    elif kind == "Z" and size >= 3:
+        return q[2] > q[0]
+    elif kind == "F" and size >= 3:
+        return _flat_b_depth_ok(q[1]-q[0], q[1]-q[2])
+    elif kind == "T":
+        if end <= q[0]:
+            return False
+        if size >= 4:
+            if q[3] == q[1]:
+                return False
+            contracting = q[3] < q[1]
+            if not (end < q[3] if contracting else end > q[3]):
+                return False
+            if size >= 5 and not (q[2] <= q[4] < end if contracting else q[4] < q[2]):
+                return False
+    elif kind in ("MZ", "CMB"):
+        return end > q[0]
+    return True
+
+
 def validate_pattern(kind, prices, children, parent_role=None, times=None, extrema=None, final=True):
     result=geometry(kind,prices,times,extrema)
     if result["status"]=="invalid":
@@ -425,21 +467,25 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     prices = tuple(units(p) for p in exact_prices)
     bar_indices = tuple(p.index for p in pivots)
     exhausted=False
-    def node(kind, indices, result, children):
+    @lru_cache(maxsize=8192)
+    def own_score(kind, indices, subtype, child_families):
         points=[pivots[i] for i in indices]
         names={"I":"五浪推动","L":"倾斜三角","E":"倾斜三角","Z":"锯齿调整",
-               "F":{"regular":"普通平台","expanded":"扩张平台","running":"顺势平台"}.get(result["subtype"],""),
-               "T":"扩张三角调整" if result["subtype"]=="expanding" else "收敛三角调整"}
-        own=guideline_score(names.get(kind,""),[p.price for p in points],
-                            [p.index-points[0].index for p in points],
-                            [c["family"] for c in children]).get("score",.5)
-        # NexusHero: own score 70%, average child score 30%. Leaf
-        # geometry has no confirmed substructure, so neutral child evidence.
-        child_score=sum(c["score"] for c in children)/len(children) if children else .5
-        score=.7*own+.3*child_score
+               "F":{"regular":"普通平台","expanded":"扩张平台","running":"顺势平台"}.get(subtype,""),
+               "T":"扩张三角调整" if subtype=="expanding" else "收敛三角调整"}
+        return guideline_score(names.get(kind,""),[p.price for p in points],
+                               [p.index-points[0].index for p in points],
+                               child_families).get("score",.5)
+
+    @lru_cache(maxsize=8192)
+    def endpoint_dates(indices):
+        return tuple(date_label(bars[pivots[i].index]["date"]) for i in indices)
+
+    def node(kind, indices, result, children, own, child_score, score):
+        points=[pivots[i] for i in indices]
         return {"family":kind,"status":result["status"],"subtype":result["subtype"],
                 **compound_identity(kind, len(indices)-1),
-                "score":round(score,6),"own_score":own,"child_score":child_score,
+                "score":score,"own_score":own,"child_score":child_score,
                 "degree": {"first_index":points[0].index,"last_index":points[-1].index,"pivot_span":indices[-1]-indices[0]},
                 "confirmed_at":max([date_label(bars[max(x.confirmed_at for x in points)]["date"]),
                                     *[child["confirmed_at"] for child in children]]),
@@ -484,33 +530,54 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         remaining = span - n * min_leg
         return comb(remaining//2+n-1,n-1) if remaining >= 0 and remaining % 2 == 0 else 0
 
-    def partitions(a,b,n,min_leg):
+    def partitions(kind,a,b,n,min_leg,prefix=()):
+        # Branch-and-bound on the partial assignment. A rejected subtree
+        # contributes its exact combinatorial size to the existing logical
+        # search ledger, so finite-budget coverage and tie ordering stay
+        # equivalent to the exhaustive enumeration.
+        prefix=(*prefix,a)
         if n==1:
             if b-a>=min_leg and (b-a)%2==1:
-                yield (a,b)
+                yield (*prefix,b),1
             return
         for mid in range(a+min_leg,b-min_leg*(n-1)+1,2):
-            for rest in partitions(mid,b,n-1,min_leg):
-                yield (a,*rest)
+            count=partition_count(b-mid,n-1,min_leg)
+            if not count:
+                continue
+            partial=(*prefix,mid)
+            if not _partition_prefix_possible(kind, partition_prices(partial), prices[b]):
+                yield None,count
+                continue
+            yield from partitions(kind,mid,b,n-1,min_leg,prefix)
 
     def rank(candidate):
         return (candidate["status"]!="recursive_pass",candidate["status"]=="review_only",
                 -candidate["score"],-candidate["degree"]["last_index"],candidate["degree"]["first_index"])
 
-    def retain(best,candidate):
+    def beam_rank(identity, status, score):
+        return status != "recursive_pass", status == "review_only", -score, identity
+
+    def retain(best,kind,indices,result,children):
         nonlocal beam_pruned
-        identity=(candidate["family"],tuple(p["date"] for p in candidate["endpoints"]),
-                  tuple(c["family"] for c in candidate["children"]))
+        families=tuple(c["family"] for c in children)
+        identity=(kind,endpoint_dates(indices),families)
         if any(key==identity for key,_ in best):
             return
-        best.append((identity,candidate))
-        # Keep stronger structural proof first, with a deterministic tie break.
-        # Guideline scores order the displayed results after search is complete.
-        best.sort(key=lambda pair: (pair[1]["status"] != "recursive_pass",
-                                    pair[1]["status"] == "review_only", -pair[1]["score"], pair[0]))
+        # Rank compact evidence before constructing a recursive output dict.
+        # All children of retained nodes share their memoized subproof objects.
+        own=own_score(kind,indices,result["subtype"],families)
+        child_score=sum(c["score"] for c in children)/len(children) if children else .5
+        score=round(.7*own+.3*child_score,6)
+        order=beam_rank(identity,result["status"],score)
+        if len(best)>=beam_width:
+            beam_pruned=True
+            last_key,last=best[-1]
+            if order>=beam_rank(last_key,last["status"],last["score"]):
+                return
+        best.append((identity,node(kind,indices,result,children,own,child_score,score)))
+        best.sort(key=lambda pair: beam_rank(pair[0],pair[1]["status"],pair[1]["score"]))
         if len(best)>beam_width:
             best.pop()
-            beam_pruned=True
 
     complete_cells = {}
     depth_limited = False
@@ -546,17 +613,21 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             min_leg=1 if b-a==count else 3
             if not partition_count(b-a, count, min_leg):
                 continue
-            for indices in partitions(a,b,count,min_leg):
-                if examined+combinations>=budget:
+            for indices,logical_count in partitions(kind,a,b,count,min_leg):
+                remaining=budget-examined-combinations
+                if logical_count>remaining:
+                    examined+=remaining
                     exhausted=True
                     return kept()
-                examined+=1
+                examined+=logical_count
+                if indices is None:
+                    continue
                 result=check_geometry(kind, indices)
                 if result is None or result["status"] not in ("geometry_pass","review_only"):
                     continue
                 if b-a==count:
                     if kind not in ("MZ","CMB"):
-                        retain(best,node(kind,indices,{**result,"status":"review_only" if result["status"]=="review_only" else "leaf_grain"},[]))
+                        retain(best,kind,indices,{**result,"status":"review_only" if result["status"]=="review_only" else "leaf_grain"},[])
                     continue
                 if max_depth is not None and depth>=max_depth:
                     depth_limited=True
@@ -592,9 +663,8 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                         if kind=="I" and result["subtype"] in ("short","touch") and (
                                 kinds[-1]!="I" or children[-1]["status"]=="leaf_grain"):
                             continue
-                        candidate=node(kind,indices,{**result,"status":
+                        retain(best,kind,indices,{**result,"status":
                             "review_only" if result["status"]=="review_only" else "recursive_pass"},list(children))
-                        retain(best,candidate)
         return kept()
 
     candidates = []
