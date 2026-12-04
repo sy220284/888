@@ -50,7 +50,7 @@ jobs:
     steps:
       - id: plan
         env:
-          PROFILE: ${{ inputs.profile || (contains(github.event.head_commit.message, '[market-sample150]') && 'sample150' || (contains(github.event.head_commit.message, '[market-sample]') && 'sample' || 'quick')) }}
+          PROFILE: ${{ inputs.profile || (contains(github.event.head_commit.message, '[market-annual]') && 'annual' || contains(github.event.head_commit.message, '[market-quarterly]') && 'quarterly' || contains(github.event.head_commit.message, '[market-sample150]') && 'sample150' || (contains(github.event.head_commit.message, '[market-sample]') && 'sample' || 'quick')) }}
           START_YEAR: ${{ inputs.start_year || '2000' }}
           END_YEAR: ${{ inputs.end_year || '2026' }}
           PAIRED_BASE: ${{ contains(github.event.head_commit.message, '[paired-audit-base]') && '38a6bb0876508f741ede0ad9e425000cf1225ca5' || '' }}
