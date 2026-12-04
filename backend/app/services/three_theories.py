@@ -36,6 +36,7 @@ from chan import (
 
 from app.indicators.theory_compute import bind_axis, theory_scope
 from app.indicators.chan_context import compare_chart_states, latest_fractal_formation, tail_state
+from app.indicators.chan_expansion import center_expansions, quasi_third_points
 from app.indicators.chan_f1 import analyze_f1
 from app.indicators.chan_strokes import BiStandard, analyze_chan_profile
 from app.indicators.elliott import confirmed_pivots, wave_scenarios
@@ -542,6 +543,8 @@ def _calculate_chan(repo, symbol, period, end, bi_standard, price_basis, history
     chan_result = analyze_chan_profile(inputs, bi_standard)
     confirmed_segments = [segment for segment in find_xds(chan_result.bis[:-1]) if segment.complete]
     chan = chan_result.to_dict()
+    chan["center_expansions"] = center_expansions(chan_result.xd_zss, chan_result.xds)
+    chan["quasi_points"] = quasi_third_points(chan_result.xd_zss, chan_result.xds)
     coordinates = {fx.bar_index: _fractal_coordinate(inputs, chan_result.new_bars, fx) for fx in chan_result.fxs}
     for item, fx in zip(chan["fxs"], chan_result.fxs, strict=True):
         item["coordinate"] = coordinates[fx.bar_index]
