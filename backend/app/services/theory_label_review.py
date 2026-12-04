@@ -139,7 +139,7 @@ def build_blind_pack(data, archive_sha, *, per_exchange=3):
                         first = first.replace(day=1)
                     complete, _ = _complete_input([r for r in history if r["date"] >= first], period, cutoff, sessions, status)
                     bars = [{**r,"date":r["date"].isoformat()} for r in _aggregate(complete, period, cutoff, sessions)[-420:]]
-                    if len(bars) < 30:
+                    if len(bars) < 30 or (period == "day" and bars[-1]["date"] != cutoff.isoformat()):
                         continue
                     identity = f"{symbol}:{period}:{cutoff.isoformat()}"
                     digest = sha256(json.dumps(bars, sort_keys=True, allow_nan=False).encode()).hexdigest()

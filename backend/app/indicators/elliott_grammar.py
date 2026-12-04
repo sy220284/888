@@ -139,7 +139,7 @@ def projected_wave5_respects_wave3(prices):
     return min(points) > 0 and _wave3_exceeds_peer(points)
 
 
-def geometry(kind, prices, times=None, extrema=None):
+def geometry_inputs(prices, times=None, extrema=None):
     """Reuse immutable geometry subproblems across overlapping wave searches.
 
     Absolute time coordinates are translation invariant; the bounded parser
@@ -157,8 +157,16 @@ def geometry(kind, prices, times=None, extrema=None):
     scale = lcm(*(p.denominator for p in points), *(p.denominator for pair in (ranges or ()) for p in pair))
     def grid(x):
         return x.numerator * (scale // x.denominator)
-    return dict(_geometry_cached(kind, tuple(grid(p) for p in points), axis,
-                tuple(tuple(grid(p) for p in pair) for pair in ranges) if ranges is not None else None))
+    return (tuple(grid(p) for p in points), axis,
+            tuple(tuple(grid(p) for p in pair) for pair in ranges) if ranges is not None else None)
+
+
+def geometry_prepared(kind, prepared):
+    return dict(_geometry_cached(kind, *prepared))
+
+
+def geometry(kind, prices, times=None, extrema=None):
+    return geometry_prepared(kind, geometry_inputs(prices, times, extrema))
 
 
 # Keep at least one complete 18,000-step ordinary search resident. The

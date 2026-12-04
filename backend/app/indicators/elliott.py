@@ -7,7 +7,7 @@ from math import log
 from datetime import datetime
 
 from app.indicators.theory_search_budget import SearchBudget
-from app.indicators.elliott_grammar import allowed_parent, flat_b_deep_enough, geometry, parse_wave_grammar, projected_wave5_respects_wave3, swing_price_pair
+from app.indicators.elliott_grammar import allowed_parent, flat_b_deep_enough, geometry, geometry_inputs, geometry_prepared, parse_wave_grammar, projected_wave5_respects_wave3, swing_price_pair
 from app.indicators.elliott_active import active_projection
 from app.indicators.elliott_guidelines import classic_channel_evidence, guideline_score, project_channels
 from app.indicators.wavecycle_targets import calculate
@@ -64,19 +64,23 @@ def _shape(points: Sequence[Pivot], bars: Sequence[dict] | None = None) -> list[
            for i, (left, right) in enumerate(pairwise(oriented))):
         return []
     a, b, c, *tail = oriented
-    extrema = None
-    if bars is not None:
-        axis = price_axis(bars)
-        extrema = []
-        for left, right in pairwise(points):
-            if right.index-left.index <= 1:
-                extrema.append((min(left.price,right.price),max(left.price,right.price)))
-            else:
-                low, high = axis.interval(left.index+1,right.index-1)
-                extrema.append((min(left.price,right.price,low),max(left.price,right.price,high)))
+    prepared = None
 
     def check(kind):
-        return geometry(kind, prices, [p.index for p in points], extrema)
+        nonlocal prepared
+        if prepared is None:
+            extrema = None
+            if bars is not None:
+                axis = price_axis(bars)
+                extrema = []
+                for left, right in pairwise(points):
+                    if right.index-left.index <= 1:
+                        extrema.append((min(left.price,right.price),max(left.price,right.price)))
+                    else:
+                        low, high = axis.interval(left.index+1,right.index-1)
+                        extrema.append((min(left.price,right.price,low),max(left.price,right.price,high)))
+            prepared = geometry_inputs(prices, [p.index for p in points], extrema)
+        return geometry_prepared(kind, prepared)
 
     labels = ("0", "1", "2", "3", "4", "5")
     if len(points) == 3:
