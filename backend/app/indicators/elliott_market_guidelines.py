@@ -92,3 +92,30 @@ def scenario_zones(record):
              "label":points[a]["label"]+"–"+points[b]["label"]}
             for a,b in pairs if b<len(points)]
     return fib_zones(legs,kind,points[-1]["price"])[:8]
+
+
+def triangle_volume_evidence(points, bars, indexes):
+    """Triangle guideline: volume tends to contract leg by leg (A..E).
+
+    Soft evidence only, in the same indeterminate-on-missing-data style
+    as market_guidelines.  Pass requires a non-increasing leg-volume
+    sequence whose last leg is strictly below the first.
+    """
+    if len(points) != 6:
+        return {}
+    idx = [indexes[p["date"]] for p in points]
+
+    def volume(a, b):
+        vals = [bar.get("volume") for bar in bars[idx[a] + 1:idx[b] + 1]]
+        if not vals or any(v is None or not isfinite(v) or v < 0 for v in vals) or not any(vals):
+            return None
+        return sum(vals)
+
+    legs = {label: volume(i, i + 1) for i, label in enumerate("ABCDE")}
+    if any(v is None for v in legs.values()):
+        status = "indeterminate"
+    else:
+        seq = [legs[label] for label in "ABCDE"]
+        status = "pass" if all(a >= b for a, b in zip(seq, seq[1:])) and seq[-1] < seq[0] else "fail"
+    return {"volume_decline": {"status": status, "legs": legs},
+            "scope": "soft_guidelines"}

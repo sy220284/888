@@ -77,7 +77,14 @@ def read_index(store,root,archive):
     if frame.schema!=SCHEMA or frame.height!=archive.contents.observations or files[INDEX_PATH].row_count!=frame.height:
         raise JobError("ARTIFACT_CORRUPT","三理论结构索引格式或行数不一致")
     spec=archive.contents.request
-    expected=((item,cutoff,period) for cutoff in spec.cutoffs for item in spec.instruments for period in spec.periods)
+    # Partial scans publish only the cells that produced observations; the
+    # manifest's recorded failures name exactly the missing coordinates, so
+    # the surviving coordinates stay deterministically aligned with the
+    # sequentially numbered evidence files.
+    failed={(e.instrument_id,e.cutoff,e.period) for e in archive.contents.errors}
+    expected=((item,cutoff,period) for cutoff in spec.cutoffs for item in spec.instruments
+              for period in spec.periods
+              if (item.instrument_id,cutoff,period) not in failed)
     coords=frame.select("instrument_id","symbol","asset","cutoff","period","evidence","evidence_sha256")
     for i,(row,(item,cutoff,period)) in enumerate(zip(coords.iter_rows(),expected,strict=True)):
         path=f"evidence/{i:06d}.json"

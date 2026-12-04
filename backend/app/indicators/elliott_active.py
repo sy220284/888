@@ -82,3 +82,29 @@ def active_projection(record, bars, post_bars=()):
             "targets":targets,"invalidation":invalid,"structural_boundary":prices[1] if leg=="4" else None,
             "observed_close":close,"duration_reference":duration,"forecast_status":"active_conditional",
             "forecast_scope":"confirmed_pivot_active_leg_not_probability"}
+
+
+FIBONACCI_BAR_COUNTS = (8, 13, 21, 34, 55)
+
+
+def fibonacci_time_windows(bars, anchor_index):
+    """Fibonacci time windows listed from a confirmed pivot, nothing more.
+
+    The framework permits Fibonacci dates only as windows, never as
+    turning-point predictions, so each window is just a bar count and,
+    when it falls inside the observed data, its date.  Windows beyond
+    the data carry no date: projecting calendar dates past the last bar
+    would invent trading days this layer does not own.
+    """
+    if not 0 <= anchor_index < len(bars):
+        return {"anchor_date": None, "windows": [],
+                "basis": "fibonacci_bar_counts_list_only"}
+    windows = []
+    for count in FIBONACCI_BAR_COUNTS:
+        target = anchor_index + count
+        inside = target < len(bars)
+        windows.append({"offset_bars": count,
+                        "date": bars[target]["date"] if inside else None,
+                        "status": "within_data" if inside else "beyond_data"})
+    return {"anchor_date": bars[anchor_index]["date"], "windows": windows,
+            "basis": "fibonacci_bar_counts_list_only"}

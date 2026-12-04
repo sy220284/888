@@ -52,8 +52,19 @@ def observe_daily_status(root, asset_type, frame, source, *, cutoff=None):
             source TEXT NOT NULL, reason TEXT NOT NULL,
             PRIMARY KEY(asset, symbol, day))""")
         # Only remove existing evidence if a new explicit observation contradicts it.
-        previous = db.execute("SELECT symbol, day FROM evidence WHERE asset=? AND day BETWEEN ? AND ?",
-                              (asset_type, observed["date"].min().isoformat(), observed["date"].max().isoformat())).fetchall() if not observed.is_empty() else []
+        # The lookup is scoped to this batch's symbols: only they can be
+        # contradicted, and the (asset, symbol, day) key stays index-usable
+        # instead of scanning every symbol in the observed date range.
+        previous = []
+        if not observed.is_empty():
+            symbols = observed["symbol"].unique().to_list()
+            first, last = observed["date"].min().isoformat(), observed["date"].max().isoformat()
+            for i in range(0, len(symbols), 400):
+                chunk = symbols[i:i + 400]
+                slots = ",".join("?" for _ in chunk)
+                previous += db.execute(
+                    f"SELECT symbol, day FROM evidence WHERE asset=? AND symbol IN ({slots}) AND day BETWEEN ? AND ?",
+                    (asset_type, *chunk, first, last)).fetchall()
         if previous:
             known = pl.DataFrame(previous, schema=["symbol", "day"], orient="row")
             contradicted = (confirmed.filter(~pl.col("nontrading"))

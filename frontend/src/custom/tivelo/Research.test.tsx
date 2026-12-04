@@ -1042,8 +1042,8 @@ test('verified theory report publishes a strategy field with the delayed daily e
   const publish = vi.spyOn(api, 'publishTheoryField').mockResolvedValue({
     dataset:{dataset_id:'theory.data',version_id:'immutable'}, field_reference:{dataset_id:'theory.data',field_sha256:'proof'},
     formula_operand:{alias:'ext_day_chan_selected_direction'}, observations:2, non_null:1, withheld:1,
-    execution_policy:{fill_at:'next_open',minimum_delay_seconds:2100},
-    availability:'15:35 Asia/Shanghai; next local midnight expiry',scope:'research',archive_id:'fixed',
+    execution_policy:{fill_at:'next_open',valid_until:'through_next_trading_day',minimum_delay_seconds:2100},
+    availability:'15:35 Asia/Shanghai; valid through the next trading day',scope:'research',archive_id:'fixed',
   })
   await render(<Report report={{...report('theory','research.report'),
     execution:{kind:'theory_scan',identity:'verified-report',path:'output'},

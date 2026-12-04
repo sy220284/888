@@ -17,6 +17,21 @@ def test_log_wave3_is_strict_at_ties_and_invariant_under_rescaling(prices, valid
         assert geometry("I", [price * scale for price in prices]) == geometry("I", prices)
 
 
+def test_diagonal_wedge_classification_uses_ratio_order():
+    from fractions import Fraction
+
+    # Point legs are 20 / 20.5 / 18 (not contracting), but the log legs
+    # 0.1823 / 0.1783 / 0.1490 contract strictly: EW-R03 must follow the
+    # same ratio order as the wave-3 rule, not point differences.
+    prices = [100, 120, 105, 125.5, 112, 130]
+    result = geometry("L", prices)
+    assert result["status"] == "geometry_pass"
+    assert result["subtype"] == "contracting"
+    for scale in (Fraction(73, 10), Fraction(1, 100), Fraction(1000)):
+        assert geometry("L", [price * scale for price in prices]) == result
+    assert geometry("E", prices)["subtype"] == "contracting"
+
+
 def test_intrawave_extremes_are_hard_rules():
     p=[100,120,109,144,130,150]
     assert geometry("I",p,extrema=[(100,120),(100,120),(109,144),(130,144),(130,150)])["status"]=="invalid"

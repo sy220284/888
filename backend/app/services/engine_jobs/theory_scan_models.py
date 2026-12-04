@@ -44,6 +44,16 @@ class TheoryScan(Contract):
         return self
 
 
+class TheoryScanFailure(Contract):
+    """One requested cell that produced no observation because its symbol's
+    analysis failed; the failure itself is disclosed, never silently dropped."""
+    instrument_id: Key
+    cutoff: CalendarDate
+    period: Literal["day","week","month"]
+    kind: str
+    error: str
+
+
 class TheoryScanContents(Contract):
     snapshot_id: Digest
     bundle_id: Digest
@@ -57,6 +67,10 @@ class TheoryScanContents(Contract):
     strategy_evidence_version: Literal["theory-point-in-time-v2"] | None = Field(
         default=None, exclude_if=lambda v:v is None
     )
+    # Cells lost to recorded per-symbol failures. A scan may publish partial
+    # results only when every missing cell is explained by one of these
+    # records; unexplained gaps still fail completeness.
+    errors: tuple[TheoryScanFailure,...] = Field(default=(),exclude_if=lambda v:not v)
 
     @model_validator(mode="after")
     def complete(self) -> Self:
@@ -65,14 +79,22 @@ class TheoryScanContents(Contract):
             raise ValueError("策略证据版本需要封存资格行")
         if self.strategy_eligible_rows is not None and (not self.index_version or
                 tuple(sorted(set(self.strategy_eligible_rows))) != self.strategy_eligible_rows or
-                any(i < 0 or i >= total for i in self.strategy_eligible_rows)):
+                any(i < 0 or i >= self.observations for i in self.strategy_eligible_rows)):
             raise ValueError("策略证据行号无效")
-        expected={"summary.json",*(f"evidence/{i:06d}.json" for i in range(total))}
+        instrument_ids={i.instrument_id for i in self.request.instruments}
+        failed={(e.instrument_id,e.cutoff,e.period) for e in self.errors}
+        if len(failed) != len(self.errors) or any(
+                e.instrument_id not in instrument_ids or e.cutoff not in self.request.cutoffs
+                or e.period not in self.request.periods for e in self.errors):
+            raise ValueError("三理论失败截面记录无效")
+        if self.observations + len(self.errors) != total:
+            raise ValueError("三理论制品不完整")
+        expected={"summary.json",*(f"evidence/{i:06d}.json" for i in range(self.observations))}
         if self.index_version:
             expected.add("structures.parquet")
-            if not any(f.path=="structures.parquet" and f.row_count==total for f in self.files):
+            if not any(f.path=="structures.parquet" and f.row_count==self.observations for f in self.files):
                 raise ValueError("三理论结构索引行数不完整")
-        if self.observations != total or {f.path for f in self.files} != expected or len(self.files)!=len(expected):
+        if {f.path for f in self.files} != expected or len(self.files)!=len(expected):
             raise ValueError("三理论制品不完整")
         return self
 

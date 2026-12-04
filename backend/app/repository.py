@@ -2595,14 +2595,28 @@ class KlineRepository:
     # 写入 (Pipeline / Sync)
     # ================================================================
 
+    def _record_nontrading_evidence(self, asset_type: str, df: pl.DataFrame, source: str) -> None:
+        """Record suspension evidence after the bars themselves are stored.
+
+        A missing record reads downstream as "unknown", never as a false
+        suspension, so an evidence-store failure degrades to a warning
+        instead of failing a sync whose data already persisted; recording
+        before the write would instead publish evidence for data that may
+        never land.
+        """
+        from app.services.daily_trade_status import observe_daily_status
+
+        try:
+            observe_daily_status(self.store.data_dir, asset_type, df, source)
+        except Exception:  # noqa: BLE001 - evidence is advisory, bars are authoritative
+            logger.warning("非交易凭证记录失败 (asset=%s, source=%s)", asset_type, source, exc_info=True)
+
     def append_daily(self, df: pl.DataFrame) -> None:
         """按日分区写入日K数据 (merge-upsert)。"""
         if df.is_empty():
             return
-        from app.services.daily_trade_status import observe_daily_status
-
-        observe_daily_status(self.store.data_dir, "stock", df, "raw_daily_partition")
         self._write_daily_partition(df, "kline_daily")
+        self._record_nontrading_evidence("stock", df, "raw_daily_partition")
 
     def append_enriched(self, df: pl.DataFrame) -> None:
         """按日分区写入 enriched 数据 (merge-upsert)。磁盘仅写入 14 列存储列。"""
@@ -2632,10 +2646,8 @@ class KlineRepository:
         """按日分区写入 ETF 日K数据 (merge-upsert)。"""
         if df.is_empty():
             return
-        from app.services.daily_trade_status import observe_daily_status
-
-        observe_daily_status(self.store.data_dir, "etf", df, "raw_daily_partition")
         self._write_daily_partition(df, "kline_etf_daily")
+        self._record_nontrading_evidence("etf", df, "raw_daily_partition")
 
     def append_etf_enriched(self, df: pl.DataFrame) -> None:
         """按日分区写入 ETF enriched 数据。磁盘仅写入基础行情窄表。"""
@@ -2693,6 +2705,7 @@ class KlineRepository:
         ).sort(["symbol", "date"])
         if merged.is_empty():
             raise ValueError("清理后整日日K为空, 需要完整日K数据, 原数据保持不变")
+        evidence: list[pl.DataFrame] = []
         with self._write_lock:
             if {p: self._partition_fingerprint(p) for p in part.glob("*.parquet")} != fingerprints:
                 raise ValueError("日K在修补期间发生变化, 请重新自检")
@@ -2703,18 +2716,20 @@ class KlineRepository:
             part.mkdir(parents=True, exist_ok=True)
             out = part / "part.parquet"
             if asset_type in ("stock", "etf"):
-                from app.services.daily_trade_status import observe_daily_status
-
+                # Evidence is collected here but recorded only after the
+                # repaired partition is durably written and the write lock
+                # released: the evidence store must neither publish records
+                # for a repair that failed nor run under the repository lock.
                 if removals and paths:
                     original = pl.concat([pl.read_parquet(p, glob=False) for p in paths], how="diagonal_relaxed")
-                    observe_daily_status(self.store.data_dir, asset_type,
-                                         original.filter(pl.col("symbol").is_in(sorted(removals))),
-                                         "raw_daily_repair")
-                observe_daily_status(self.store.data_dir, asset_type, incoming, "raw_daily_repair")
+                    evidence.append(original.filter(pl.col("symbol").is_in(sorted(removals))))
+                evidence.append(incoming)
             self._atomic_write_parquet(merged, out)
             for path in paths:
                 if path != out:
                     path.unlink()
+        for frame in evidence:
+            self._record_nontrading_evidence(asset_type, frame, "raw_daily_repair")
 
     def validate_daily_repair_target(self, asset_type: str, day: date) -> None:
         self._validate_repair_path(self.store.data_dir / daily_dirname(asset_type) / f"date={day}")

@@ -721,7 +721,8 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
             intraday = period == "minute"
             lane = ledger.reserve(f"subdivision:{target}", 60_000)
             scenarios = _cached_chart(chart, "wave_scenarios", lambda: wave_scenarios(
-                chart, intraday=intraday, post_bars=suffix, subdivision_budget=lane.limit),
+                chart, intraday=intraday, post_bars=suffix, subdivision_budget=lane.limit,
+                period=target),
                 intraday, _content_digest(suffix), lane.limit)
             period_counts[target], active_counts[target] = scenarios["recognition"], scenarios["active"]
             if "subdivision_search" in scenarios:

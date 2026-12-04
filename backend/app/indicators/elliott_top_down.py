@@ -4,6 +4,8 @@ Adapted to 888's developing-wave targets; no inferred exact cross-period endpoin
 """
 from datetime import date, timedelta
 
+from app.indicators.elliott_degree import describe_degree
+
 MOTIVE = {"五浪推动", "失败五浪", "失败五浪候选", "倾斜三角", "推动浪进行中"}
 
 
@@ -102,6 +104,7 @@ def top_down_analysis(period_counts: dict[str, list[dict]]) -> dict:
         candidate = candidates[index] if index is not None else None
         imposed = derive_context(candidate, period) if candidate is not None else None
         counts.append({"period": period, "candidate_index": index,
+                       "wave_degree": describe_degree(period),
                        "pattern": candidate["pattern"] if candidate else None,
                        "direction": candidate.get("forecast_direction",candidate["direction"]) if candidate else None,
                        "status": candidate["status"] if candidate else "证据不足",

@@ -2,6 +2,10 @@
 
 A missing bounded-search candidate is not proof of invalidation.  Coordinates
 and ranks are retained for the main and alternative observed hypotheses.
+The one exception is explicit: when the caller supplies the latest bar's
+range and it breaches a vanished scenario's invalidation level, the
+scenario is archived as invalidated, with the reason, instead of silently
+disappearing -- replay evaluation needs the refuted hypotheses on record.
 """
 from hashlib import sha256
 import json
@@ -13,7 +17,7 @@ def _identity(candidate):
     return sha256(json.dumps(shape, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
-def observe_wave_lifecycle(payload, previous=None):
+def observe_wave_lifecycle(payload, previous=None, observed_range=None):
     forecast = payload.get("forecast") or {}
     cutoff = payload["cutoff"]
     if previous is not None and previous["cutoff"] >= cutoff:
@@ -48,11 +52,35 @@ def observe_wave_lifecycle(payload, previous=None):
         row["first_observed"] = seen.setdefault(key, old["first_observed"] if old else cutoff)
         events.append({"scenario_id": key, "status": status, "previous_role": old["role"] if old else None,
                        "role": row["role"]})
+    archived = list(previous.get("invalidated", ())) if previous else []
+    archived_ids = {row["scenario_id"] for row in archived}
     for key, old in before.items():
         if key not in current:
-            events.append({"scenario_id": key, "status": "not_observed" if forecast.get("status") == "available"
-                           else "observation_unavailable", "previous_role": old["role"], "role": None})
+            status = "not_observed" if forecast.get("status") == "available" \
+                else "observation_unavailable"
+            event = {"scenario_id": key, "status": status,
+                     "previous_role": old["role"], "role": None}
+            if (status == "not_observed" and observed_range is not None
+                    and old.get("invalidation") is not None
+                    and key not in archived_ids):
+                low, high = observed_range
+                breached = (low <= old["invalidation"] if old["direction"] == "up"
+                            else high >= old["invalidation"])
+                if breached:
+                    event = {"scenario_id": key, "status": "invalidated",
+                             "previous_role": old["role"], "role": None,
+                             "reason": "latest_bar_breached_invalidation"}
+                    archived.append({
+                        "scenario_id": key, "pattern": old["pattern"],
+                        "direction": old["direction"], "role": old["role"],
+                        "invalidation": old["invalidation"],
+                        "first_observed": old["first_observed"],
+                        "invalidated_at": cutoff,
+                        "reason": "latest_bar_breached_invalidation"})
+                    archived_ids.add(key)
+            events.append(event)
     return {"version": "wave-observation-ledger-v1", "cutoff": cutoff,
             "previous_cutoff": previous["cutoff"] if previous else None,
-            "scope": "observed_candidates_not_proof_of_invalidation",
-            "scenarios": list(current.values()), "events": events, "first_observations": seen}
+            "scope": "observed_candidates_not_proof_of_invalidation_except_latest_bar_breach",
+            "scenarios": list(current.values()), "events": events, "first_observations": seen,
+            "invalidated": archived}

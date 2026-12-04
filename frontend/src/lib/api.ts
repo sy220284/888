@@ -3299,7 +3299,7 @@ export const api = {
     { quiet: true },
   ),
   publishTheoryField: (id: string, nodeId: string, body: { period: 'day' | 'week' | 'month'; theory: 'chan' | 'elliott' | 'gann'; asset: 'stock' | 'etf' }) =>
-    request<{ dataset: { dataset_id: string; version_id: string }; field_reference: { dataset_id: string; field_sha256: string }; formula_operand: Record<string, unknown>; observations: number; non_null: number; withheld: number; execution_policy: { fill_at: "next_open"; minimum_delay_seconds: number }; availability: string; scope: string; archive_id: string }>(
+    request<{ dataset: { dataset_id: string; version_id: string }; field_reference: { dataset_id: string; field_sha256: string }; formula_operand: Record<string, unknown>; observations: number; non_null: number; withheld: number; execution_policy: { fill_at: "next_open"; valid_until: "through_next_trading_day"; minimum_delay_seconds: number }; availability: string; scope: string; archive_id: string }>(
       `/api/engine-jobs/${encodeURIComponent(id)}/reports/${encodeURIComponent(nodeId)}/theory-field`,
       { method: 'POST', body: JSON.stringify(body), quiet: true, timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS },
     ),

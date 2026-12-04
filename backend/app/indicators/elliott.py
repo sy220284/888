@@ -8,7 +8,9 @@ from datetime import datetime
 
 from app.indicators.theory_search_budget import SearchBudget
 from app.indicators.elliott_grammar import allowed_parent, flat_b_deep_enough, geometry, geometry_inputs, geometry_prepared, parse_wave_grammar, projected_wave5_respects_wave3, swing_price_pair
-from app.indicators.elliott_active import active_projection
+from app.indicators.elliott_active import active_projection, fibonacci_time_windows
+from app.indicators.elliott_degree import describe_degree
+from app.indicators.elliott_governance import govern_scenarios
 from app.indicators.elliott_guidelines import classic_channel_evidence, guideline_score, project_channels
 from app.indicators.wavecycle_targets import calculate
 from app.indicators.theory_compute import price_axis
@@ -165,6 +167,31 @@ def _extension(points: Sequence[Pivot]) -> int | None:
         lengths[i] = log(high) - log(low)
     leg = max(lengths, key=lengths.__getitem__)
     return leg if lengths[leg] >= 1.618 * max(v for i, v in lengths.items() if i != leg) else None
+
+
+def _extension_evidence(record: dict) -> dict | None:
+    """Promote an amplitude extension candidate only with subdivision proof.
+
+    The framework forbids manufacturing an extension from a fixed length
+    multiple alone: the candidate leg must also carry a confirmed motive
+    subdivision.  Unproven candidates stay visible but explicitly
+    unverified, and governance counts them as a research mark.
+    """
+    leg = record.get("extension_leg")
+    if leg is None:
+        return None
+    prices = [point["price"] for point in record["points"]]
+    lengths = {}
+    for i in (1, 3, 5):
+        high, low = swing_price_pair(prices[i - 1], prices[i])
+        lengths[i] = log(high) - log(low)
+    ratio = lengths[leg] / max(v for i, v in lengths.items() if i != leg)
+    row = next((row for row in record.get("subdivision", ()) if row["leg"] == str(leg)), None)
+    confirmed = (row is not None and row["status"] == "细分符合"
+                 and row.get("pattern") in ("五浪推动", "领先倾斜三角", "终结倾斜三角"))
+    return {"leg": leg, "amplitude_ratio": round(ratio, 6),
+            "basis": "subdivision_confirmed" if confirmed else "amplitude_only",
+            "status": "confirmed" if confirmed else "unverified_no_subdivision_evidence"}
 
 
 def _record(points: Sequence[Pivot], shape: Shape, bars: Sequence[dict], radius: int) -> dict:
@@ -362,8 +389,8 @@ def _connector_evidence(record, bars, budget, cache):
 
 
 def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: Sequence[dict] = (),
-                   subdivision_budget: int = 60_000) -> dict:
-    from app.indicators.elliott_market_guidelines import market_guidelines, momentum_series, scenario_zones
+                   subdivision_budget: int = 60_000, period: str | None = None) -> dict:
+    from app.indicators.elliott_market_guidelines import market_guidelines, momentum_series, scenario_zones, triangle_volume_evidence
 
     if subdivision_budget < 0:
         raise ValueError("波浪细分预算不得为负")
@@ -442,6 +469,12 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
             record["pattern"], points, [p["label"] for p in record["points"]], bars,
             record["radius"] // 2, fine_by_radius, budget=budget, memo=subdivision_memo,
         )
+        # Relative wave degree (framework 5.2): the legacy "degree" field
+        # above is span metadata, so the degree lives under its own key.
+        record["wave_degree"] = describe_degree(period)
+        for row in record["subdivision"]:
+            row["wave_degree"] = describe_degree(period, 1)
+        record["extension"] = _extension_evidence(record)
         # An unverified detailed subdivision remains a price-shape candidate.
         if record["pattern"] == "倾斜三角":
             record["status"] = "父浪位置待校验"
@@ -461,6 +494,8 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
             [row.get("pattern") if row["status"] == "细分符合" else None for row in record["subdivision"]],
         )
         record["market_guidelines"] = market_guidelines(record["pattern"], record["points"], bars, rsi, indexes)
+        if record["pattern"] in ("收敛三角调整", "扩张三角调整"):
+            record["triangle_volume"] = triangle_volume_evidence(record["points"], bars, indexes)
         evidence = record["market_guidelines"]
         if evidence:
             components = record["guidelines"].get("components", {})
@@ -481,6 +516,28 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
     for record in candidates:
         if any(p["label"] == "X" for p in record["points"]):
             record["connector_evidence"] = _connector_evidence(record, bars, budget, connector_cache)
+    # Framework 5.3 governance: personality needs bar volumes, which only
+    # this layer owns; the governance module itself stays data-free.
+    personalities = {}
+    for record in candidates:
+        if record["pattern"] != "五浪推动" or len(record["points"]) != 6:
+            continue
+        pts = record["points"]
+
+        def _avg_volume(a, b):
+            rows = bars[indexes[pts[a]["date"]] + 1:indexes[pts[b]["date"]] + 1]
+            vals = [bar.get("volume") for bar in rows]
+            if not rows or any(v is None for v in vals):
+                return None
+            return sum(vals) / len(vals)
+
+        v1, v3, v5 = _avg_volume(0, 1), _avg_volume(2, 3), _avg_volume(4, 5)
+        key = (record["pattern"], pts[0]["date"], pts[-1]["date"])
+        personalities[key] = {
+            "state": "unknown" if None in (v1, v3, v5) else
+                     "pass" if v3 > v1 and v3 > v5 else "fail",
+            "basis": "framework_volume_personality"}
+    governance = govern_scenarios(candidates, personalities)
     historical = sorted(recognition, key=lambda record: (
         record["status"] != "价格结构与直接细分符合",
         -(record["score"] + record["guidelines"].get("score", 0) * .5), record["radius"],
@@ -492,7 +549,10 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
             "known_from","forecast_direction","targets","invalidation","structural_boundary","observed_close",
             "duration_reference","forecast_status","forecast_scope")}})
     active.sort(key=lambda r:(-(r["score"]+r["guidelines"].get("score",0)*.5),r["radius"],r["points"][-1]["date"]))
+    finest = fine_by_radius.get(1) or []
     return {"recognition":historical,"active":active[:24],"active_eligible":len(active),
+            "governance":governance,
+            "fib_time_windows":fibonacci_time_windows(bars, finest[-1].index if finest else -1),
             "active_search_quota":3,
             "subdivision_search":{"budget":budget.limit,"spent":budget.spent,"exhausted":budget.exhausted}}
 

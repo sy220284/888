@@ -20,7 +20,7 @@ class Rule:
     source: str
 
 
-RULEBOOK_VERSION = "theory-rulebook-v3"
+RULEBOOK_VERSION = "theory-rulebook-v4"
 RULES = (
     Rule("CN-VISIBILITY", "shared", "2", "engineering", "exchange_calendar_and_closed_session",
          "docs/three-theories-acceptance.md"),
@@ -46,7 +46,7 @@ RULES = (
          "docs/research/three-theories/elliott/framework.md"),
     Rule("EW-R02", "elliott", "2", "hard", "exact_log_amplitude_order",
          "docs/research/three-theories/elliott/framework.md"),
-    Rule("EW-R03", "elliott", "2", "hard", "diagonal_overlap_and_wedge_geometry",
+    Rule("EW-R03", "elliott", "2", "hard", "diagonal_overlap_and_wedge_geometry_exact_ratio_order",
          "docs/research/three-theories/elliott/framework.md"),
     Rule("EW-R04", "elliott", "2", "hard", "zigzag_b_origin_and_c_completion",
          "docs/research/three-theories/elliott/framework.md"),

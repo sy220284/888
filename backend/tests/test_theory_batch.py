@@ -100,6 +100,70 @@ def test_batch_isolates_non_input_engine_errors_with_typed_records(monkeypatch):
         list(analyze_market(repo, symbols, ("day",), now))
 
 
+def test_batch_isolates_chunk_construction_failure_and_continues(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services import three_theories as svc
+    from app.services.theory_batch import TheoryBatchError
+
+    symbols = ("600000.SH", "000001.SZ")
+    now = datetime(2025, 1, 24, 16, tzinfo=ZoneInfo("Asia/Shanghai"))
+
+    def resolve(symbol):
+        if symbol == symbols[0]:
+            raise RuntimeError("分区损坏")
+        return "stock"
+
+    repo = SimpleNamespace(resolve_asset_type=resolve,
+                           get_backtest_raw_daily=lambda *a, **k: pl.DataFrame())
+    monkeypatch.setattr(svc, "_prepare_history", lambda *args: None)
+    monkeypatch.setattr(svc, "_analyze_three_theories",
+                        lambda repo, symbol, *a, **k: {"symbol": symbol})
+    records = []
+    actual = list(analyze_market(repo, symbols, ("day",), now, chunk_size=1,
+                                 on_error_record=records.append))
+    # The failed chunk degrades to a per-symbol record; the next chunk runs.
+    assert actual == [(symbols[1], "day", {"symbol": symbols[1]})]
+    assert len(records) == 1 and isinstance(records[0], TheoryBatchError)
+    assert records[0].as_dict() == {"symbol": symbols[0], "kind": "RuntimeError",
+                                    "error": "分区损坏"}
+    # Without any error channel the construction failure still propagates.
+    with pytest.raises(RuntimeError, match="分区损坏"):
+        list(analyze_market(repo, symbols, ("day",), now, chunk_size=1))
+
+
+def test_screen_computes_source_identity_once_per_run_not_per_chunk(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    from app.services import theory_screener as screen
+    from app.services.strategy_run_queue import StrategyRunManager
+    from app.services import heavy_job_limiter
+    import time
+    manager=StrategyRunManager()
+    monkeypatch.setattr(heavy_job_limiter,"_memory_admission_ok",lambda:True)
+    monkeypatch.setattr(screen.strategy_run_queue,"MANAGER",manager)
+    now=datetime(2025,1,24,16,tzinfo=ZoneInfo("Asia/Shanghai"))
+    monkeypatch.setattr(screen,"cn_now",lambda:now)
+    calls=[]
+    def identity(*args):
+        calls.append(1)
+        return "source"
+    monkeypatch.setattr(screen,"source_identity",identity)
+    monkeypatch.setattr(screen,"analyze_market",lambda *args,**kwargs:iter([("600000.SH","day",{"symbol":"600000.SH"})]))
+    monkeypatch.setattr(screen,"screen_row",lambda payload,cutoff:{"symbol":payload["symbol"]})
+    symbols=[f"{600000+i}.SH" for i in range(130)]  # 3 chunks of 64
+    repo=SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path),
+                         get_backtest_raw_daily=lambda *args,**kw:pl.DataFrame({"symbol":symbols}))
+    task=screen.submit(repo,screen.TheoryScreenRequest(as_of=now.date()),lambda:None)
+    for _ in range(300):
+        result=screen.result(repo,task["task_id"])
+        if result and result["done"]:break
+        time.sleep(.01)
+    assert result["complete"]
+    # One identity computation at submit, one verification when the run
+    # starts — independent of the chunk count (was 1 + 1 + 3 before).
+    assert len(calls)==2
+
+
 def test_repository_reuses_unchanged_theory_partitions_and_replaces_revisions(tmp_path, monkeypatch):
     from app.repository import DataStore, KlineRepository
 

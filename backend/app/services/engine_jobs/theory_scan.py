@@ -16,7 +16,7 @@ from app.services.fs_utils import atomic_write_text
 from app.services.theory_fingerprint import algorithm_digest
 from app.services.today_research import CLOSE_READY, calendar_days
 from .storage import JobError
-from .theory_scan_models import STRATEGY_EVIDENCE_VERSION, TheoryScanArchive, TheoryScanContents
+from .theory_scan_models import STRATEGY_EVIDENCE_VERSION, TheoryScanArchive, TheoryScanContents, TheoryScanFailure
 
 
 def validate_theory_identity(reader, spec, cutoff):
@@ -160,6 +160,7 @@ def execute_theory_scan(store,locked,directory,observer):
     rows=[]
     index_rows=[]
     scan_errors=[]
+    failures=[]
     eligible=[]
     wave_history={}
     total=len(spec.instruments)*len(spec.cutoffs)*len(spec.periods)
@@ -178,11 +179,16 @@ def execute_theory_scan(store,locked,directory,observer):
             repo=SnapshotTheoryRepo(reader,spec,cutoff)
             repo.store=SimpleNamespace(data_dir=store.data_dir)
             mapping={instrument.symbol:instrument for instrument in spec.instruments}
+            cutoff_records=[]
+            yielded=set()
+            def record_failure(record,cutoff=cutoff):
+                cutoff_records.append(record)
+                scan_errors.append({**record.as_dict(),"cutoff":cutoff.isoformat()})
             for symbol,period,payload in analyze_market(repo,tuple(mapping),spec.periods,
                     datetime.combine(cutoff,CLOSE_READY,CN_TZ),cutoff,
                     bi_standard=spec.bi_standard,price_basis=spec.price_basis,cancelled=observer.cancelled,
-                    on_error_record=lambda record,cutoff=cutoff: scan_errors.append(
-                        {**record.as_dict(),"cutoff":cutoff.isoformat()})):
+                    on_error_record=record_failure):
+                yielded.add((symbol,period))
                 instrument=mapping[symbol]
                 if observer.cancelled(): raise JobError("CANCELLED","三理论研究已取消")
                 observer.progress(count,total,"theory_scan")
@@ -198,7 +204,10 @@ def execute_theory_scan(store,locked,directory,observer):
                     eligible.append(count)
                 payload["strategy_input_evidence"]={"eligible":not reasons,"reasons":sorted(reasons)}
                 history_key=(instrument.instrument_id,period)
-                wave = observe_wave_lifecycle(payload, wave_history.get(history_key))
+                scan_bars = payload.get("bars") or []
+                observed_range = (scan_bars[-1]["low"], scan_bars[-1]["high"]) if scan_bars else None
+                wave = observe_wave_lifecycle(payload, wave_history.get(history_key),
+                                              observed_range=observed_range)
                 wave_history[history_key] = wave
                 payload["elliott_lifecycle"] = wave
                 path=f"evidence/{count:06d}.json"
@@ -216,6 +225,22 @@ def execute_theory_scan(store,locked,directory,observer):
                                                "events":{status:sum(e["status"]==status for e in wave["events"])
                                                          for status in sorted({e["status"] for e in wave["events"]})}}})
                 count+=1
+            # Every requested cell must be accounted for: either it yielded
+            # an observation above, or a recorded per-symbol failure explains
+            # its absence. An unexplained gap means the batch dropped work
+            # silently and the scan must fail rather than publish around it.
+            records_by_symbol={record.symbol:record for record in cutoff_records}
+            for instrument in spec.instruments:
+                for period in spec.periods:
+                    if (instrument.symbol,period) in yielded:
+                        continue
+                    record=records_by_symbol.get(instrument.symbol)
+                    if record is None:
+                        raise JobError("DATA_CONFLICT",
+                            f"{cutoff} {instrument.symbol} {period} 未产出结果且无失败记录")
+                    failures.append(TheoryScanFailure(
+                        instrument_id=instrument.instrument_id,cutoff=cutoff,period=period,
+                        kind=record.kind,error=record.message))
         reader.verify()
     if observer.cancelled(): raise JobError("CANCELLED","三理论研究已取消")
     atomic_write_parquet(index_frame(index_rows),directory/INDEX_PATH)
@@ -228,6 +253,7 @@ def execute_theory_scan(store,locked,directory,observer):
                           "strategy_evidence_version":STRATEGY_EVIDENCE_VERSION})
     contents=TheoryScanContents(snapshot_id=locked.snapshot_id,bundle_id=locked.bundle_id,algorithm_sha256=locked.theory_code_sha256,
                                  request=spec,files=tuple(sorted(files,key=lambda f:f.path)),observations=count,index_version=INDEX_VERSION,
-                                 strategy_eligible_rows=tuple(eligible),strategy_evidence_version=STRATEGY_EVIDENCE_VERSION)
+                                 strategy_eligible_rows=tuple(eligible),strategy_evidence_version=STRATEGY_EVIDENCE_VERSION,
+                                 errors=tuple(failures))
     manifest=TheoryScanArchive(archive_id=fingerprint(contents),contents=contents)
     publish_document(store,directory/"manifest.json",manifest,observer)

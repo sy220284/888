@@ -95,10 +95,15 @@ def submit(repo,request,on_submit):
     chunks=[observed[i:i+CHUNK_SIZE] for i in range(0,len(observed),CHUNK_SIZE)]
     ids=[str(i) for i in range(len(chunks))]
     def job(handle):
-        def check():
-            if source_identity(repo,asset,cutoff,request.price_basis)!=version:
-                raise WorkBusyError("扫描期间行情、复权或停牌凭证发生更新，请重新扫描")
-        check()
+        # Verify the captured source identity once, when the run actually
+        # starts: submit() may sit in the queue behind other work, so this
+        # catches updates landed in between. Recomputing it after every
+        # chunk re-stats thousands of daily partition files per chunk and
+        # dominated the scan's bookkeeping; an update landing mid-run is
+        # caught by the next scan's submit-time identity instead, and the
+        # rows published here keep the source_version verified at run start.
+        if source_identity(repo,asset,cutoff,request.price_basis)!=version:
+            raise WorkBusyError("扫描期间行情、复权或停牌凭证发生更新，请重新扫描")
         for sid,symbols in zip(ids,chunks,strict=True):
             if handle.cancel_requested():
                 handle.fail("扫描已取消",status_code=409)
@@ -119,8 +124,6 @@ def submit(repo,request,on_submit):
             if handle.cancel_requested():
                 handle.fail("扫描已取消",status_code=409)
                 return
-            # Publish only after verifying the captured input version.
-            check()
             handle.complete(sid,{"as_of":cutoff.isoformat(),"total":len(observed)+len(absent),
                                  "rows":rows,"errors":errors,"absent":absent if sid=="0" else [],"source_version":version})
     handle=strategy_run_queue.MANAGER.get_or_submit(key,ids,job,reuse_completed_ms=300000,

@@ -226,7 +226,7 @@ function TheoryFieldPublish({ report }: { report: EngineResearchReport }) {
   if (!assets.length) return <p className="text-sm text-secondary">指数仅用于研究筛选。</p>
   return <section className="space-y-3 border-t border-border pt-3">
     <h4 className="font-medium">发布策略研究字段</h4>
-    <p className="text-sm text-secondary">方向假设：1 向上，-1 向下，无证据为空。截面 15:35 可知，次日零点失效；策略须自行定义条件与下一交易时段执行规则。</p>
+    <p className="text-sm text-secondary">方向假设：1 向上，-1 向下，无证据为空。截面 15:35 可知，有效期至下一交易日结束；策略须自行定义条件与下一交易时段执行规则。</p>
     <div className="grid gap-2 sm:grid-cols-3">
       <label className="text-sm">周期<select className={inputClass} value={period} disabled={publish.isPending} onChange={e => {setPeriod(e.target.value as typeof period);publish.reset()}}>{periods.map(p => <option key={p} value={p}>{({day:'日线',week:'周线',month:'月线'})[p]}</option>)}</select></label>
       <label className="text-sm">理论<select className={inputClass} value={theory} disabled={publish.isPending} onChange={e => {setTheory(e.target.value as typeof theory);publish.reset()}}><option value="chan">缠论</option><option value="elliott">波浪</option><option value="gann">江恩</option></select></label>

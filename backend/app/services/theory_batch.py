@@ -108,7 +108,8 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
     Structural state machines remain independent per security. Missing data
     remains missing. The packed feature matrix does not interpolate calendar
     gaps. When the caller supplies ``on_error``, every per-symbol failure
-    (input errors and analysis exceptions alike) is reported and the batch
+    (chunk construction, input errors and analysis exceptions alike) is
+    reported and the batch
     continues with the remaining symbols; ``on_error`` keeps its legacy
     ``(symbol, message)`` string contract, while ``on_error_record``
     additionally receives a typed :class:`TheoryBatchError`. Process-level
@@ -131,7 +132,17 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
         if cancelled and cancelled():
             return
         members=symbols[offset:offset+chunk_size]
-        chunk=MarketChunk(repo,members,start,end,price_basis)
+        try:
+            chunk=MarketChunk(repo,members,start,end,price_basis)
+        except MemoryError:
+            raise
+        except Exception as exc:
+            # Chunk construction is part of the per-chunk isolation boundary:
+            # a corrupt partition or factor table degrades every member of
+            # this chunk to a recorded failure instead of aborting the run.
+            for symbol in members:
+                report(symbol, exc)
+            continue
         histories={}
         for symbol in members:
             if cancelled and cancelled():

@@ -139,6 +139,17 @@ def projected_wave5_respects_wave3(prices):
     return min(points) > 0 and _wave3_exceeds_peer(points)
 
 
+def _leg_ratio_exceeds(prices, a, b):
+    """Exact ratio (log-amplitude) order between legs a and b of one pattern.
+
+    Cross-multiplying the swing price pairs compares exp(log amplitudes)
+    without rounding; a point-difference comparison can order the same two
+    legs differently and must not classify wedges (EW-R03)."""
+    high_a, low_a = swing_price_pair(prices[a], prices[a + 1])
+    high_b, low_b = swing_price_pair(prices[b], prices[b + 1])
+    return high_a * low_b > high_b * low_a
+
+
 def geometry_inputs(prices, times=None, extrema=None):
     """Reuse immutable geometry subproblems across overlapping wave searches.
 
@@ -227,9 +238,9 @@ def _geometry_cached(kind, prices, times=None, extrema=None):
             g1=gap(t[5])
             if min(g0,g1)<=0:
                 return invalid(f"{EW.R03}:crossed_wedge")
-            if g1<g0 and lengths[0]>lengths[2]>lengths[4] and lengths[1]>lengths[3]:
+            if g1<g0 and _leg_ratio_exceeds(p,0,2) and _leg_ratio_exceeds(p,2,4) and _leg_ratio_exceeds(p,1,3):
                 subtype="contracting"
-            elif g1>g0 and lengths[0]<lengths[2]<lengths[4] and lengths[1]<lengths[3]:
+            elif g1>g0 and _leg_ratio_exceeds(p,2,0) and _leg_ratio_exceeds(p,4,2) and _leg_ratio_exceeds(p,3,1):
                 subtype="expanding"
                 if kind=="E":
                     status="review_only"

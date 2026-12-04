@@ -1,0 +1,176 @@
+"""Scenario governance: framework 5.3 three-key ranking within groups.
+
+Clean-room implementation of the ranking discipline declared in this
+repository's own framework document (docs/research/three-theories/
+elliott/framework.md, section 5.3).  No surveyed external Elliott
+codebase implements grouped primary/alternate governance, so nothing is
+ported; the rules below are the framework's own:
+
+- Candidates are only compared inside a group fixed by direction,
+  explained range (first/last endpoint dates) and relative degree.
+  Different spans or degrees never compete on one score.
+- Inside a group the keys are, in order: (1) an integer evidence score
+  0-4, one point per applicable guideline family (alternation,
+  proportion, channel, personality); (2) fewer research marks first;
+  (3) fewer components first.  Hard rules never become score: they have
+  already admitted or rejected the candidate before governance runs.
+- If the leading candidates tie on all three keys there is no primary:
+  the group reports ``primary=None`` and lists them as co-leaders, as
+  the framework requires, instead of letting an engineering sort order
+  silently pick a "main count".
+
+Each evidence component reports its state (pass / fail / not_applicable
+/ unknown) and the basis it was judged on.  Components whose canonical
+test needs data the record does not carry (for example a tick size for
+the 2-tick channel tolerance) are judged on a declared proxy or left
+unknown -- never silently passed.
+"""
+
+_SHARP = {"锯齿调整"}
+_SIDEWAYS = {"普通平台", "扩张平台", "顺势平台", "收敛三角调整", "扩张三角调整",
+             "双重组合调整", "三重组合调整"}
+_MOTIVE = {"五浪推动", "失败五浪", "失败五浪候选", "倾斜三角", "推动浪进行中"}
+
+
+def _identity(record):
+    return {"pattern": record["pattern"],
+            "points": [point["date"] for point in record["points"]]}
+
+
+def _family(pattern):
+    if pattern in _SHARP:
+        return "sharp"
+    if pattern in _SIDEWAYS:
+        return "sideways"
+    return None
+
+
+def _alternation(record):
+    """Framework alternation: wave 2 and wave 4, one sharp, one sideways."""
+    if record["pattern"] not in _MOTIVE or len(record["points"]) != 6:
+        return {"state": "not_applicable", "basis": "not_a_six_point_motive"}
+    rows = {row["leg"]: row for row in record.get("subdivision", ())}
+    kinds = []
+    for leg in ("2", "4"):
+        row = rows.get(leg)
+        if row is None or row["status"] != "细分符合":
+            return {"state": "unknown", "basis": "subdivision_unresolved"}
+        kinds.append(_family(row.get("pattern")))
+    if any(kind is None for kind in kinds):
+        return {"state": "unknown", "basis": "child_family_unclassified"}
+    return {"state": "pass" if kinds[0] != kinds[1] else "fail",
+            "basis": "subdivision_child_families"}
+
+
+def _log_len(a, b):
+    from math import log
+    high, low = (a, b) if a >= b else (b, a)
+    return log(high) - log(low) if low > 0 else 0.0
+
+
+def _proportion(record):
+    """One canonical ratio anchor hit: 0.618 wave-2, 0.382 wave-4, or Z A/C equality.
+
+    The framework tolerance is 2 ticks; no tick size reaches this layer,
+    so the declared engineering proxy is a 2% relative window on the
+    log-length ratio.
+    """
+    prices = [point["price"] for point in record["points"]]
+    hits = []
+    if record["pattern"] in _MOTIVE and len(prices) == 6:
+        w1 = _log_len(prices[0], prices[1])
+        w3 = _log_len(prices[2], prices[3])
+        if w1:
+            hits.append(abs(_log_len(prices[1], prices[2]) / w1 - 0.618) <= 0.02)
+        if w3:
+            hits.append(abs(_log_len(prices[3], prices[4]) / w3 - 0.382) <= 0.02)
+    elif record["pattern"] == "锯齿调整" and len(prices) == 4:
+        a, c = _log_len(prices[0], prices[1]), _log_len(prices[2], prices[3])
+        if a:
+            hits.append(abs(c / a - 1.0) <= 0.02)
+    if not hits:
+        return {"state": "not_applicable", "basis": "no_ratio_anchor_for_pattern"}
+    return {"state": "pass" if any(hits) else "fail",
+            "basis": "log_ratio_within_2pct_of_anchor"}
+
+
+def _channel(record):
+    components = (record.get("guidelines") or {}).get("components") or {}
+    if "channel" not in components:
+        return {"state": "not_applicable", "basis": "no_channel_component"}
+    return {"state": "pass" if components["channel"] >= 0.99 else "fail",
+            "basis": "endpoint_collinearity_proxy_r2>=0.99"}
+
+
+def _research_marks(record):
+    marks = 0
+    status = record.get("status") or ""
+    if any(word in status for word in ("待", "候选", "不足")):
+        marks += 1
+    for row in record.get("subdivision", ()):
+        if row["status"] != "细分符合":
+            marks += 1
+        if row.get("recursive_status") not in (None, "分辨率不足",
+                                               "可观测细分符合，末端分辨率不足"):
+            marks += 1
+    extension = record.get("extension") or {}
+    if extension.get("basis") == "amplitude_only":
+        marks += 1
+    return marks
+
+
+def _component_count(record):
+    rows = record.get("subdivision", ())
+    return (len(record["points"]) - 1) + len(rows) + sum(
+        len(row.get("children", ())) for row in rows)
+
+
+def govern_scenarios(records, personalities=None):
+    """Rank scenario records inside fixed groups; never across groups.
+
+    `personalities` maps a record identity key (pattern, first date,
+    last date) to a personality state computed by the caller, which owns
+    the bar/volume data this layer deliberately does not reach for.
+    """
+    personalities = personalities or {}
+    groups = {}
+    for record in records:
+        points = record["points"]
+        degree = (record.get("wave_degree") or {}).get("index")
+        key = (record["direction"], points[0]["date"], points[-1]["date"], degree)
+        p_key = (record["pattern"], points[0]["date"], points[-1]["date"])
+        evidence = {
+            "alternation": _alternation(record),
+            "proportion": _proportion(record),
+            "channel": _channel(record),
+            "personality": personalities.get(p_key) or {
+                "state": "not_applicable" if record["pattern"] != "五浪推动" else "unknown",
+                "basis": "framework_volume_personality"},
+        }
+        score = sum(1 for item in evidence.values() if item["state"] == "pass")
+        groups.setdefault(key, []).append({
+            "identity": _identity(record), "pattern": record["pattern"],
+            "evidence_score": score, "evidence": evidence,
+            "research_marks": _research_marks(record),
+            "component_count": _component_count(record),
+        })
+    result = []
+    for (direction, start, end, degree), rows in sorted(
+            groups.items(), key=lambda kv: (str(kv[0][1]), str(kv[0][2]), str(kv[0][0]))):
+        ranked = sorted(rows, key=lambda r: (-r["evidence_score"], r["research_marks"],
+                                             r["component_count"], r["pattern"]))
+        top = ranked[0]
+        top_key = (top["evidence_score"], top["research_marks"], top["component_count"])
+        leaders = [row for row in ranked
+                   if (row["evidence_score"], row["research_marks"],
+                       row["component_count"]) == top_key]
+        tied = len(leaders) > 1
+        result.append({
+            "group": {"direction": direction, "start": start, "end": end,
+                      "degree_index": degree},
+            "primary": None if tied else leaders[0]["identity"],
+            "co_leaders": [row["identity"] for row in leaders] if tied else [],
+            "ranking": ranked,
+        })
+    return {"version": "wave-governance-v1", "basis": "framework_5_3_three_key",
+            "groups": result}
