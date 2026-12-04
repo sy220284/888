@@ -8,6 +8,18 @@ from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager
 import multiprocessing as mp
 from threading import Lock
+from weakref import WeakSet
+
+
+_registry_lock = Lock()
+_pools = WeakSet()
+
+
+def release_idle_compute_pools():
+    """Return idle process memory before the shared heavy-job admission check."""
+    with _registry_lock:
+        pools = tuple(_pools)
+    return sum(pool.release_idle() for pool in pools)
 
 
 class ComputeLease:
@@ -39,6 +51,8 @@ class ResidentComputePool:
         self.stop = None
         self.spec = None
         self.closed = False
+        with _registry_lock:
+            _pools.add(self)
 
     def _shutdown(self):
         if self.executor is not None:
@@ -80,6 +94,17 @@ class ResidentComputePool:
                 raise
             finally:
                 lease.drain()
+        finally:
+            self.lock.release()
+
+    def release_idle(self):
+        if not self.lock.acquire(blocking=False):
+            return False
+        try:
+            if self.executor is None:
+                return False
+            self._shutdown()
+            return True
         finally:
             self.lock.release()
 

@@ -424,3 +424,19 @@ def test_resident_process_pool_reuses_worker_and_closes():
     finally:
         pool.close()
     assert pool.executor is None
+
+
+def test_idle_process_pool_returns_memory_without_interrupting_active_lease():
+    from app.services.resident_compute_pool import ResidentComputePool
+
+    pool = ResidentComputePool()
+    try:
+        with pool.lease(2, None) as lease:
+            assert lease is not None
+            assert not pool.release_idle()
+        assert pool.release_idle()
+        assert pool.executor is None
+        with pool.lease(2, None) as lease:
+            assert lease is not None
+    finally:
+        pool.close()

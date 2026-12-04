@@ -72,14 +72,15 @@ class MappedMarketShard:
     assets: dict
     status: dict
     root: object
+    raw_ranges: dict
+    factor_ranges: dict
 
     def open(self):
-        symbols = list(self.assets)
-        raw = pl.read_ipc(self.raw_path, memory_map=True, rechunk=False).filter(pl.col("symbol").is_in(symbols))
-        factors = pl.read_ipc(self.factor_path, memory_map=True, rechunk=False).filter(pl.col("symbol").is_in(symbols))
-        def split(frame,schema):
-            return {symbol: rows.select(*schema) for (symbol,),rows in frame.partition_by("symbol",as_dict=True).items()}
-        return FrozenMarketChunk(self.assets,split(raw,RAW_SCHEMA),split(factors,FACTOR_SCHEMA),self.status,
+        raw = pl.read_ipc(self.raw_path, memory_map=True, rechunk=False)
+        factors = pl.read_ipc(self.factor_path, memory_map=True, rechunk=False)
+        def split(frame, ranges):
+            return {symbol: frame.slice(offset, size) for symbol,(offset,size) in ranges.items()}
+        return FrozenMarketChunk(self.assets,split(raw,self.raw_ranges),split(factors,self.factor_ranges),self.status,
                                  SimpleNamespace(data_dir=self.root) if self.root is not None else None)
 
 
@@ -90,17 +91,23 @@ def mapped_market_chunk(chunk):
         path = Path(directory)
         raw_path, factor_path = path/"raw.arrow", path/"factors.arrow"
         def write(frames,schema,target):
-            panel = (pl.concat([frame.with_columns(pl.lit(symbol).alias("symbol")).select("symbol",*schema)
-                                for symbol,frame in frames.items()],how="vertical")
-                     if frames else pl.DataFrame(schema={"symbol":pl.String,**schema}))
+            ranges, columns, offset = {}, [], 0
+            for symbol, frame in frames.items():
+                ranges[symbol] = (offset, frame.height)
+                offset += frame.height
+                columns.append(frame.select(*schema))
+            panel = pl.concat(columns,how="vertical") if columns else pl.DataFrame(schema=schema)
             panel.write_ipc(target,compression="uncompressed")
-        write(chunk.raw,RAW_SCHEMA,raw_path)
-        write(chunk.factors,FACTOR_SCHEMA,factor_path)
+            return ranges
+        raw_ranges = write(chunk.raw,RAW_SCHEMA,raw_path)
+        factor_ranges = write(chunk.factors,FACTOR_SCHEMA,factor_path)
         root = getattr(chunk.store,"data_dir",None)
         def shard(members):
             return MappedMarketShard(str(raw_path),str(factor_path),
                 {s:chunk.assets[s] for s in members},
-                {s:chunk.status[s] for s in members if s in chunk.status},root)
+                {s:chunk.status[s] for s in members if s in chunk.status},root,
+                {s:raw_ranges[s] for s in members if s in raw_ranges},
+                {s:factor_ranges[s] for s in members if s in factor_ranges})
         yield shard
 
 

@@ -315,14 +315,15 @@ def test_frozen_f1_state_resumes_without_replaying_confirmed_movements(monkeypat
     state = {}
     freeze_f1(batches[:6], state=state)
     calls = []
-    original = chan_f1._level_up_traced
-    def measured(units, *, start=0):
-        calls.append((len(units), start))
-        return original(units, start=start)
-    monkeypatch.setattr(chan_f1, "_level_up_traced", measured)
+    original = chan_f1.CausalPartitionCursor.advance
+    def measured(self, units, stop=None):
+        calls.append((self.seen, len(units)))
+        return original(self, units, stop)
+    monkeypatch.setattr(chan_f1.CausalPartitionCursor, "advance", measured)
     assert freeze_f1(batches[6:], state=state) == expected
-    assert calls == [(7, 5), (8, 5)]
+    assert calls == [(6, 7), (7, 8)]
     assert freeze_f1([], state=state) == expected
+    assert len(calls) == 2
 
 
 def test_segment_search_stops_after_earliest_proof_but_checks_competing_starts(monkeypatch):
