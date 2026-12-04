@@ -16,7 +16,8 @@ Replay discipline mirrors the market benchmark: each observation
 cutoff freezes a ReplayRepo at that date, the production service runs
 on it, and only the independent evaluators see later bars.  Segments
 follow a time-ordered split: cutoffs up to 2026-03-31 form the tuning
-segment, later cutoffs the holdout.  The single tuning target is the
+segment with outcomes ending at that same date, later cutoffs the holdout.
+Only tuning scores select the candidate evaluated in holdout. The single tuning target is the
 Elliott governance proportion proxy tolerance (a disclosed soft
 parameter feeding the evidence score); hard rules are never trialled.
 """
@@ -99,12 +100,13 @@ def segment_of(cutoff):
     return "tuning" if cutoff <= SPLIT_DATE else "holdout"
 
 
-def pooled_baseline(panel, first, last):
+def pooled_baseline(panel, first, last, *, outcome_through=None):
     """All-bar forward statistics for entries inside [first, last]."""
     out = {}
     for horizon in HORIZONS:
         sides = {"long": [], "short": []}
-        for rows in panel.values():
+        for series in panel.values():
+            rows = series if outcome_through is None else [r for r in series if r["date"] <= outcome_through]
             for entry, row in enumerate(rows):
                 if not first <= row["date"] <= last:
                     continue
@@ -138,6 +140,37 @@ def rank_summary(metrics):
             "co_leader_eligible": metrics["elliott_rank_co_leader"].get("eligible", 0)}
 
 
+def rank_at_tolerance(cases, segment, tolerance):
+    previous = elliott_governance.PROPORTION_PROXY_TOLERANCE
+    elliott_governance.PROPORTION_PROXY_TOLERANCE = tolerance
+    try:
+        metrics, seen = truth_counters(), {}
+        for symbol, case_segment, records, personalities, active, future in cases:
+            if case_segment == segment:
+                governance = elliott_governance.govern_scenarios(records, personalities)
+                evaluate_elliott_ranks({"active": active, "governance": governance}, future, metrics,
+                                       seen.setdefault(symbol, set()))
+        return rank_summary(metrics)
+    finally:
+        elliott_governance.PROPORTION_PROXY_TOLERANCE = previous
+
+
+def select_tolerance(trials):
+    base = next(t for t in trials if t["tolerance"] == DEFAULT_TOLERANCE)
+    base_score = base["tuning"]["discrimination"]
+    if base_score is None:
+        return DEFAULT_TOLERANCE
+    best = base
+    for trial in trials:
+        score = trial["tuning"]["discrimination"]
+        rate = trial["tuning"]["primary_target_first_rate"]
+        base_rate = base["tuning"]["primary_target_first_rate"]
+        if (score is not None and score > best["tuning"]["discrimination"]
+                and rate is not None and base_rate is not None and rate >= base_rate):
+            best = trial
+    return best["tolerance"]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", required=True)
@@ -154,14 +187,15 @@ def main():
     events = [{"trade_date": days[0], "ex_factor": 1.0}]
 
     metrics = {name: truth_counters() for name in ("tuning", "holdout")}
-    seen = {name: set() for name in ("tuning", "holdout")}
     samples = {name: [] for name in ("tuning", "holdout")}
-    elliott_cases = []  # (segment, records, personalities, active, future)
+    elliott_cases = []  # (symbol, segment, records, personalities, active, future)
     gann_rng = Random(20261204)
     errors = []
     evaluated = 0
     for symbol in symbols:
         rows = panel[symbol]
+        tuning_rows = [row for row in rows if row["date"] <= SPLIT_DATE]
+        seen = {name: set() for name in ("tuning", "holdout")}
         for cutoff in cutoffs:
             segment = segment_of(cutoff)
             repo = ReplayRepo(symbol, rows, events, cutoff)
@@ -174,9 +208,10 @@ def main():
                                "error": str(exc)[:200]})
                 continue
             evaluated += 1
-            future = [r for r in rows if r["date"] > cutoff]
-            evaluate_chan_points(payload, rows, metrics[segment], seen[segment],
-                                 samples[segment])
+            evaluation_rows = tuning_rows if segment == "tuning" else rows
+            future = [r for r in evaluation_rows if r["date"] > cutoff]
+            evaluate_chan_points(payload, evaluation_rows, metrics[segment], seen[segment],
+                                 samples[segment], after=SPLIT_DATE if segment == "holdout" else None)
             scenarios = wave_scenarios([{**b} for b in payload["bars"]], period="day")
             evaluate_elliott_ranks(scenarios, future, metrics[segment], seen[segment])
             records, personalities = {}, {}
@@ -187,52 +222,23 @@ def main():
                     identity = row["identity"]
                     personalities[(identity["pattern"], identity["points"][0],
                                    identity["points"][-1])] = row["evidence"]["personality"]
-            elliott_cases.append((segment, list(records.values()), personalities,
+            elliott_cases.append((symbol, segment, list(records.values()), personalities,
                                   scenarios["active"], future))
             forecast = payload.get("forecast") or {}
             if forecast.get("status") == "available":
-                evaluate_gann_time_windows(forecast.get("gann_time", []), rows, cutoff,
+                evaluate_gann_time_windows(forecast.get("gann_time", []), evaluation_rows, cutoff,
                                            metrics[segment], seen[segment], gann_rng,
                                            shifts=args.shifts)
 
-    trials = []
-    for tolerance in TOLERANCE_TRIALS:
-        elliott_governance.PROPORTION_PROXY_TOLERANCE = tolerance
-        try:
-            per_segment = {}
-            for segment in ("tuning", "holdout"):
-                trial_metrics, trial_seen = truth_counters(), set()
-                for case_segment, records, personalities, active, future in elliott_cases:
-                    if case_segment != segment:
-                        continue
-                    governed = elliott_governance.govern_scenarios(records, personalities)
-                    evaluate_elliott_ranks({"active": active, "governance": governed},
-                                           future, trial_metrics, trial_seen)
-                per_segment[segment] = rank_summary(trial_metrics)
-            trials.append({"tolerance": tolerance, **per_segment})
-        finally:
-            elliott_governance.PROPORTION_PROXY_TOLERANCE = DEFAULT_TOLERANCE
-
-    base = next(t for t in trials if t["tolerance"] == DEFAULT_TOLERANCE)
-    adopted = DEFAULT_TOLERANCE
-    for trial in trials:
-        if trial["tolerance"] == DEFAULT_TOLERANCE:
-            continue
-        t_disc, h_disc = trial["tuning"]["discrimination"], trial["holdout"]["discrimination"]
-        if t_disc is None or h_disc is None or base["tuning"]["discrimination"] is None \
-                or base["holdout"]["discrimination"] is None:
-            continue
-        improves = t_disc > base["tuning"]["discrimination"]
-        holds = h_disc >= base["holdout"]["discrimination"]
-        guards = (trial["tuning"]["primary_target_first_rate"] or 0) >= (base["tuning"]["primary_target_first_rate"] or 0) \
-            and (trial["holdout"]["primary_target_first_rate"] or 0) >= (base["holdout"]["primary_target_first_rate"] or 0)
-        better_than_adopted = adopted == DEFAULT_TOLERANCE or t_disc > next(
-            t["tuning"]["discrimination"] for t in trials if t["tolerance"] == adopted)
-        if improves and holds and guards and better_than_adopted:
-            adopted = trial["tolerance"]
+    trials = [{"tolerance": tolerance, "tuning": rank_at_tolerance(elliott_cases, "tuning", tolerance)}
+              for tolerance in TOLERANCE_TRIALS]
+    selected = select_tolerance(trials)
+    baseline_holdout = rank_at_tolerance(elliott_cases, "holdout", DEFAULT_TOLERANCE)
+    candidate_holdout = (baseline_holdout if selected == DEFAULT_TOLERANCE
+                         else rank_at_tolerance(elliott_cases, "holdout", selected))
 
     result = {
-        "schema": 1,
+        "schema": 2,
         "panel": {"kind": "synthetic_regime_switching_gbm",
                   "sessions": len(days), "first_session": days[0].isoformat(),
                   "last_session": days[-1].isoformat(), "symbols": symbols,
@@ -243,19 +249,19 @@ def main():
                             "chan_medians": sample_medians(samples[name])}
                      for name in ("tuning", "holdout")},
         "baselines": {
-            "tuning": pooled_baseline(panel, days[0], SPLIT_DATE),
+            "tuning": pooled_baseline(panel, days[0], SPLIT_DATE, outcome_through=SPLIT_DATE),
             "holdout": pooled_baseline(panel, SPLIT_DATE + timedelta(days=1), date(2026, 9, 30)),
         },
         "tuning_trials": trials,
-        "adopted_tolerance": adopted,
+        "selected_tolerance": selected,
+        "holdout_comparison": {"baseline": baseline_holdout, "candidate": candidate_holdout},
         "scope": "synthetic panel only; real-market accuracy requires the CI archive replay",
     }
     Path(args.output).write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps({"evaluated": evaluated, "errors": len(errors),
-                      "adopted_tolerance": adopted,
-                      "trials": [{k: t[k] for k in ("tolerance",)} | {
-                          s: t[s]["discrimination"] for s in ("tuning", "holdout")}
-                          for t in trials]}, ensure_ascii=False))
+                      "selected_tolerance": selected,
+                      "holdout_discrimination": {k: v["discrimination"] for k, v in result["holdout_comparison"].items()}},
+                     ensure_ascii=False))
 
 
 if __name__ == "__main__":

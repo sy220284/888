@@ -44,7 +44,7 @@ def forward_excursion(bars, entry, direction, horizon):
     return {"fwd": fwd, "fav": fav, "adv": adv}
 
 
-def evaluate_chan_points(payload, all_bars, metrics, seen, samples):
+def evaluate_chan_points(payload, all_bars, metrics, seen, samples, *, after=None):
     """Score every Chan point the frozen payload asserts, once per point.
 
     Pen points are scored only when their pivot date sits inside the
@@ -52,7 +52,8 @@ def evaluate_chan_points(payload, all_bars, metrics, seen, samples):
     forecast uses — and are entered at the cutoff close.  Quasi third
     points are candidates built from the latest completed segment and
     are likewise entered at the cutoff close.  F1 points are entered at
-    their confirmed_dt session close.  `seen` dedupes across cutoffs.
+    their confirmed_dt session close. `after` excludes points already known
+    at the split. `seen` dedupes across cutoffs for one instrument.
     """
     chan = payload.get("chan") or {}
     if not chan:
@@ -113,6 +114,8 @@ def evaluate_chan_points(payload, all_bars, metrics, seen, samples):
                 known = day(point["confirmed_dt"])
                 if known > cutoff:
                     raise ValueError("future F1 confirmation")
+                if after is not None and known <= after:
+                    continue
                 identity = ("f1", level.get("level"), category, kind, str(point.get("dt")))
                 if identity in seen:
                     continue

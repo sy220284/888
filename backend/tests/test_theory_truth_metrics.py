@@ -182,3 +182,42 @@ def test_forward_baseline_monotone_series():
     assert long_side["hit_rate"] == 1.0
     assert long_side["median_fwd"] == pytest.approx(1 / 12)
     assert result[1]["short"]["hit_rate"] == 0.0
+
+
+def test_tolerance_selection_uses_tuning_even_if_holdout_would_reverse_the_order():
+    from scripts.evaluate_truth_layer import DEFAULT_TOLERANCE, select_tolerance
+
+    trials = [
+        {"tolerance": DEFAULT_TOLERANCE, "tuning": {"discrimination": 0.1, "primary_target_first_rate": 0.5}},
+        {"tolerance": 0.71, "tuning": {"discrimination": 0.3, "primary_target_first_rate": 0.5},
+         "holdout": {"discrimination": -0.5}},
+        {"tolerance": 0.83, "tuning": {"discrimination": 0.2, "primary_target_first_rate": 0.6},
+         "holdout": {"discrimination": 0.9}},
+        {"tolerance": 0.97, "tuning": {"discrimination": 0.4, "primary_target_first_rate": 0.3}},
+    ]
+    assert select_tolerance(trials) == 0.71
+
+
+def test_tuning_baseline_excludes_outcomes_after_the_split():
+    from scripts.evaluate_truth_layer import pooled_baseline
+
+    bars = make_bars([10.0 + i for i in range(12)], spread=0.0)
+    split = bars[6]["date"]
+    baseline = pooled_baseline({"test": bars}, bars[0]["date"], split, outcome_through=split)
+    assert baseline["h5"]["long"]["n"] == 2
+    assert baseline["h10"]["long"]["n"] == 0
+
+
+def test_rank_trials_dedupe_observations_per_symbol(monkeypatch):
+    from scripts import evaluate_truth_layer as review
+
+    monkeypatch.setattr(review.elliott_governance, "govern_scenarios", lambda *_: {})
+
+    def count(scenarios, future, metrics, seen):
+        if "same_date_and_shape" not in seen:
+            metrics["elliott_rank_primary"]["eligible"] += 1
+            seen.add("same_date_and_shape")
+
+    monkeypatch.setattr(review, "evaluate_elliott_ranks", count)
+    cases = [(symbol, "tuning", [], {}, [], []) for symbol in ("A", "A", "B")]
+    assert review.rank_at_tolerance(cases, "tuning", review.DEFAULT_TOLERANCE)["primary_eligible"] == 2
