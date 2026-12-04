@@ -27,15 +27,15 @@ def run(args):
         def resolve_asset_type(self,symbol): return ReplayRepo(symbol,*loaded[symbol],self.cutoff).resolve_asset_type(symbol)
         def get_backtest_raw_daily(self,symbols,start,end,**kwargs):
             assert end<=self.cutoff
-            return pl.concat([ReplayRepo(s,*loaded[s],self.cutoff).get_backtest_raw_daily([s],start,end,**kwargs) for s in symbols])
+            return pl.concat([ReplayRepo(s,*loaded[s],self.cutoff).get_backtest_raw_daily([s],start,end,**kwargs).with_columns(pl.lit(s).alias('symbol')) for s in symbols])
         def get_theory_factor_events_batch(self,symbols,end,asset):
             assert end<=self.cutoff
             return pl.concat([ReplayRepo(s,*loaded[s],self.cutoff).get_theory_factor_events(s,end,asset).with_columns(pl.lit(s).alias("symbol")) for s in symbols])
     def screen(p):
         overview=p["overview"] if "overview" in p else theory_response_section(p,"summary")["overview"]
         return {"symbol":p["symbol"],"period":p["period"],"latest_bar":p["latest_bar"],"daily_coverage":p["daily_coverage"],
-                "overview":{k:overview[k] for k in ("chan","elliott","gann","resonance") if k in overview},
-                "directions":[direction_value(p,m) for m in ("chan","elliott","gann")]}
+                "overview":{k:overview[k] for k in ("f1_count","elliott_count","cross_status","adjacent_status")},
+                "directions":[direction_value(p,m,cutoff) for m in ("chan","elliott","gann")]}
     rows=[]
     for cutoff in dates:
         symbols=[]
