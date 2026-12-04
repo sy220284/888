@@ -283,6 +283,7 @@ export interface WaveSubdivision {
   children?: WaveSubdivision[]
 }
 export interface GannGridResult {
+  origin_price?: string; price_per_cell?: string; covered_high?: string; capacity?: number
   profile_id: string; status: string; x?: number; y?: number; value?: number; price?: string
 }
 
@@ -5175,7 +5176,7 @@ export const api = {
   },
 
   // ===== 个股分析 =====
-  stockGannGrid: (payload: { profile: string; origin_price: string; price_per_cell: string; price?: string; x?: number; y?: number }) =>
+  stockGannGrid: (payload: { profile: string; origin_price?: string; price_per_cell?: string; range_low?: string; range_high?: string; price_tick?: string; price?: string; x?: number; y?: number }) =>
     request<GannGridResult>('/api/stock-analysis/theories/gann-grid', {
       method: 'POST', body: JSON.stringify(payload), quiet: true,
     }),

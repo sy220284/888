@@ -60,7 +60,7 @@ jobs:
             /tmp/current.json
       - name: 单机首次查询、次日更新与收盘选股
         env:
-          ENFORCE_TARGETS: ${{ inputs.enforce_targets }}
+          ENFORCE_TARGETS: ${{ inputs.enforce_targets || contains(github.event.head_commit.message, '[perf-release-gate]') }}
         if: matrix.shard == 'native'
         working-directory: backend
         run: |

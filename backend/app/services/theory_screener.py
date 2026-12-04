@@ -48,7 +48,7 @@ def source_identity(repo,asset,cutoff,basis):
             st=path.stat()
         except FileNotFoundError:
             return str(path),None
-        return str(path),st.st_size,st.st_mtime_ns,st.st_ino
+        return str(path),st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_dev,st.st_ino
     from app.services.screener_work import digest
     return digest((code_version(),daily_health.revision(root,asset),tuple(identity(p) for p in [*sorted(files),*other])))
 
@@ -122,7 +122,7 @@ def submit(repo,request,on_submit):
             # Publish only after verifying the captured input version.
             check()
             handle.complete(sid,{"as_of":cutoff.isoformat(),"total":len(observed)+len(absent),
-                                 "rows":rows,"errors":errors,"absent":absent if sid=="0" else []})
+                                 "rows":rows,"errors":errors,"absent":absent if sid=="0" else [],"source_version":version})
     handle=strategy_run_queue.MANAGER.get_or_submit(key,ids,job,reuse_completed_ms=300000,
         source_version=version,on_submit=on_submit)
     return {"task_id":handle.id,"as_of":cutoff.isoformat(),"total":len(observed)+len(absent)}
@@ -136,6 +136,7 @@ def result(repo,task_id):
     chunks=list(snapshot["results"].values())
     return {"task_id":task_id,"as_of":chunks[0]["as_of"] if chunks else None,
             "total":chunks[0]["total"] if chunks else None,
+            "source_version":chunks[0]["source_version"] if chunks else None,
             "rows":[row for chunk in chunks for row in chunk["rows"]],
             "errors":{symbol:error for chunk in chunks for symbol,error in chunk["errors"].items()},
             "absent":[symbol for chunk in chunks for symbol in chunk["absent"]],

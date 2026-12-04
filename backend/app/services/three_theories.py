@@ -4,6 +4,7 @@ import json
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 from hashlib import sha256
+from functools import lru_cache
 from itertools import groupby, pairwise
 from math import isfinite
 from statistics import median
@@ -111,9 +112,15 @@ def _period_key(day: date, period: Period) -> tuple[int, int]:
 
 def _visible_calendar(symbol: str, start: date, now: datetime) -> tuple[list[date], set[date]]:
     venue = VENUES[symbol.rsplit(".", 1)[-1]]
+    sessions, closed = _calendar_prefix(venue, start, now, calendar_days)
+    return list(sessions), set(closed)
+
+
+@lru_cache(maxsize=128)
+def _calendar_prefix(venue, start, now, getter):
     sessions, closed = [], set()
     for year in range(start.year, max(start.year, now.year + 1) + 1):
-        records = calendar_days(venue, year)
+        records = getter(venue, year)
         if not records:
             if not sessions and year < now.year:
                 continue
@@ -122,12 +129,18 @@ def _visible_calendar(symbol: str, start: date, now: datetime) -> tuple[list[dat
             if record.trading_date < start:
                 continue
             if record.available_at > now:
-                return sessions, closed
+                return tuple(sessions), frozenset(closed)
             if record.is_open:
                 sessions.append(record.trading_date)
             else:
                 closed.add(record.trading_date)
-    return sessions, closed
+    return tuple(sessions), frozenset(closed)
+
+
+@lru_cache(maxsize=128)
+def _calendar_digest(venue, first_year, last_year, getter):
+    return _content_digest([(d.trading_date, d.is_open, d.available_at)
+                            for year in range(first_year, last_year + 1) for d in getter(venue, year)])
 
 
 def visible_sessions(symbol: str, start: date, now: datetime) -> list[date]:
@@ -519,11 +532,8 @@ def _analyze_three_theories(
         venue = VENUES[symbol.rsplit(".", 1)[-1]]
         # Include publication times, not just the list visible at the latest
         # cutoff: historical Gann target windows depend on earlier knowledge.
-        calendar_version = _content_digest([
-            (d.trading_date, d.is_open, d.available_at)
-            for year in range(rows[0]["date"].year, max(rows[0]["date"].year, end.year+1)+1)
-            for d in calendar_days(venue, year)
-        ])
+        calendar_version = _calendar_digest(venue, rows[0]["date"].year,
+                                            max(rows[0]["date"].year, end.year+1), calendar_days)
     key = _content_digest((payload, calendar_version, str(now.tzinfo)))
     full_key = key
     if screen_only:
