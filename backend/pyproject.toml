@@ -49,7 +49,7 @@ dependencies = [
     # Watchlist screenshot OCR (Tesseract)
     "pytesseract>=0.3.10",
     "Pillow>=10.0",
-    "chan-lun-core==1.2.6",
+    # chan-lun-core 1.2.6 is vendored in-tree at backend/chan/ (MIT, see chan/VENDORED.md); not a pip dependency.
 ]
 
 [project.scripts]
@@ -97,6 +97,9 @@ packages = ["app"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# chan/ is vendored upstream code (chan-lun-core 1.2.6, MIT; see chan/VENDORED.md).
+# It is kept byte-identical to upstream, so it is excluded from local lint rules.
+extend-exclude = ["chan"]
 
 [tool.ruff.lint]
 # BLE = flake8-blind-except: 禁止 `except Exception` 不留痕。

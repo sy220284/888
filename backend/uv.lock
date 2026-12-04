@@ -194,19 +194,6 @@ wheels = [
 ]
 
 [[package]]
-name = "chan-lun-core"
-version = "1.2.6"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "numpy" },
-    { name = "pandas" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/77/2f/ccd25ff8f2d630ded45b6af7702cc0945d4221ce2df586d9c5778a43f810/chan_lun_core-1.2.6.tar.gz", hash = "sha256:a74ed1edd2758989e0d3ef1f6dd376e67ab6d1ae4e51fb29dfb4c6a6081d5409", size = 1594423, upload-time = "2026-11-25T01:23:44.585Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/f1/a6/fa299915c2374cd9636d77457621e0c7cbd24f035c941cbc7a0febc1a3b2/chan_lun_core-1.2.6-py3-none-any.whl", hash = "sha256:b07d14e835d90e097e9a934a640455ff9d9d0a61e629877e0c9de0d4ccb6ce46", size = 192909, upload-time = "2026-11-25T01:23:43.519Z" },
-]
-
-[[package]]
 name = "click"
 version = "8.4.1"
 source = { registry = "https://pypi.org/simple" }
@@ -1858,7 +1845,6 @@ version = "0.4.3"
 source = { editable = "." }
 dependencies = [
     { name = "apscheduler" },
-    { name = "chan-lun-core" },
     { name = "duckdb" },
     { name = "fastapi" },
     { name = "fastexcel" },
@@ -1911,7 +1897,6 @@ legacy-cpu = [
 [package.metadata]
 requires-dist = [
     { name = "apscheduler", specifier = ">=3.10" },
-    { name = "chan-lun-core", specifier = "==1.2.6" },
     { name = "duckdb", specifier = ">=1.0" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "fastexcel", specifier = ">=0.10" },

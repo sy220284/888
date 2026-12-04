@@ -7,14 +7,14 @@ from contextlib import closing
 from copy import deepcopy
 from functools import lru_cache
 from hashlib import sha256
-from importlib.metadata import version
 from inspect import getfile
 from pathlib import Path
 from threading import Lock
 from time import monotonic, sleep, time_ns
 
+import chan as _chan_lun
+from app.indicators import chan_compiled, chan_f1, chan_strokes
 from chan.xd import XD
-from app.indicators import chan_f1, chan_compiled, chan_strokes
 
 logger = logging.getLogger(__name__)
 _MAX_ENTRY = 4 * 1024 * 1024
@@ -28,7 +28,10 @@ _INIT_LOCKS = tuple(Lock() for _ in range(32))
 
 @lru_cache(maxsize=1)
 def _version():
-    digest = sha256(version("chan-lun-core").encode())
+    # Vendored chan-lun-core (backend/chan/, see chan/VENDORED.md): the
+    # version string is identical to the former distribution's, so existing
+    # checkpoint identities stay valid.
+    digest = sha256(_chan_lun.__version__.encode())
     for module in (chan_f1, chan_compiled, chan_strokes, XD):
         digest.update(Path(getfile(module)).read_bytes())
     return digest.hexdigest()

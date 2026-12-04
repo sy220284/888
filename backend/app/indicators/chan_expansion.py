@@ -1,6 +1,6 @@
 """Higher-level center construction and quasi third-point candidates.
 
-Expansion wiring uses the installed chan-lun-core operators
+Expansion wiring uses the vendored chan-lun-core operators
 (``zs_relation`` / ``build_expanded_zs``): consecutive same-level centers
 whose relation is ``expand`` are combined with the connecting segment's
 range into an explicit higher-level center. Relations that are not
