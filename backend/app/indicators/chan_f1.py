@@ -270,9 +270,11 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
     count = 0
     saved = []
     if checkpoint is not None:
-        if final_segments is not None:
-            raise ValueError("F1 日线检查点不接受外部末端线段")
         old = checkpoint.get("count", 0)
+        # An externally supplied terminal result is valid only at its own
+        # observation. Reuse preceding canonical prefixes, never that override.
+        if final_segments is not None and old >= len(raw):
+            old = 0
         if (0 < old <= len(raw) and checkpoint.get("standard") == bi_standard
                 and checkpoint.get("prefix") == _prefix_digest(inputs[:old])):
             count = old
@@ -304,7 +306,7 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
                 elif i != len(inputs) - 1:
                     continue
                 previous = signature
-                if checkpoint is not None:
+                if checkpoint is not None and not (final_segments is not None and i == len(inputs)-1):
                     records = [_encode_xd(segment, index) for segment in segments]
                     if records != encoded:
                         saved.append([i, records])
@@ -313,7 +315,8 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
         finished = True
     base, segments, status = freeze_f1(batches())
     if checkpoint is not None and finished:
-        checkpoint.update(count=len(inputs), prefix=_prefix_digest(inputs),
+        reusable = len(inputs) - int(final_segments is not None)
+        checkpoint.update(count=reusable, prefix=_prefix_digest(inputs[:reusable]),
                           standard=bi_standard, batches=saved)
     levels = analyze_movement_levels(base, inputs)
     return {"status": status, "origin": "window_start_unknown",

@@ -73,7 +73,7 @@ def daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard, *, period="
         return chan_f1.analyze_f1(inputs, standard, final_segments)
 
     # Keep analysis outside the cache exception handler and SQLite transaction.
-    result = chan_f1.analyze_f1(inputs, standard, checkpoint=checkpoint)
+    result = chan_f1.analyze_f1(inputs, standard, final_segments, checkpoint=checkpoint)
     if checkpoint:
         try:
             data = json.dumps(checkpoint, separators=(",", ":"), allow_nan=False)
