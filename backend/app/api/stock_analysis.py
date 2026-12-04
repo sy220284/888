@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 
 from app.indicators.chan_strict import StrictChanRequest, analyze_strict_chan
 from app.indicators.chan_strokes import BiStandard
-from app.indicators.gann_original import calibrated_chart_cell, calibrated_chart_price
+from app.indicators.gann_original import calibrated_chart_cell, calibrated_chart_price, fit_chart_grid
 from app.indicators.levels import compute_levels, summarize_levels
 from app.market_time import cn_now, cn_today
 from app.services import stock_reports
@@ -206,8 +206,11 @@ GridPrice = Annotated[str, Field(max_length=32, pattern=r"^[+-]?[0-9]+(\.[0-9]+)
 
 class GannGridRequest(BaseModel):
     profile: Literal["m402-spiral-v1", "m403-column9-v1", "m405-column19-v1", "m400-master12-v1"]
-    origin_price: GridPrice
-    price_per_cell: GridPrice
+    origin_price: GridPrice | None = None
+    price_per_cell: GridPrice | None = None
+    range_low: GridPrice | None = None
+    range_high: GridPrice | None = None
+    price_tick: GridPrice | None = None
     price: GridPrice | None = None
     x: Annotated[int, Field(ge=-18, le=18, strict=True)] | None = None
     y: Annotated[int, Field(ge=-18, le=18, strict=True)] | None = None
@@ -215,6 +218,17 @@ class GannGridRequest(BaseModel):
 
 @router.post("/theories/gann-grid")
 def gann_grid(req: GannGridRequest):
+    fit = (req.range_low, req.range_high, req.price_tick)
+    if any(value is not None for value in fit):
+        if any(value is None for value in fit) or any(value is not None for value in
+                (req.origin_price, req.price_per_cell, req.price, req.x, req.y)):
+            raise HTTPException(422, "区间标定须独立提供最低价、最高价和报价单位")
+        try:
+            return fit_chart_grid(req.profile, *fit)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    if req.origin_price is None or req.price_per_cell is None:
+        raise HTTPException(422, "须提供起始价格及每格步长")
     calibration = {"origin_price": req.origin_price, "price_per_cell": req.price_per_cell}
     if req.price is not None and req.x is None and req.y is None:
         try:

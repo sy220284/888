@@ -345,7 +345,7 @@ def price_time_squares(
 
 def gann_swing_indicator(
     bars: Sequence[dict], reversal_days: int, outside_orders: dict[str, str] | None = None,
-    *, checkpoint: dict | None = None,
+    *, checkpoint: dict | None = None, wide_policy: tuple[int, float, float] | None = None,
 ) -> dict:
     """Gann high/low swing-line core, with separate swing and structural break states.
 
@@ -356,6 +356,11 @@ def gann_swing_indicator(
     """
     if reversal_days not in (1, 3):
         raise ValueError("reversal_days must be 1 or 3")
+    if wide_policy is not None:
+        lookback, ratio, near = wide_policy
+        if reversal_days != 3 or checkpoint is not None or lookback < 3 or not (ratio > 0 and 0 <= near <= 1):
+            raise ValueError("invalid isolated two-day reversal research policy")
+    exceptions = []
     direction = None
     direction_known_at = None
     extreme = None
@@ -435,7 +440,24 @@ def gann_swing_indicator(
                     extreme = {"date": row["date"], "price": price}
                 continue
             if run_length < reversal_days:
-                continue
+                if not (wide_policy and run_length == 2 and direction and extreme
+                        and i >= lookback + 1 and len(phases) == 1):
+                    continue
+                # The reference window ends before both counter-move days.
+                if move == "down":
+                    consecutive = all(bars[j]["low"] < bars[j-1]["low"] and bars[j]["high"] <= bars[j-1]["high"] for j in (i-1, i))
+                else:
+                    consecutive = all(bars[j]["high"] > bars[j-1]["high"] and bars[j]["low"] >= bars[j-1]["low"] for j in (i-1, i))
+                history = bars[i-1-lookback:i-1]
+                high, low = max(b["high"] for b in history), min(b["low"] for b in history)
+                typical = sum(b["high"] - b["low"] for b in history) / lookback
+                distance = extreme["price"] - price if move == "down" else price - extreme["price"]
+                near_extreme = (extreme["price"] >= high - near*(high-low) if move == "down"
+                                else extreme["price"] <= low + near*(high-low))
+                if not (consecutive and near_extreme and typical > 0 and distance >= ratio * typical):
+                    continue
+                exceptions.append({"date": row["date"], "direction": move, "prior_extreme": dict(extreme),
+                                   "distance": distance, "reference_mean_range": typical})
             if extreme is not None:
                 turns.append({**extreme, "kind": "top" if direction == "up" else "bottom",
                               "confirmed_at": row["date"]})
@@ -458,6 +480,10 @@ def gann_swing_indicator(
         "structural_break_scope": "prior_confirmed_swing_extreme_proxy",
         "wide_two_day_exception": "not_evaluated_without_historical_validation" if reversal_days == 3 else None,
     }
+    if wide_policy is not None:
+        result.update(scope="experimental_wide_two_day_rule", wide_two_day_exception="evaluated",
+                      wide_policy={"lookback": lookback, "range_ratio": ratio, "near_fraction": near},
+                      exception_events=exceptions)
     if checkpoint is not None:
         checkpoint.update(signature=signature, result=deepcopy(result))
     return result

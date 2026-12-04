@@ -637,6 +637,7 @@ def _calculate_gann(payload, repo, symbol, period, now, anchor, side, unit, pric
             for name, days in (("minor", 1), ("main", 3))
         }
         if not screen_only:
+            payload["research"]["gann_wide_reversal"] = gann_swing_indicator(bars, 3, orders, wide_policy=(20, 3.0, 0.1))
             for indicator in payload["gann_trend_indicators"].values():
                 indicator["reverse_comparison"] = reverse_swing_observation(bars, indicator)
             # GN-T03: closed weekly chart retains an independent primary trend.
