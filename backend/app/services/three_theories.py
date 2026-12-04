@@ -40,7 +40,7 @@ from app.indicators.theory_compute import bind_axis, theory_scope
 from app.indicators.chan_context import compare_chart_states, latest_fractal_formation, tail_state
 from app.indicators.chan_expansion import center_expansions, quasi_third_points
 from app.indicators.chan_f1 import analyze_f1
-from app.indicators.chan_strokes import BiStandard, analyze_chan_profile
+from app.indicators.chan_strokes import BiStandard, analyze_chan_profile, chan_pen_tail
 from app.indicators.elliott import confirmed_pivots, wave_scenarios
 from app.indicators.theory_forecasts import build_forecast
 from app.indicators.elliott_cross_period import reconcile_candidates, reconcile_month_through_weeks
@@ -97,15 +97,21 @@ def _content_digest(value):
                              separators=(",", ":")).encode()).hexdigest()
 
 
-def _cached_chart(bars, kind, calculate, *options):
+def _shared_chart(bars, kind, calculate, *options, selection_only=False):
     key = (kind, options, _content_digest(bars))
-    return deepcopy(_CHART_WORK.run(key, calculate, ttl_s=300))
+    if selection_only:
+        full = _CHART_WORK.lookup(key, lambda value: value)
+        if full is not None:
+            return full
+        key = (*key, "selection")
+    # Internal chart evidence is read-only. The response boundary owns the copy.
+    return _CHART_WORK.run(key, calculate, ttl_s=300)
 
 
 def _cached_daily_f1(inputs, standard, repo=None, symbol=None, price_basis=None):
     # Key the whole observed prefix, including revisions, volume and standard.
     key = (standard, sha256(json.dumps(inputs, default=str, sort_keys=True).encode()).hexdigest())
-    return deepcopy(_F1_WORK.run(key, lambda: daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard), ttl_s=300))
+    return _F1_WORK.run(key, lambda: daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard), ttl_s=300)
 
 
 def _period_key(day: date, period: Period) -> tuple[int, int]:
@@ -624,7 +630,7 @@ def _analyze_three_theories(
     if verify_intraday:
         if cache_only:
             raise TheoryEvidenceUnavailable("盘中核验结果不进入存证投影")
-        return calculate()
+        return deepcopy(calculate())
     calendar_version = None
     if period == "day" and theory in (None, "gann"):
         venue = VENUES[symbol.rsplit(".", 1)[-1]]
@@ -676,22 +682,25 @@ def _calculate_chan(repo, symbol, period, end, bi_standard, price_basis, prepare
                     rows, bars, daily_coverage, screen_only):
     inputs = _chan_inputs(rows)
     chan_result = analyze_chan_profile(inputs, bi_standard)
-    confirmed_segments = [segment for segment in find_xds(chan_result.bis[:-1]) if segment.complete]
-    chan = chan_result.to_dict()
-    # Only completed segments may evidence an expansion connection or a
-    # completed exit; the still-forming final segment proves neither.
-    chan["center_expansions"] = center_expansions(chan_result.xd_zss, confirmed_segments)
-    chan["quasi_points"] = quasi_third_points(chan_result.xd_zss, confirmed_segments)
-    coordinates = {fx.bar_index: _fractal_coordinate(inputs, chan_result.new_bars, fx) for fx in chan_result.fxs}
-    for item, fx in zip(chan["fxs"], chan_result.fxs, strict=True):
-        item["coordinate"] = coordinates[fx.bar_index]
-    for item, stroke in zip(chan["bis"], chan_result.bis, strict=True):
-        item["start_coordinate"] = coordinates[stroke.start_index]
-        item["end_coordinate"] = coordinates[stroke.end_index]
-    if not screen_only:
+    confirmed_segments = ([segment for segment in find_xds(chan_result.bis[:-1]) if segment.complete]
+                          if not screen_only or period != "day" else None)
+    # The scanner consumes only point candidates, current pen state, and
+    # confirmed F1. Do not construct panel-only coordinates and decompositions.
+    if screen_only:
+        chan = {"buy_points": chan_result.buy_points, "sell_points": chan_result.sell_points}
+    else:
+        chan = chan_result.to_dict()
+        chan["center_expansions"] = center_expansions(chan_result.xd_zss, confirmed_segments)
+        chan["quasi_points"] = quasi_third_points(chan_result.xd_zss, confirmed_segments)
+        coordinates = {fx.bar_index: _fractal_coordinate(inputs, chan_result.new_bars, fx) for fx in chan_result.fxs}
+        for item, fx in zip(chan["fxs"], chan_result.fxs, strict=True):
+            item["coordinate"] = coordinates[fx.bar_index]
+        for item, stroke in zip(chan["bis"], chan_result.bis, strict=True):
+            item["start_coordinate"] = coordinates[stroke.start_index]
+            item["end_coordinate"] = coordinates[stroke.end_index]
         chan["auxiliary"] = chan_auxiliary(inputs, chan_result)
         chan["fractal_formation"] = latest_fractal_formation(inputs, chan_result, period)
-    chan["tail_state"] = _cached_chart(bars, "chan_tail", lambda: tail_state(chan_result), bi_standard)
+    chan["tail_state"] = _shared_chart(bars, "chan_tail", lambda: tail_state(chan_result), bi_standard)
     # Daily F1 can use a longer contiguous source prefix than the display.
     # Never join across a missing session or give the first segment a proven origin.
     long_axis = prepared.cross_axis("day") if period == "day" else None
@@ -806,12 +815,12 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
     if want_chan:
         payload["chan"] = chan = _calculate_chan(repo, symbol, period, end, bi_standard, price_basis,
             prepared, rows, bars, daily_coverage, screen_only)
-        if other_periods:
+        if other_periods and not screen_only:
             chart_states = {period: {**chan["tail_state"], "latest_bar": bars[-1]["date"]}}
             for other in other_periods:
                 aggregate, other_bars = get_chart(other)
-                chart_states[other] = {**_cached_chart(other_bars, "chan_tail", lambda:
-                    tail_state(analyze_chan_profile(_chan_inputs(aggregate), bi_standard)), bi_standard),
+                chart_states[other] = {**_shared_chart(other_bars, "chan_tail", lambda:
+                    chan_pen_tail(_chan_inputs(aggregate), bi_standard), bi_standard),
                     "latest_bar": other_bars[-1]["date"] if other_bars else None}
             chan["chart_context"] = {"states": chart_states, "comparisons": [
                 {"higher": higher, "lower": lower, **compare_chart_states(chart_states[higher], chart_states[lower])}
@@ -830,10 +839,10 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
             suffix = closed_suffix(chart)
             intraday = period == "minute"
             lane = ledger.reserve(f"subdivision:{target}", 60_000)
-            scenarios = _cached_chart(chart, "wave_scenarios", lambda: wave_scenarios(
+            scenarios = _shared_chart(chart, "wave_scenarios", lambda: wave_scenarios(
                 chart, intraday=intraday, post_bars=suffix, subdivision_budget=lane.limit,
-                period=target),
-                intraday, _content_digest(suffix), lane.limit, target)
+                period=target, **({"selection_only": True} if screen_only else {})),
+                intraday, _content_digest(suffix), lane.limit, target, selection_only=screen_only)
             period_counts[target], active_counts[target] = scenarios["recognition"], scenarios["active"]
             if target == period:
                 payload["elliott_projection_coverage"] = scenarios.get("projection_coverage")
@@ -844,12 +853,13 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
         payload["elliott_subdivision_search"] = subdivision_search
         payload["elliott"] = period_counts[period]
         lane = ledger.reserve("grammar", 18_000)
-        grammar = _cached_chart(bars, "grammar", lambda: parse_wave_grammar(bars, budget=lane.limit), lane.limit)
+        grammar = _shared_chart(bars, "grammar", lambda: parse_wave_grammar(bars, budget=lane.limit), lane.limit)
         payload["elliott_grammar"] = grammar
         lane.record(grammar.get("partitions_examined", 0) + grammar.get("combinations_examined", 0),
                     grammar.get("budget_exhausted", False))
         if other_periods:
-            payload["elliott_top_down"] = top_down_analysis(period_counts)
+            if not screen_only:
+                payload["elliott_top_down"] = top_down_analysis(period_counts)
             forecast_context = top_down_analysis(active_counts)
             _cross_period_wave(payload, period, symbol, price_basis, prepared, ledger)
         payload["elliott_search_budget"] = ledger.snapshot()

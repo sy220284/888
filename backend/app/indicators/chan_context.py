@@ -10,14 +10,18 @@ from chan import (
 
 
 def tail_state(result):
-    if not result.bis:
+    return pen_tail_state(result.new_bars, result.fxs, result.bis)
+
+
+def pen_tail_state(groups, fractals, pens):
+    if not pens:
         return {"status":"insufficient_pen","state":None}
-    last = result.bis[-1]
+    last = pens[-1]
     terminal = last.fx_b
-    tail = result.new_bars[terminal.bar_index+1:]
+    tail = groups[terminal.bar_index+1:]
     extends = (any(bar.high>last.end_value for bar in tail) if last.direction=="up"
                else any(bar.low<last.end_value for bar in tail))
-    later_fx = [fx for fx in result.fxs if fx.bar_index>terminal.bar_index]
+    later_fx = any(fx.bar_index>terminal.bar_index for fx in fractals)
     if later_fx:
         # A new opposite fractal alone does not prove a qualified new pen.
         # Re-use the pen only after upstream's own pen construction advances.

@@ -586,7 +586,9 @@ def _connector_evidence(record, bars, budget, cache, fine_query):
 
 
 def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: Sequence[dict] = (),
-                   subdivision_budget: int = 60_000, period: str | None = None) -> dict:
+                   subdivision_budget: int = 60_000, period: str | None = None,
+                   selection_only: bool = False) -> dict:
+    """Compute the same candidates and votes; defer chart-only enrichment for a scan."""
     from app.indicators.elliott_market_guidelines import market_guidelines, momentum_series, scenario_zones, triangle_volume_evidence
 
     if subdivision_budget < 0:
@@ -678,9 +680,10 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
         # extension, track whether the correction passes the extension
         # origin twice (Elliott's double retracement).  Evidence only;
         # it never alters the record's status or governance marks.
-        double_retracement = _double_retracement_evidence(record, points, bars)
-        if double_retracement is not None:
-            record["double_retracement"] = double_retracement
+        if not selection_only:
+            double_retracement = _double_retracement_evidence(record, points, bars)
+            if double_retracement is not None:
+                record["double_retracement"] = double_retracement
         # Developing wave 5 after a possibly extended wave 3: the leg-3
         # subdivision check runs only when the amplitude gate passes,
         # and its targets stay a separate labelled basis (see
@@ -716,7 +719,7 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
             [row.get("pattern") if row["status"] == "细分符合" else None for row in record["subdivision"]],
         )
         record["market_guidelines"] = market_guidelines(record["pattern"], record["points"], bars, rsi, indexes)
-        if record["pattern"] in ("收敛三角调整", "扩张三角调整"):
+        if not selection_only and record["pattern"] in ("收敛三角调整", "扩张三角调整"):
             record["triangle_volume"] = triangle_volume_evidence(record["points"], bars, indexes)
         evidence = record["market_guidelines"]
         if evidence:
@@ -728,41 +731,44 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
                 record["guidelines"]["score"] = (score + .1 * sum(known)) / (1 + .1 * len(known))
                 components.update({k: float(evidence[k]["status"] == "pass") for k in ("volume", "momentum")
                                    if evidence[k]["status"] != "indeterminate"})
+        if selection_only:
+            continue
         record["fib_zones"] = scenario_zones(record)
         labels = [point["label"] for point in record["points"]]
         record["channels"] = project_channels(record["points"]) if labels[:3] == ["0", "1", "2"] else []
         if labels[:3] == ["0", "1", "2"]:
             record["classic_channels"] = classic_channel_evidence(record["points"], bars, indexes)
-    # Existing primary subdivision runs first. These optional legs may use
-    # its remaining budget, never evict its evidence on another candidate.
-    fine_query = None
-    for record in candidates:
-        if any(p["label"] == "X" for p in record["points"]):
-            if fine_query is None:
-                fine_query = endpoint_pivot_query(bars, fine_events)
-            record["connector_evidence"] = _connector_evidence(record, bars, budget, connector_cache, fine_query)
-    # Framework 5.3 governance: personality needs bar volumes, which only
-    # this layer owns; the governance module itself stays data-free.
-    personalities = {}
-    for record in candidates:
-        if record["pattern"] != "五浪推动" or len(record["points"]) != 6:
-            continue
-        pts = record["points"]
+    if not selection_only:
+        # Existing primary subdivision runs first. These optional legs may use
+        # its remaining budget, never evict its evidence on another candidate.
+        fine_query = None
+        for record in candidates:
+            if any(p["label"] == "X" for p in record["points"]):
+                if fine_query is None:
+                    fine_query = endpoint_pivot_query(bars, fine_events)
+                record["connector_evidence"] = _connector_evidence(record, bars, budget, connector_cache, fine_query)
+        # Framework 5.3 governance: personality needs bar volumes, which only
+        # this layer owns; the governance module itself stays data-free.
+        personalities = {}
+        for record in candidates:
+            if record["pattern"] != "五浪推动" or len(record["points"]) != 6:
+                continue
+            pts = record["points"]
 
-        def _avg_volume(a, b):
-            rows = bars[indexes[pts[a]["date"]] + 1:indexes[pts[b]["date"]] + 1]
-            vals = [bar.get("volume") for bar in rows]
-            if not rows or any(v is None for v in vals):
-                return None
-            return sum(vals) / len(vals)
+            def _avg_volume(a, b):
+                rows = bars[indexes[pts[a]["date"]] + 1:indexes[pts[b]["date"]] + 1]
+                vals = [bar.get("volume") for bar in rows]
+                if not rows or any(v is None for v in vals):
+                    return None
+                return sum(vals) / len(vals)
 
-        v1, v3, v5 = _avg_volume(0, 1), _avg_volume(2, 3), _avg_volume(4, 5)
-        key = (record["pattern"], pts[0]["date"], pts[-1]["date"])
-        personalities[key] = {
-            "state": "unknown" if None in (v1, v3, v5) else
-                     "pass" if v3 > v1 and v3 > v5 else "fail",
-            "basis": "framework_volume_personality"}
-    governance = govern_scenarios(candidates, personalities)
+            v1, v3, v5 = _avg_volume(0, 1), _avg_volume(2, 3), _avg_volume(4, 5)
+            key = (record["pattern"], pts[0]["date"], pts[-1]["date"])
+            personalities[key] = {
+                "state": "unknown" if None in (v1, v3, v5) else
+                         "pass" if v3 > v1 and v3 > v5 else "fail",
+                "basis": "framework_volume_personality"}
+        governance = govern_scenarios(candidates, personalities)
     historical = sorted(recognition, key=lambda record: (
         record["status"] != "价格结构与直接细分符合",
         -(record["score"] + record["guidelines"].get("score", 0) * .5), record["radius"],
@@ -774,6 +780,8 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
             "known_from","forecast_direction","targets","invalidation","structural_boundary","observed_close",
             "duration_reference","forecast_status","forecast_scope")}})
     active.sort(key=lambda r:(-(r["score"]+r["guidelines"].get("score",0)*.5),r["radius"],r["points"][-1]["date"]))
+    if selection_only:
+        return {"recognition": historical, "active": active[:24]}
     finest = fine_by_radius.get(1) or []
     return {"recognition":historical,"active":active[:24],"active_eligible":len(active),
             "governance":governance,

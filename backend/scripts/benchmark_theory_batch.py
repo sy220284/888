@@ -172,6 +172,17 @@ def production_performance_failures(summary):
     return [name for name in PRODUCTION_PERF_TARGETS if not summary[name]["met"]]
 
 
+def screen_behavior_digest(rows):
+    """Keep all selection and input proof fields; omit only the code version."""
+    def project(row):
+        if "chart_proof" not in row:
+            return row
+        return {**row, "chart_proof": {k: v for k, v in row["chart_proof"].items()
+                                       if k != "algorithm_sha256"}}
+
+    return digest([project(row) for row in rows])
+
+
 def production(args):
     """Measure user-visible wall time and a genuinely advanced close date."""
     from app.repository import DataStore, KlineRepository
@@ -246,6 +257,8 @@ def production(args):
         },
         "next_bar_market_screen_ms": round(append_scan * 1000, 2),
         "first_screen_sha256": digest(first_rows), "next_screen_sha256": digest(next_rows),
+        "first_screen_behavior_sha256": screen_behavior_digest(first_rows),
+        "next_screen_behavior_sha256": screen_behavior_digest(next_rows),
         "next_bar_full_mismatches": differences,
     }
     # Diagnose the actual remaining cold-compute cost, outside timed samples.

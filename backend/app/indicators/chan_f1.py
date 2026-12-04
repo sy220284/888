@@ -167,11 +167,11 @@ def analyze_movement_levels(base, inputs, max_levels=8):
     Bar close labels are model observation times, not vendor arrival metadata.
     MACD candidates inherit the declared F1 origin and source-coordinate limits.
     """
-    if not inputs:
+    if not base or not inputs:
         return []
     as_of = inputs[-1]["dt"]
-    observed = [{**bar, "closed_dt": bar["dt"], "available_dt": bar["dt"]} for bar in inputs]
-    macd = MacdEvidence({None: observed}, as_of)
+    observed = None
+    macd = None
     levels = []
     units = base
     formations = {}
@@ -190,6 +190,9 @@ def analyze_movement_levels(base, inputs, max_levels=8):
         levels.append(row)
         if len(units) < 3 or i == max_levels:
             break
+        if observed is None:
+            observed = [{**bar, "closed_dt": bar["dt"], "available_dt": bar["dt"]} for bar in inputs]
+            macd = MacdEvidence({None: observed}, as_of)
         next_level = f"L{i+1}"
         scan = scan_macd(units, as_of, next_level, macd)
         row["next_level_scan"] = macd_scan_payload(scan, units, macd)
@@ -364,9 +367,11 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
                 yield inputs[i]["dt"], segments
         finished = True
     base, segments, status = freeze_f1(batches(), state=state)
+    source_version = _prefix_digest(inputs)
     if checkpoint is not None and finished:
         reusable = len(inputs) - int(final_segments is not None)
-        checkpoint.update(count=reusable, prefix=_prefix_digest(inputs[:reusable]),
+        prefix = source_version if reusable == len(inputs) else _prefix_digest(inputs[:reusable])
+        checkpoint.update(count=reusable, prefix=prefix,
                           standard=bi_standard, batches=saved)
         if final_segments is None and state:
             checkpoint["frozen_state"] = _encode_frozen_state(state)
@@ -374,5 +379,5 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
     return {"status": status, "origin": "window_start_unknown",
             "confirmation_basis": "closed_bar_prefix_model",
             "force_basis": "unit_travel_proxy_and_macd_auxiliary",
-            "source_version": sha256(json.dumps(inputs, default=str, sort_keys=True).encode()).hexdigest(),
+            "source_version": source_version,
             "segments": segments, "levels": levels}

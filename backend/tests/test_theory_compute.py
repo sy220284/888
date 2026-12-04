@@ -120,20 +120,19 @@ def test_gann_vector_line_exact_and_tied_pivots():
                 lines[i]=low[j]+.125*(i-j)
         np.testing.assert_array_equal(gann_regime(frame,win,slope=.125)["line"],lines)
 
-def test_chart_cache_content_revision_and_mutation_isolation():
-    from app.services.three_theories import _cached_chart, _CHART_WORK
+def test_chart_cache_content_revision_and_reuse():
+    from app.services.three_theories import _shared_chart, _CHART_WORK
     _CHART_WORK.clear()
     rows=bars(20)
     calls=[]
     def calculate():
         calls.append(1)
         return {"value":[rows[-1]["close"]]}
-    first=_cached_chart(rows,"test",calculate,False)
-    first["value"].clear()
-    assert _cached_chart(rows,"test",calculate,False)["value"]==[rows[-1]["close"]]
+    first=_shared_chart(rows,"test",calculate,False)
+    assert _shared_chart(rows,"test",calculate,False) is first
     assert len(calls)==1
     rows[-1]["close"]+=1e-9
-    assert _cached_chart(rows,"test",calculate,False)["value"]==[rows[-1]["close"]]
+    assert _shared_chart(rows,"test",calculate,False)["value"]==[rows[-1]["close"]]
     assert len(calls)==2
     _CHART_WORK.clear()
 
@@ -160,7 +159,16 @@ def test_full_analysis_cache_validates_new_input_and_returns_independent_values(
     b=analyze_three_theories(repo,"600000.SH","day",now,cutoff)
     assert a==b and _ANALYSIS_WORK.cache_info()["entries"]==1
     a["bars"].clear()
+    original_grammar = b["elliott_grammar"].copy()
+    a["elliott_grammar"].clear()
+    a["chan"]["tail_state"].clear()
     assert b["bars"]
+    # Force a second public assembly from the shared chart cache, not the
+    # same assembled response, and verify consumers cannot mutate either.
+    _ANALYSIS_WORK.clear()
+    fresh = analyze_three_theories(repo,"600000.SH","day",now,cutoff)
+    assert fresh["elliott_grammar"] == original_grammar
+    assert fresh["chan"]["tail_state"] == b["chan"]["tail_state"]
     rows[-1]["close"]+=1e-9
     c=analyze_three_theories(repo,"600000.SH","day",now,cutoff)
     assert c["provenance"]["raw_daily_sha256"]!=b["provenance"]["raw_daily_sha256"]
@@ -213,3 +221,36 @@ def test_incremental_pivots_append_slide_and_revisions_match_cold():
         revised[5]+=3
         run(1,14,revised,low)
         assert len(cold_calls)==2
+
+
+@pytest.mark.parametrize("observation",[120,215,260])
+def test_wave_screen_does_not_change_candidate_ranking_or_extension_targets(observation, monkeypatch):
+    from app.indicators import elliott
+
+    rows = bars(observation + 5)
+    full = elliott.wave_scenarios(rows[:observation], post_bars=rows[observation:], period="day")
+
+    def panel_only(*_a, **_kw):
+        pytest.fail("a selection run should not calculate chart-only decorations")
+
+    monkeypatch.setattr(elliott, "project_channels", panel_only)
+    monkeypatch.setattr(elliott, "govern_scenarios", panel_only)
+    selected = elliott.wave_scenarios(rows[:observation], post_bars=rows[observation:],
+                                      period="day", selection_only=True)
+    fields = ("pattern", "points", "known_from", "targets", "status",
+              "forecast_direction", "invalidation", "guidelines", "extension_targets",
+              "structural_boundary", "duration_reference", "radius")
+    assert selected["active"]
+    assert [{k: r.get(k) for k in fields} for r in selected["active"]] == [
+        {k:r.get(k) for k in fields} for r in full["active"]]
+
+
+@pytest.mark.parametrize("standard",["81","106","2007-09-18"])
+def test_pen_only_context_matches_full_analysis(standard):
+    from app.indicators.chan_context import tail_state
+    from app.indicators.chan_strokes import analyze_chan_profile, chan_pen_tail
+    from app.services.three_theories import _chan_inputs
+
+    for count in (0,4,55,120,260):
+        raw = _chan_inputs([{**r,"date":date.fromisoformat(r["date"])} for r in bars(count)])
+        assert chan_pen_tail(raw, standard) == tail_state(analyze_chan_profile(raw, standard))

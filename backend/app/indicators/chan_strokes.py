@@ -99,3 +99,12 @@ def analyze_chan_profile(bars, bi_standard: BiStandard):
         buy_points=find_buy_points(strokes, stroke_centers, trend),
         sell_points=find_sell_points(strokes, stroke_centers, trend), dif=dif, dea=dea, hist=hist,
     )
+
+
+def chan_pen_tail(bars, standard: BiStandard):
+    """Chart-scale tail state needs no segments, MACD or buy/sell analysis."""
+    from app.indicators.chan_context import pen_tail_state
+
+    validate_bars(bars)
+    groups, fractals, pens = stroke_structure(bars, standard)
+    return pen_tail_state(groups, fractals, pens)
