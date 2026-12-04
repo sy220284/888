@@ -254,7 +254,10 @@ def boll_events(closes, n=20, k=2.0, squeeze_win=20, squeeze_ratio=0.6,
     squeeze_win=20 / squeeze_ratio=0.6 / turn_run=2 均为工程默认
     ——课 90 未量化收口幅度与转向确认期数, 可按级别/品种调整。
     """
-    bands = boll_bands(closes, n, k)
+    return _boll_events(closes, boll_bands(closes, n, k), n, squeeze_win, squeeze_ratio, turn_run)
+
+
+def _boll_events(closes, bands, n, squeeze_win, squeeze_ratio, turn_run):
     events = []  # type: List[Tuple[int, str]]
     prev_state = None  # type: Optional[str]
     up_run = 0       # 上轨连续上升期数
@@ -322,7 +325,10 @@ def boll_bs1_hints(closes, n=20, k=2.0):
     「有效回到超强区域」的"有效"原文未量化, 实现取单根收盘回到
     超强区域口径(工程取舍)。
     """
-    bands = boll_bands(closes, n, k)
+    return _boll_bs1_hints(closes, boll_bands(closes, n, k))
+
+
+def _boll_bs1_hints(closes, bands):
     hints = []  # type: List[Tuple[int, str]]
     exit_high = None  # type: Optional[float]  # 超强期间极值高点
     exit_low = None   # type: Optional[float]  # 超强期间极值低点
@@ -349,3 +355,9 @@ def boll_bs1_hints(closes, n=20, k=2.0):
                 exit_low = None
 
     return hints
+
+
+def boll_features(closes, n=20, k=2.0, squeeze_win=20, squeeze_ratio=0.6, turn_run=2):
+    """One causal band calculation for all three consumers."""
+    bands = boll_bands(closes, n, k)
+    return bands, _boll_events(closes, bands, n, squeeze_win, squeeze_ratio, turn_run), _boll_bs1_hints(closes, bands)

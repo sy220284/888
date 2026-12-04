@@ -26,7 +26,8 @@ from numbers import Integral
 from chan.availability import _available_bars
 from chan.bars import _bar_time, validate_bars
 from chan.kiss import find_kisses
-from chan.strength import avg_strength_state, find_ma_bc, ma_areas, sma_series
+from chan.strength import (_avg_strength_from_areas, _ma_bc_from_areas, ma_areas, sma_series)
+from chan._series import _diff_series
 from chan._series import _finite_number, _mean_finite
 
 __all__ = ['MaPoint', 'MaPointState', 'find_ma_points', 'ma_point_state']
@@ -167,20 +168,25 @@ def ma_point_state(bars, as_of, short_period=5, long_period=10, proximity=0.5,
     # 本入口不使用第二类的前腿/量比筛选; 共用周期与吻参数校验。
     _parameters(short_period, long_period, proximity, min_depth, flip_confirm, 0, None)
     rows = _ma_rows(bars, as_of)
+    short = sma_series([r['close'] for r in rows], short_period)
+    long = sma_series([r['close'] for r in rows], long_period)
+    areas = ma_areas(short, long)
+    strength = _avg_strength_from_areas(areas, _diff_series(short, long))
+    kisses = find_kisses(short, long, None, proximity, min_depth, flip_confirm)
+    return _ma_point_state(rows, strength, kisses)
+
+
+def _ma_point_state(rows, strength, kisses):
     empty = MaPointState('insufficient_evidence', None,
                          rows[-1]['available_dt'] if rows else None,
                          None, None, None, None, None, None, None, None,
                          None, None, None, None, ())
     if not rows:
         return empty._replace(reasons=('no_visible_bars',))
-    short = sma_series([r['close'] for r in rows], short_period)
-    long = sma_series([r['close'] for r in rows], long_period)
-    strength = avg_strength_state(short, long)
     if strength is None:
         return empty._replace(reasons=('ma_unavailable',))
     current, previous = strength.open_area, strength.prev_area
-    preceding = [k for k in find_kisses(short, long, None, proximity, min_depth, flip_confirm)
-                 if not k.open and k.end_idx <= current.start_idx]
+    preceding = [k for k in kisses if not k.open and k.end_idx <= current.start_idx]
     kiss = preceding[-1] if preceding else None
     reasons = []
     if previous is None:
@@ -244,8 +250,14 @@ def find_ma_points(bars, as_of, short_period=5, long_period=10, proximity=0.5,
     rows = _ma_rows(bars, as_of)
     short = sma_series([row['close'] for row in rows], short_period)
     long = sma_series([row['close'] for row in rows], long_period)
-    kisses = [kiss for kiss in find_kisses(short, long, [row['volume'] for row in rows],
-                                         proximity, min_depth, flip_confirm) if not kiss.open]
+    kisses = find_kisses(short, long, [row['volume'] for row in rows],
+                         proximity, min_depth, flip_confirm)
+    return _find_ma_points(rows, ma_areas(short, long), kisses, long_period,
+                           min_pre_gain, max_volume_ratio, use_avg)
+
+
+def _find_ma_points(rows, areas, kisses, long_period, min_pre_gain, max_volume_ratio, use_avg):
+    kisses = [kiss for kiss in kisses if not kiss.open]
     points, flip_index = [], None
     for kiss in kisses:
         if not kiss.resumed:
@@ -267,8 +279,7 @@ def find_ma_points(bars, as_of, short_period=5, long_period=10, proximity=0.5,
         kind = 'ma_buy2_candidate' if kiss.direction == 'up' else 'ma_sell2_candidate'
         points.append(_point(rows, kiss, kiss.start_idx + 1, kiss.end_idx,
                              kiss.end_idx, kind, 'first_continuation', volume_ratio=volume_ratio))
-    areas = ma_areas(short, long)
-    for bc in find_ma_bc(short, long, use_avg):
+    for bc in _ma_bc_from_areas(areas, use_avg):
         current = next(area for area in areas if area.start_idx == bc['start_idx'])
         previous = next(area for area in reversed(areas)
                         if area.end_idx < current.start_idx and area.sign == current.sign)
@@ -300,3 +311,23 @@ def find_ma_points(bars, as_of, short_period=5, long_period=10, proximity=0.5,
                              reference_range=(previous.start_idx, previous.end_idx)))
     return sorted(points, key=lambda point: (_bar_time(point.confirmed_dt)[0], point.kind,
                                             _bar_time(point.dt)[0]))
+
+
+def ma_observation_features(bars, as_of, *, volume_known=True):
+    """Shared exact SMA, areas, state and kiss evidence for the chart panel.
+
+    The visible prefix is validated once. Unknown volume suppresses the
+    displayed volume evidence and second-class points at the service boundary;
+    the same price-only kiss transitions apply with or without volume.
+    """
+    rows = _ma_rows(bars, as_of)
+    closes = [row["close"] for row in rows]
+    short, long = sma_series(closes, 5), sma_series(closes, 10)
+    areas = ma_areas(short, long)
+    state = _avg_strength_from_areas(areas, _diff_series(short, long))
+    kisses = find_kisses(short, long, [row["volume"] for row in rows] if volume_known else None)
+    warning = _ma_point_state(rows, state, kisses)
+    points = _find_ma_points(rows, areas, kisses, 10, .02, 2.0 if volume_known else None, False)
+    return {"short":short, "long":long, "strength":state, "warning":warning,
+            "points":points, "kisses":kisses,
+            "divergence":_ma_bc_from_areas(areas), "average_divergence":_ma_bc_from_areas(areas, True)}

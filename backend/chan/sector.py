@@ -20,6 +20,7 @@ from numbers import Integral
 from typing import Any, Mapping, Sequence
 
 from chan._series import _decimal_prefix, _finite_number
+from chan.strength import _finite_price_prefix
 
 __all__ = [
     "MA_PERIODS",
@@ -165,18 +166,38 @@ def ma_strength_class(closes: Sequence[Any], start_index: int,
     periods = _periods(periods)
     prices = _prices(closes)
     _parameters(len(prices), start_index, confirm)
-    totals, invalid = _decimal_prefix(prices)
-    lines = {}
+    finite = all(price is not None for price in prices)
+    if finite:
+        totals, scale = _finite_price_prefix(tuple(map(str, prices)))
+        invalid = None
+    else:
+        totals, invalid = _decimal_prefix(prices)
+        scale = None
+    states, indices = [], []
     for n in periods:
-        line = []
-        for i in range(len(prices)):
+        streak, missing, conquered = 0, False, None
+        denominator = scale * n if finite else None
+        for i in range(start_index, len(prices)):
             start = i - n + 1
-            if start < 0 or invalid[i + 1] != invalid[start]:
-                line.append(None)
+            if start < 0 or (invalid is not None and invalid[i+1] != invalid[start]):
+                missing, streak = True, 0
+                continue
+            total = totals[i+1] - totals[start]
+            mean = total / denominator if finite else float(total / n)
+            if prices[i] > mean:
+                streak += 1
+                if streak >= confirm:
+                    conquered = i
+                    break  # A confirmed conquest is permanent in this rebound.
             else:
-                line.append(float((totals[i + 1] - totals[start]) / n))
-        lines[n] = line
-    return classify_ma_strength(prices, lines, start_index, confirm)
+                streak = 0
+        states.append(True if conquered is not None else
+                      None if missing or start_index == len(prices) else False)
+        indices.append(conquered)
+    class_no = next((i+1 if state is False else None for i,state in enumerate(states)
+                     if state is not True), len(periods)+1)
+    return MaClassResult(class_no, periods, tuple(states), tuple(indices),
+                         int(start_index), len(prices)-1 if prices else None, int(confirm))
 
 
 def sector_strength(members: Mapping[str, MaClassResult]) -> SectorStrength:

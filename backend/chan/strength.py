@@ -65,7 +65,7 @@ def _finite_price_prefix(values):
 def _finite_price_sma(values, period):
     prefix, scale = _finite_price_prefix(values)
     return (None,) * min(period - 1, len(values)) + tuple(
-        float(Fraction(prefix[i] - prefix[i - period], scale * period))
+        (prefix[i] - prefix[i - period]) / (scale * period)
         for i in range(period, len(prefix)))
 
 
@@ -245,19 +245,19 @@ def find_ma_bc(short: Any, long: Any,
         list of dict: direction / idx(后段末索引) / area_prev /
             area_last / avg_prev / avg_last / note。
     """
-    areas = ma_areas(short, long)
+    return _ma_bc_from_areas(ma_areas(short, long), use_avg)
+
+
+def _ma_bc_from_areas(areas, use_avg=False):
     out: List[Dict[str, Any]] = []
-    for k in range(len(areas)):
-        cur = areas[k]
+    previous = {}
+    for cur in areas:
         # 课 15 稳妥口径: 必须等再次接吻后才能判断(末段未封闭不比)
         if not cur.closed:
             continue
         # 前一同向封闭段(跳过中间的异向段)
-        prev = None
-        for j in range(k - 1, -1, -1):
-            if areas[j].sign == cur.sign:
-                prev = areas[j]
-                break
+        prev = previous.get(cur.sign)
+        previous[cur.sign] = cur
         if prev is None:
             continue
         a_prev = prev.avg_area if use_avg else prev.area
@@ -344,10 +344,12 @@ def avg_strength_state(short: Any, long: Any) -> Optional[MaStrengthState]:
         暖机之后存在缺值时返回 None。缺口前的历史封闭段仍可由
         ma_areas/find_ma_bc 读取，但不据此返回当前力度状态。
     """
-    areas = ma_areas(short, long)
+    return _avg_strength_from_areas(ma_areas(short, long), _diff_series(short, long))
+
+
+def _avg_strength_from_areas(areas, diffs):
     if not areas:
         return None
-    diffs = _diff_series(short, long)
     first = next(i for i, value in enumerate(diffs) if value is not None)
     valid = diffs[first:]
     if any(value is None for value in valid):

@@ -356,9 +356,11 @@ def chan_auxiliary(inputs: list[dict], chan_result) -> dict:
     """Original-lesson auxiliary rules; all observations use the same closed prefix."""
     closes = [row["close"] for row in inputs]
     volumes = [row["volume"] for row in inputs] if all(row.get("volume_known", True) for row in inputs) else None
-    short, long = sma_series(closes, 5), sma_series(closes, 10)
-    state = avg_strength_state(short, long)
-    bands = boll_bands(closes)
+    observed = [{**row, "closed_dt": row["dt"], "available_dt": row["dt"]} for row in inputs]
+    features = ma_observation_features(observed, observed[-1]["dt"] if observed else None,
+                                       volume_known=volumes is not None)
+    short, long, state = features["short"], features["long"], features["strength"]
+    bands, band_events, band_hints = boll_features(closes)
     fractal = None
     if chan_result.fxs:
         fx = chan_result.fxs[-1]
@@ -375,28 +377,23 @@ def chan_auxiliary(inputs: list[dict], chan_result) -> dict:
             start = max(chan_result.new_bars[bottom.end_index].elements)
             strength = ma_strength_class(closes, start).to_dict()
             strength["start_date"] = inputs[start]["dt"].isoformat()
-    observed = [{**row, "closed_dt": row["dt"], "available_dt": row["dt"]} for row in inputs]
-    ma_points = []
-    ma_warning = None
-    if observed:
-        ma_warning = ma_point_state(observed, observed[-1]["dt"]).to_dict()
-        ma_points = [point.to_dict() for point in find_ma_points(
-            observed, observed[-1]["dt"], max_volume_ratio=2.0 if volumes is not None else None,
-        ) if volumes is not None or point.kind in ("ma_buy1_candidate", "ma_sell1_candidate")]
+    ma_points = [point.to_dict() for point in features["points"]
+                 if volumes is not None or point.kind in ("ma_buy1_candidate", "ma_sell1_candidate")]
+    ma_warning = features["warning"].to_dict() if observed else None
     return {
         "ma_points": ma_points, "ma_warning": ma_warning,
         "fractal_power": fractal,
         "rebound_strength": strength,
         "bollinger": {"band": bands[-1] if closes else None,
                       "state": boll_state(closes[-1], bands[-1]) if closes else None,
-                      "events": [{"index": i, "kind": kind} for i, kind in boll_events(closes)],
-                      "first_point_hints": [{"index": i, "kind": kind} for i, kind in boll_bs1_hints(closes)]},
+                      "events": [{"index": i, "kind": kind} for i, kind in band_events],
+                      "first_point_hints": [{"index": i, "kind": kind} for i, kind in band_hints]},
         "ma_periods": [5, 10],
         "alignment": alignment_series(short, long)[-1] if closes else None,
         "volume_evidence": "available" if volumes is not None else "insufficient_data",
-        "kisses": [item.to_dict() for item in find_kisses(short, long, volumes)],
-        "ma_divergence_candidates": find_ma_bc(short, long),
-        "ma_average_divergence_candidates": find_ma_bc(short, long, use_avg=True),
+        "kisses": [item.to_dict() for item in features["kisses"]],
+        "ma_divergence_candidates": features["divergence"],
+        "ma_average_divergence_candidates": features["average_divergence"],
         "ma_strength": state.to_dict() if state else None,
         "gaps": [_gap_snapshot(gap, inputs) for gap in find_gaps(inputs)],
         "macd_below_zero": macd_below_zero(float(chan_result.dif[-1]), float(chan_result.dea[-1])) if closes else None,
