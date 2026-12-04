@@ -61,10 +61,13 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
     # the MACD-origin chain remains explicitly conditional.
     levels=(chan.get("f1") or {}).get("levels",[])
     earliest=moment(bars[-min(5,len(bars))]["date"])
-    timed_bars=[(moment(b["date"]),b) for b in (*bars,*post_bars)] if chan else []
+    timed_bars = None
     def still_valid(direction,when,price):
+        nonlocal timed_bars
         if direction not in ("up","down"):
             return False
+        if timed_bars is None:
+            timed_bars = [(moment(b["date"]),b) for b in (*bars,*post_bars)]
         anchor=moment(when)
         return not any((b["low"]<=price if direction=="up" else b["high"]>=price)
             for stamp,b in timed_bars if anchor < stamp <= observed)

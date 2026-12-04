@@ -321,3 +321,34 @@ it('refuses a level overlay after a historical price or volume revision', () => 
   expect(matchesPriceLayer([{...response.bars[1],high:50}],response.bars)).toBe(false)
   expect(matchesPriceLayer([{...response.bars[1],date:'2026-11-23'}],response.bars)).toBe(false)
 })
+
+it('draws the selected wider wave range without giving it a prediction', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  const bars = Array.from({length: 8}, (_, i) => ({
+    date: `2026-11-${i + 13}`, open: 10, high: 14 + i, low: 6 + i, close: 10,
+  }))
+  const payload: TheoryResult = { ...response, bars, elliott_coarse_ranges: [{
+    family: 'Z', start: 0, end: 6, paths: [{ up: true, at: [[0,1], [2,3], [4,5], [6,7]], skipped: 2 }],
+  }] }
+  fetchTheories.mockResolvedValue(payload)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}>
+      <ThreeTheories symbol="600000.SH" />
+    </QueryClientProvider>))
+    const button = (name: string) => [...host.querySelectorAll('button')].find(el => el.textContent?.startsWith(name))!
+    await act(async () => button('波浪理论').click())
+    await vi.waitFor(() => expect(host.textContent).toContain('按起止区间查看跨小拐点备选'))
+    await act(async () => button('画备选 1').click())
+    expect(host.textContent).toContain('只画形态，子浪待确认')
+    expect(plot).toHaveBeenLastCalledWith(['price','volume','waves'])
+    const last = plotProps.mock.calls.at(-1)![0] as { series: { id: string; data: { time: string; value: number }[] }[] }
+    expect(last.series.find(s => s.id === 'waves')?.data.map(p => p.value)).toEqual([6,16,10,20])
+  } finally {
+    await act(async () => root.unmount())
+    client.clear()
+    host.remove()
+  }
+})

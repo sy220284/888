@@ -1,0 +1,60 @@
+from datetime import date, timedelta
+
+from app.indicators.elliott import wave_geometry_seed, wave_scenarios
+from app.indicators.elliott_coarse import PATH_BUDGET, coarse_wave_recognition
+
+
+P = [101,102,100,106,104,117,120,115,111,109,122,119,126,124,132,129,137,136,143,
+     137,133,131,129,137,134,142,138,147,143,152,150,158,155,153,152]
+ANCHORS = (2,6,9,18,22,31)
+
+
+def candles(prices):
+    return [{"date":(date(2024,1,1)+timedelta(days=i)).isoformat(),
+             "open":v, "close":v, "high":v+.1, "low":v-.1, "volume": 100.}
+            for i,v in enumerate(prices)]
+
+
+def keys(bars):
+    return {key for key in coarse_wave_recognition(bars, diagnostic=True)["paths"]}
+
+
+def test_coarse_impulse_can_skip_minor_reversals_without_preconfirmation():
+    bars = candles(P)
+    expected = ("I", tuple(bars[i]["date"] for i in ANCHORS))
+    assert expected in keys(bars)
+    assert expected not in keys(bars[:ANCHORS[-1]+1])
+    assert all(not wave["targets"] and wave["recognition_scope"] == "coarse_geometry_only"
+               for wave in coarse_wave_recognition(bars)["candidates"])
+
+
+def test_real_ohlc_overrun_cannot_be_hidden_by_skipping_an_interior_turn():
+    bars = candles(P)
+    expected = ("I", tuple(bars[i]["date"] for i in ANCHORS))
+    malformed = [{**x} for x in bars]
+    malformed[13]["low"] = malformed[9]["low"] - .5
+    assert expected in keys(bars)
+    assert expected not in keys(malformed)
+
+
+def test_path_budget_is_bounded_and_repeatable():
+    bars = candles([20 + i / 20 + ((i * 19) % 9) for i in range(420)])
+    first = coarse_wave_recognition(bars, diagnostic=True)
+    assert first == coarse_wave_recognition(bars, diagnostic=True)
+    assert all(lane["examined"] <= PATH_BUDGET for lane in first["lanes"])
+    assert len(first["candidates"]) <= 8
+
+
+def test_closed_wave_geometry_can_be_reused_across_suffix_and_is_not_mutated():
+    bars = candles((P * 4)[:115])
+    fixed, suffix = bars[:-8], bars[-8:]
+    seed = wave_geometry_seed(fixed)
+    for end in (0, 3, 8):
+        for screen in (False, True):
+            params = {"post_bars":suffix[:end], "period":"week", "selection_only":screen}
+            full = wave_scenarios(fixed, **params)
+            shared = wave_scenarios(fixed, geometry_seed=seed, **params)
+            assert full == shared
+            if shared["recognition"]:
+                shared["recognition"][0]["points"].clear()
+                assert wave_scenarios(fixed, geometry_seed=seed, **params) == full

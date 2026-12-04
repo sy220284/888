@@ -1,6 +1,7 @@
 """Rule-based Elliott scenario enumeration over confirmed OHLC extrema."""
 
 from collections.abc import Iterator, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from itertools import pairwise, product
 from math import exp, log
@@ -8,7 +9,7 @@ from datetime import datetime
 
 from app.indicators.theory_search_budget import SearchBudget
 from app.indicators.elliott_grammar import allowed_parent, flat_b_deep_enough, geometry, geometry_inputs, geometry_prepared, parse_wave_grammar, projected_wave5_respects_wave3, swing_price_pair
-from app.indicators.elliott_active import active_projection, fibonacci_time_windows
+from app.indicators.elliott_active import active_projection, fibonacci_time_windows, projection_axis
 from app.indicators.elliott_degree import describe_degree
 from app.indicators.elliott_governance import govern_scenarios, projection_coverage
 from app.indicators.elliott_guidelines import classic_channel_evidence, guideline_score, project_channels
@@ -585,17 +586,8 @@ def _connector_evidence(record, bars, budget, cache, fine_query):
     return rows
 
 
-def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: Sequence[dict] = (),
-                   subdivision_budget: int = 60_000, period: str | None = None,
-                   selection_only: bool = False) -> dict:
-    """Compute the same candidates and votes; defer chart-only enrichment for a scan."""
-    from app.indicators.elliott_market_guidelines import market_guidelines, momentum_series, scenario_zones, triangle_volume_evidence
-
-    if subdivision_budget < 0:
-        raise ValueError("波浪细分预算不得为负")
-    budget = SearchBudget(subdivision_budget)
-
-    rsi = momentum_series([bar['close'] for bar in bars])
+def wave_geometry_seed(bars):
+    """Only closed-axis geometry; reusable when the later suffix changes."""
     scenarios = []
     fine_events = list(pivot_events(bars, 1))
     fine_by_radius = {1: consolidate_pivots(iter(fine_events)),
@@ -641,15 +633,34 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
     for record in sorted(scenarios, key=lambda item: (-item["score"], item["radius"])):
         key = (record["pattern"], tuple(point["date"] for point in record["points"]))
         unique.setdefault(key, record)
-    indexes = {bar["date"]: i for i, bar in enumerate(bars)}
+    return fine_events, fine_by_radius, tuple(unique.items())
+
+
+def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: Sequence[dict] = (),
+                   subdivision_budget: int = 60_000, period: str | None = None,
+                   selection_only: bool = False, geometry_seed=None) -> dict:
+    """Compute the same candidates and votes; defer chart-only enrichment for a scan."""
+    from app.indicators.elliott_market_guidelines import market_guidelines, momentum_series, scenario_zones, triangle_volume_evidence
+
+    if subdivision_budget < 0:
+        raise ValueError("波浪细分预算不得为负")
+    budget = SearchBudget(subdivision_budget)
+
+    fine_events, fine_by_radius, records = wave_geometry_seed(bars) if geometry_seed is None else geometry_seed
+    # The seed is shared: own each record before post-close enrichment, and
+    # only copy nested evidence that will be returned to an external caller.
+    unique = dict(records)
+    rsi = momentum_series([bar["close"] for bar in bars])
+    observed_axis = projection_axis(bars, post_bars)
+    indexes = observed_axis[0]
     # Only expand the bounded set eligible for display; keep alternate hypotheses inspectable.
-    recognition = list(unique.values())[:24]
+    recognition_keys = list(unique)[:24]
     # Independently admit active hypotheses before the historical display cap.
     # A fixed per-(leg,scale) quota avoids one family monopolizing the pool.
     active_records = {}
     quota = {}
     for key, record in unique.items():
-        candidate = active_projection(record, bars, post_bars)
+        candidate = active_projection(record, bars, post_bars, observed_axis=observed_axis)
         if candidate is None:
             continue
         family = (candidate["active_leg"], candidate["radius"])
@@ -657,9 +668,11 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
             continue
         quota[family]=quota.get(family,0)+1
         active_records[key]=candidate
-    def identity(record):
-        return record["pattern"],tuple(p["date"] for p in record["points"])
-    candidates = list({identity(r):r for r in [*recognition,*[unique[k] for k in active_records]]}.values())
+    candidate_keys = dict.fromkeys((*recognition_keys, *active_records))
+    for key in candidate_keys:
+        unique[key] = deepcopy(unique[key])
+    recognition = [unique[key] for key in recognition_keys]
+    candidates = [unique[key] for key in candidate_keys]
     connector_cache = {}
     subdivision_memo = {}
     for record in candidates:

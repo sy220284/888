@@ -200,7 +200,9 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
   })
   const setOptions: typeof setChartOptions = value => { if (!locked) setChartOptions(value) }
   const [extraLayers, setExtraLayers] = useState<Tab[]>([])
-  const [scenario, setScenario] = useState(0)
+  const [scenario, setScenarioIndex] = useState(0)
+  const [rangePicker, setRangePicker] = useState<{ key: string; group: number; variant: number | null } | null>(null)
+  const setScenario = (index: number) => { setRangePicker(null); setScenarioIndex(index) }
   const [joint, setJoint] = useState(false)
   const [anchorDraft, setAnchorDraft] = useState('')
   const [side, setSide] = useState<'low' | 'high'>('low')
@@ -220,12 +222,13 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
     else url.searchParams.delete('as_of')
     window.history.replaceState(window.history.state, '', url)
   }, [active, locked, symbol, tab, options.period, options.price_basis, options.as_of])
-  useEffect(() => { setPicked(null) }, [symbol, active, tab, scenario, options.period, options.as_of, options.price_basis, options.minutes, options.session_count, options.anchor, options.bi_standard])
+  useEffect(() => { setPicked(null) }, [symbol, active, tab, scenario, rangePicker, options.period, options.as_of, options.price_basis, options.minutes, options.session_count, options.anchor, options.bi_standard])
   const overlays = active ? [tab, ...extraLayers.filter(layer => layer !== tab)] : []
   const client = useQueryClient()
   const axisCache = useRef<{ symbol: string; window: TheoryRequest; bars: KlineRow[]; digest: string } | null>(null)
   const screenTask = screenPreview && !reconstructed ? { screen_task: screenPreview.taskId } : {}
-  const fullRequest = { ...options, section: 'all' as const, detail_only: false, ...screenTask }
+  const fullRequest = { ...options, section: 'all' as const, detail_only: false, ...screenTask,
+    ...(overlays.includes('elliott') ? { wave_coarse: true } : {}) }
   const request = overlays.length > 1 || client.getQueryData(QK.stockTheories(symbol, fullRequest))
     ? fullRequest : { ...options, section: tab, detail_only: !joint, ...screenTask }
   const result = useQuery({
@@ -263,7 +266,29 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
     options.bi_standard ?? '81', tab, candidate.method, candidate.anchor_date, data.provenance.input_bars_sha256,
     data.provenance.raw_daily_sha256, data.provenance.visible_sessions_sha256].join('|') : null
   const [observationDraft, setObservationDraft] = useState<{signature: string; threshold: string} | null>(null)
-  const wave = data?.elliott[scenario]
+  const waves = data ? [...data.elliott, ...(data.elliott_coarse ?? [])] : []
+  const coarseRanges = data?.elliott_coarse_ranges ?? []
+  const rangeKey = [symbol, data?.period, data?.cutoff, options.price_basis, data?.provenance?.input_bars_sha256].join(':')
+  const activeRange = rangePicker?.key === rangeKey ? rangePicker : null
+  const rangeGroup = coarseRanges[activeRange?.group ?? 0]
+  const rangeVariant = activeRange?.variant != null ? rangeGroup?.paths[activeRange.variant] : undefined
+  const rangeWave = useMemo<TheoryResult['elliott'][number] | undefined>(() => {
+    if (!data || !rangeGroup || !rangeVariant) return undefined
+    const { at, up } = rangeVariant
+    if (at.some(([index, known]) => !data.bars[index] || !data.bars[known])) return undefined
+    const labels = rangeGroup.family === 'I' ? ['0', '1', '2', '3', '4', '5'] : ['0', 'A', 'B', 'C']
+    return {
+      pattern: rangeGroup.family === 'I' ? '五浪推动' : '锯齿调整', direction: up ? '上行' : '下行',
+      status: '跨小拐点 · 细分待确认', recognition_scope: 'coarse_geometry_only',
+      skipped_pivots: rangeVariant.skipped,
+      as_of: data.bars[Math.max(...at.map(([, known]) => known))].date,
+      degree: { bars: rangeGroup.end - rangeGroup.start, pivot_radius: Math.max(...at.map(([idx, known]) => known - idx)) },
+      points: at.map(([idx, known], i) => ({ date: data.bars[idx].date, confirmed_at: data.bars[known].date,
+        label: labels[i], price: (i % 2 === 1) === up ? data.bars[idx].high : data.bars[idx].low })),
+      subdivision: [], targets: [], active_leg: null, invalidation: null,
+    }
+  }, [data, rangeGroup, rangeVariant])
+  const wave = rangeWave ?? waves[scenario]
   const gann = data?.gann
   const chan = data?.chan
   const currentMovements = data?.overview?.f1_count ?? chan?.f1?.levels[0]?.movements.length ?? 0
@@ -273,7 +298,8 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
   const gannAnchor = data?.overview?.gann_anchor ?? gann?.anchor
   const chart = useMemo(() => {
     const data = drawData
-    const wave = data?.elliott[scenario]
+    const waves = data ? [...data.elliott, ...(data.elliott_coarse ?? [])] : []
+    const wave = rangeWave ?? waves[scenario]
     const gann = data?.gann
     const intraday = data?.period === 'minute'
     const series: PlotSeries[] = []
@@ -329,10 +355,10 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
       }
     }
     if ((tab === 'elliott' || extraLayers.includes('elliott')) && data && wave) {
-      series.push(line('waves', wave.points, '#a78bfa', wave.status !== '形成中' && wave.points.every(point => point.confirmed_at) ? 0 : 2, intraday))
+      series.push(line('waves', wave.points, '#a78bfa', !wave.recognition_scope && wave.status !== '形成中' && wave.points.every(point => point.confirmed_at) ? 0 : 2, intraday))
       // 备选情景以灰色虚线幽灵线同图呈现，分歧落在哪一浪一眼可见。
-      data.elliott.forEach((item, i) => {
-        if (i !== scenario && item.points.length > 1) series.push(line(`wave-alt-${i}`, item.points, '#71717a', 2, intraday))
+      waves.forEach((item, i) => {
+        if (i !== scenario && !item.recognition_scope && item.points.length > 1) series.push(line(`wave-alt-${i}`, item.points, '#71717a', 2, intraday))
       })
       for (const point of wave.points) markers.push({
         // 标记不支持分级字体：用浪级记号本身（括号/罗马/大小写）区分浪级，与后端 wave_label 模板一致。
@@ -371,7 +397,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
       .sort((a, b) => String(a.time).localeCompare(String(b.time)))
     const bands = drawings.filter(drawing => drawing.points.every(point => times.has(point.time)))
     return { series: lines, markers: plottedMarkers, drawings: bands.length ? [bands] : undefined }
-  }, [drawData, extraLayers, tab, scenario])
+  }, [drawData, extraLayers, tab, scenario, rangeWave])
 
   const liveDaily = options.period === 'day' && !options.as_of && (options.price_basis ?? 'raw') === 'qfq' && !locked
   // Same-price-scale ordinary candles can stay visible during the first request,
@@ -934,16 +960,32 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
               </div>)}
               {data.elliott_top_down.links.map(link => <p key={link.child}>{periods[link.parent]} {link.context.parent_leg} 浪 → {periods[link.child]} · {({ consistent: '一致', tension: '存在冲突', contradiction: '方向或时间不符' } as Record<string, string>)[link.verdict]} · {link.reason} · {link.survivors} 个候选</p>)}
             </details>}
+            {!!coarseRanges.length && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs">
+              <summary className="cursor-pointer font-medium">按起止区间查看跨小拐点备选</summary>
+              <label className={labelClass}>区间
+                <select className={inputClass} value={activeRange?.group ?? 0}
+                  onChange={e => setRangePicker({ key: rangeKey, group: Number(e.target.value), variant: null })}>
+                  {coarseRanges.map((group, i) => <option key={i} value={i}>
+                    {data.bars[group.start]?.date} → {data.bars[group.end]?.date} · {group.family === 'I' ? '五浪推动' : '锯齿调整'}
+                  </option>)}
+                </select>
+              </label>
+              {rangeGroup?.paths.map((variant, i) => <button type="button" className={buttonClass} key={i}
+                aria-pressed={activeRange?.variant === i}
+                onClick={() => setRangePicker({ key: rangeKey, group: activeRange?.group ?? 0, variant: i })}>
+                画备选 {i + 1} · 跳过 {variant.skipped} 个小拐点
+              </button>)}
+            </details>}
             {wave ? <>
               <div className="flex flex-wrap gap-2" aria-label="浪型方案">
-                {data.elliott.map((item, i) => <button key={i} type="button" aria-pressed={i === scenario} onClick={() => setScenario(i)}
-                  className={`space-y-0.5 rounded-md border p-2.5 text-left text-xs ${i === scenario ? 'border-violet-400/60 bg-violet-400/10' : 'border-border/60 text-muted'}`}>
-                  <span className="block font-medium text-foreground">{i === 0 ? '主情景' : `备选 ${i}`}</span>
+                {waves.map((item, i) => <button key={i} type="button" aria-pressed={!rangeWave && i === scenario} onClick={() => setScenario(i)}
+                  className={`space-y-0.5 rounded-md border p-2.5 text-left text-xs ${!rangeWave && i === scenario ? 'border-violet-400/60 bg-violet-400/10' : 'border-border/60 text-muted'}`}>
+                  <span className="block font-medium text-foreground">{item.recognition_scope ? '跨小拐点备选' : i === 0 ? '主情景' : `备选 ${i}`}</span>
                   <span className="block">{item.pattern}</span>
                   <span className="block">{item.direction} · {item.status}{item.guidelines?.score != null ? ` · 排序分 ${(item.guidelines.score * 100).toFixed(1)}（非概率）` : ''}</span>
                 </button>)}
               </div>
-              <p className="text-xs text-muted">主情景紫色实线，备选情景灰色虚线同图对照。</p>
+              <p className="text-xs text-muted">{wave.recognition_scope ? `已核对跨过的 ${wave.skipped_pivots ?? 0} 个小拐点及其间 K 线，只画形态，子浪待确认。` : "主情景紫色实线，备选情景灰色虚线同图对照。"}</p>
               <p>{wave.active_leg && `当前推演 ${wave.active_leg} 浪 · `}拐点确认 {wave.as_of} · 跨 {wave.degree.bars} 根 K 线 · 失效边界 {formatPrice(wave.invalidation)}{waveDegreeName(wave.wave_degree) && ` · 浪级 ${waveDegreeName(wave.wave_degree)}（相对浪级）`}</p>
               {wave.extension_leg && <p>第 {wave.extension_leg} 浪符合延长幅度指引，细分证据见下方。</p>}
               {!!wave.extension_targets?.length && <p>延长目标 · {wave.extension_targets.map(item => `${extensionRelationName(item.relation)} ${formatPrice(item.price)}`).join(' · ')}</p>}

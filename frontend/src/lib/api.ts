@@ -254,6 +254,7 @@ export type TheoryPeriod = 'day' | 'week' | 'month' | 'minute'
 export interface TheoryRequest {
   section?: 'all' | 'summary' | 'chan' | 'elliott' | 'gann'
   detail_only?: boolean
+  wave_coarse?: boolean
   screen_task?: string
   chart_sha256?: string
   period: TheoryPeriod
@@ -542,7 +543,11 @@ export interface TheoryResult {
     }
   } | null
   elliott_projection_coverage?: { groups:number; structural_candidates:number; projectable:number; comparable_groups:number } | null
+  elliott_coarse?: TheoryResult["elliott"] | null
+  elliott_coarse_ranges?: { family: "I" | "Z"; start: number; end: number; paths: { up: boolean; at: [number, number][]; skipped: number }[] }[] | null
+  elliott_coarse_search?: { candidate_count: number; displayed: number; scope: string; lanes: { radius: number; pivots: number; examined: number; pivot_window_limited: boolean; exhausted: boolean }[] } | null
   elliott: {
+    recognition_scope?: "coarse_geometry_only"; skipped_pivots?: number
     pattern: string; direction: string; status: string; as_of: string
     degree: { bars: number; pivot_radius: number }; points: TheoryPoint[]
     invalidation: number | null; active_leg: string | null; targets: { ratio: number; price: number }[]

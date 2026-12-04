@@ -392,6 +392,13 @@ def test_section_projection_preserves_provenance_and_selected_detail(monkeypatch
             assert part[key] == (data[key] if key == section else [] if key == "elliott" else None)
         print(f"section {section}: {len(response.content)} bytes / full {len(full.content)} bytes")
     assert client.get(path, params={**params, "section": "unknown"}).status_code == 422
+    assert "elliott_coarse" not in data
+    coarse = client.get(path, params={**params, "section": "elliott"}).json()
+    assert coarse["elliott_coarse_search"]["scope"] == "price_geometry_only"
+    assert coarse["elliott_coarse_ranges"] is not None
+    all_overlays = client.get(path, params={**params, "wave_coarse": True}).json()
+    assert all_overlays["elliott_coarse_ranges"] == coarse["elliott_coarse_ranges"]
+    assert all_overlays["forecast"] == data["forecast"]
 
     proof = data["provenance"]["input_bars_sha256"]
     reused = client.get(path, params={**params, "section": "chan", "chart_sha256": proof}).json()

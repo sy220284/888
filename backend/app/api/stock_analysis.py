@@ -29,7 +29,9 @@ from app.market_time import cn_now, cn_today
 from app.services import stock_reports, theory_overview, theory_screener
 from app.services.ndjson_heartbeat import with_heartbeat
 from app.services.stock_analyzer import analyze_stock_stream
-from app.services.three_theories import Period, analyze_three_theories, theory_response_section
+from app.services.three_theories import (
+    Period, add_coarse_wave_observation, analyze_three_theories, theory_response_section,
+)
 from app.services.today_research import closed_through
 from app.services.shared_work import WorkBusyError
 
@@ -178,6 +180,7 @@ def get_theories(
     session_count: int = Query(10, ge=1, le=20),
     section: Literal["all", "summary", "chan", "elliott", "gann"] = "all",
     detail_only: bool = False,
+    wave_coarse: bool = False,
     screen_task: str | None = Query(None, min_length=1, max_length=128),
     chart_sha256: str | None = Query(None, pattern=r"^[0-9a-f]{64}$"),
 ):
@@ -205,6 +208,8 @@ def get_theories(
         )
         if snapshot is not None:
             theory_screener.check_screen_chart(repo, snapshot, row, as_of, payload)
+        if section == "elliott" or (section == "all" and wave_coarse):
+            payload = add_coarse_wave_observation(payload)
         result = theory_response_section(payload, section)
         if chart_sha256 is not None and result.get("bars") and result["provenance"]["input_bars_sha256"] == chart_sha256:
             return {**result, "bars": [], "chart_reused": True}

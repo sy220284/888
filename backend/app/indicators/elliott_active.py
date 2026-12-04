@@ -10,10 +10,23 @@ from math import ceil, isfinite
 from app.indicators.elliott_grammar import projected_wave5_respects_wave3
 
 
-def active_projection(record, bars, post_bars=()):
+def projection_axis(bars, post_bars=()):
+    """One exact suffix envelope for all hypotheses on this observation."""
+    lows = [float("inf")] * len(bars)
+    highs = [float("-inf")] * len(bars)
+    lo = min((b["low"] for b in post_bars), default=float("inf"))
+    hi = max((b["high"] for b in post_bars), default=float("-inf"))
+    for i in range(len(bars) - 1, -1, -1):
+        lows[i], highs[i] = lo, hi
+        lo = min(lo, bars[i]["low"])
+        hi = max(hi, bars[i]["high"])
+    return {b["date"]: i for i,b in enumerate(bars)}, lows, highs
+
+
+def active_projection(record, bars, post_bars=(), *, observed_axis=None):
     if not record.get("developing") or len(record["points"])<3 or not record.get("targets"):
         return None
-    axis={b["date"]:i for i,b in enumerate(bars)}
+    axis, lows, highs = projection_axis(bars, post_bars) if observed_axis is None else observed_axis
     points=record["points"]
     # Both pivot and confirmation must be present on the observed chart.
     # Never substitute the pivot date for an absent/future confirmation.
@@ -46,15 +59,15 @@ def active_projection(record, bars, post_bars=()):
     # Active-leg origin is a scenario replacement boundary; the enclosing
     # impulse may remain valid if the current count is subsequently relabelled.
     invalid=prices[-1]
-    observed=[*bars[positions[-1]+1:],*post_bars]
-    if any((row["low"]<=invalid if direction==1 else row["high"]>=invalid) for row in observed):
+    lo, hi = lows[positions[-1]], highs[positions[-1]]
+    if (lo <= invalid if direction == 1 else hi >= invalid):
         return None
-    if leg=="4" and any((row["low"] if orientation==1 else -row["high"])<=p[1] for row in observed):
+    if leg == "4" and (lo if orientation == 1 else -hi) <= p[1]:
         return None
     close=(post_bars[-1] if post_bars else bars[-1])["close"]
     if direction*(close-invalid)<=0:
         return None
-    reached=max([close,*[row["high"] for row in observed]]) if direction==1 else min([close,*[row["low"] for row in observed]])
+    reached = max(close, hi) if direction == 1 else min(close, lo)
     targets=[]
     for row in record["targets"]:
         target=float(row["price"])

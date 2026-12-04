@@ -416,7 +416,7 @@ def _daily_kline_chart_payload(symbol: str, name: str, rows: list[dict[str, Any]
 
 def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
     from app.market_time import cn_now
-    from app.services.three_theories import analyze_three_theories
+    from app.services.three_theories import add_coarse_wave_observation, analyze_three_theories
 
     symbol = _validate_symbol(args.get("symbol"))
     period = args.get("period", "day")
@@ -432,7 +432,7 @@ def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any
     result = analyze_three_theories(_require_repo(ctx), symbol, period, cn_now(), as_of=as_of,
                                     bi_standard=bi_standard, price_basis=price_basis, verify_intraday=args.get("verify_intraday", False) is True,
                                     minutes=args.get("minutes",5), session_count=args.get("session_count",10))
-    return _summarize_theories(result)
+    return _summarize_theories(add_coarse_wave_observation(result))
 
 
 THEORY_RESULT_BYTES = 8_000
@@ -494,6 +494,12 @@ def _summarize_theories(result: dict[str, Any]) -> dict[str, Any]:
          "classic_channels": recent(row.get("classic_channels", []), 2, "kind", "status", "known_at")}
         for row in elliott[:2]
     ]
+    if coarse := result.get("elliott_coarse"):
+        summary["elliott_coarse_observations"] = [
+            {**fields(row, "pattern", "direction", "status", "as_of", "recognition_scope"),
+             "points": recent(row["points"], 6, "date", "price", "label", "confirmed_at")}
+            for row in coarse[:1]
+        ]
     grammar = result.get("elliott_grammar")
     if grammar:
         summary["elliott_grammar"] = {

@@ -41,7 +41,8 @@ from app.indicators.chan_context import compare_chart_states, latest_fractal_for
 from app.indicators.chan_expansion import center_expansions, quasi_third_points
 from app.indicators.chan_f1 import analyze_f1
 from app.indicators.chan_strokes import BiStandard, analyze_chan_profile, chan_pen_tail
-from app.indicators.elliott import confirmed_pivots, wave_scenarios
+from app.indicators.elliott import confirmed_pivots, wave_geometry_seed, wave_scenarios
+from app.indicators.elliott_coarse import coarse_wave_recognition
 from app.indicators.theory_forecasts import build_forecast
 from app.indicators.elliott_cross_period import reconcile_candidates, reconcile_month_through_weeks
 from app.indicators.elliott_grammar import parse_wave_grammar
@@ -97,8 +98,8 @@ def _content_digest(value):
                              separators=(",", ":")).encode()).hexdigest()
 
 
-def _shared_chart(bars, kind, calculate, *options, selection_only=False):
-    key = (kind, options, _content_digest(bars))
+def _shared_chart(bars, kind, calculate, *options, selection_only=False, chart_digest=None):
+    key = (kind, options, chart_digest if chart_digest is not None else _content_digest(bars))
     if selection_only:
         full = _CHART_WORK.lookup(key, lambda value: value)
         if full is not None:
@@ -638,7 +639,10 @@ def _analyze_three_theories(
         # cutoff: historical Gann target windows depend on earlier knowledge.
         calendar_version = _calendar_digest(venue, rows[0]["date"].year,
                                             max(rows[0]["date"].year, end.year+1), calendar_days)
-    key = _content_digest((payload, calendar_version, str(now.tzinfo)))
+    # The immutable input bars have already been hashed in provenance.
+    # Do not serialize the same full chart again to address this cache.
+    identity = {key: value for key, value in payload.items() if key != "bars"}
+    key = _content_digest((identity, calendar_version, str(now.tzinfo)))
     full_key = key
     if screen_only:
         # Full analysis is a strict superset of the lightweight evidence.
@@ -805,6 +809,11 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
         bind_axis(axis.bars, symbol, (symbol, other, price_basis))
         return axis.rows, axis.bars
 
+    def chart_identity(other):
+        if other == period:
+            return payload["provenance"]["input_bars_sha256"]
+        return prepared.chart(other).digest
+
     def closed_suffix(chart):
         if not chart or period == "minute":
             return []
@@ -839,10 +848,18 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
             suffix = closed_suffix(chart)
             intraday = period == "minute"
             lane = ledger.reserve(f"subdivision:{target}", 60_000)
-            scenarios = _shared_chart(chart, "wave_scenarios", lambda: wave_scenarios(
-                chart, intraday=intraday, post_bars=suffix, subdivision_budget=lane.limit,
-                period=target, **({"selection_only": True} if screen_only else {})),
-                intraday, _content_digest(suffix), lane.limit, target, selection_only=screen_only)
+            chart_digest = chart_identity(target)
+
+            def scenarios_for_observation():
+                seed = _shared_chart(chart, "wave_geometry_seed", lambda: wave_geometry_seed(chart),
+                                     chart_digest=chart_digest)
+                return wave_scenarios(chart, intraday=intraday, post_bars=suffix,
+                                      subdivision_budget=lane.limit, period=target,
+                                      selection_only=screen_only, geometry_seed=seed)
+
+            scenarios = _shared_chart(chart, "wave_scenarios", scenarios_for_observation,
+                intraday, _content_digest(suffix), lane.limit, target,
+                selection_only=screen_only, chart_digest=chart_digest)
             period_counts[target], active_counts[target] = scenarios["recognition"], scenarios["active"]
             if target == period:
                 payload["elliott_projection_coverage"] = scenarios.get("projection_coverage")
@@ -853,7 +870,8 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
         payload["elliott_subdivision_search"] = subdivision_search
         payload["elliott"] = period_counts[period]
         lane = ledger.reserve("grammar", 18_000)
-        grammar = _shared_chart(bars, "grammar", lambda: parse_wave_grammar(bars, budget=lane.limit), lane.limit)
+        grammar = _shared_chart(bars, "grammar", lambda: parse_wave_grammar(bars, budget=lane.limit),
+                                lane.limit, chart_digest=chart_identity(period))
         payload["elliott_grammar"] = grammar
         lane.record(grammar.get("partitions_examined", 0) + grammar.get("combinations_examined", 0),
                     grammar.get("budget_exhausted", False))
@@ -929,6 +947,26 @@ def analyze_theory_periods(repo, symbol, periods, now, as_of=None, *,
         for period in periods:
             yield period, _analyze_three_theories(repo,symbol,period,now,as_of,
                 bi_standard=bi_standard,price_basis=price_basis,prepared=prepared)
+
+
+def add_coarse_wave_observation(payload):
+    """Decorate an explicit wave chart without changing the analyzed snapshot."""
+    bars, period = payload["bars"], payload["period"]
+    if not bars or period == "minute":
+        return payload
+    with theory_scope():
+        coarse = _shared_chart(bars, "wave_coarse", lambda: coarse_wave_recognition(bars, period=period),
+                               period, chart_digest=payload["provenance"]["input_bars_sha256"])
+    def identity(row):
+        return row["pattern"], tuple(point["date"] for point in row["points"])
+
+    adjacent = {identity(row) for row in payload["elliott"]}
+    added = [row for row in coarse["candidates"] if identity(row) not in adjacent]
+    return {**payload, **deepcopy({
+        "elliott_coarse": added, "elliott_coarse_ranges": coarse["ranges"],
+        "elliott_coarse_search": {k:v for k,v in coarse.items() if k not in ("candidates","ranges")}
+                                 | {"displayed":len(added)},
+    })}
 
 
 def theory_response_section(payload: dict, section: str) -> dict:

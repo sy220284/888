@@ -10,6 +10,7 @@ from app.indicators.chan_strokes import analyze_chan_profile
 from app.indicators.chan_center_exit import observe_center_exits
 from chan import ConfirmedMove, track_center_lineage
 from app.indicators.elliott import confirmed_pivots, wave_scenarios
+from app.indicators.elliott_coarse import coarse_wave_recognition
 from app.indicators.elliott_grammar import geometry, parse_wave_grammar
 from app.services.theory_archive import Archive
 from app.services.theory_price_basis import project_prices
@@ -51,6 +52,9 @@ def wave_case(archive, case):
         exact_shape = geometry(case["kind"], prices, [i - ends[0] for i in ends], edges)
         scenario = wave_scenarios(bars, period="day")
         grammar = parse_wave_grammar(bars)
+        coarse = coarse_wave_recognition(bars, period="day", diagnostic=True)
+        family_paths = [path for kind,path in coarse["paths"] if kind == case["kind"]]
+        near_paths = [path for path in family_paths if path[1:] == anchors[1:]]
         auto = [tuple(p["date"] for p in c["points"]) for c in scenario["recognition"]]
         tree = [tuple(p["date"] for p in c["endpoints"]) for c in grammar["candidates"]
                 if c["family"] == case["kind"]]
@@ -58,6 +62,16 @@ def wave_case(archive, case):
         reports.append({
             "cutoff": bars[-1]["date"], "fixed_geometry": exact_shape["status"],
             "auto_exact": anchors in auto, "tree_exact": anchors in tree,
+            "coarse_pool_exact": anchors in family_paths,
+            "coarse_display_exact": any(tuple(p["date"] for p in row["points"]) == anchors
+                                        for row in coarse["candidates"]),
+            "coarse_range_exact": any(
+                group["family"] == case["kind"] and tuple(bars[i]["date"] for i,_ in path["at"]) == anchors
+                for group in coarse["ranges"] for path in group["paths"]),
+            "coarse_pool_count": coarse["candidate_count"],
+            "coarse_scope": coarse["scope"],
+            "coarse_same_suffix_starts": sorted({path[0] for path in near_paths}),
+            "coarse_search_exhausted": any(row["exhausted"] for row in coarse["lanes"]),
             "grammar_exhausted": grammar["budget_exhausted"],
             "best_auto_overlap": max((len(set(p) & set(anchors)) for p in auto), default=0),
             "retained_by_radius": {r: sum(i in pivots for i in ends) for r, pivots in lanes.items()},
