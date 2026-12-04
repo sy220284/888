@@ -97,6 +97,7 @@ class StrategyRunHandle:
         self._error_status = 500
         self._done = False
         self._cancel = threading.Event()
+        self._progress: dict[str, int] = {}
 
     def cancel_requested(self):
         return self._cancel.is_set()
@@ -109,6 +110,23 @@ class StrategyRunHandle:
             self._results[sid] = payload
             if sid in self._remaining:
                 self._remaining.remove(sid)
+
+    def set_progress(self, processed: int, total: int) -> None:
+        """Publish counts without exposing unverified result payloads."""
+        if not 0 <= processed <= total:
+            raise ValueError("invalid task progress")
+        with self._lock:
+            self._progress = {"processed": processed, "total": total}
+
+    def publish_verified(self, results: dict[str, dict]) -> None:
+        """Publish all staged chunks together after a source-version check."""
+        with self._lock:
+            if self._done or self._cancel.is_set():
+                raise WorkBusyError("扫描已取消")
+            if set(results) != set(self._remaining):
+                raise ValueError("verified publication must cover all pending chunks")
+            self._results.update(results)
+            self._remaining.clear()
 
     def fail_one(self, sid: str, message: str) -> None:
         """单个策略失败: 记错误并移出待算队列, 不影响其余策略继续。"""
@@ -135,6 +153,7 @@ class StrategyRunHandle:
         with self._lock:
             return {
                 "results": dict(self._results),
+                "progress": dict(self._progress),
                 "pending": list(self._remaining),
                 "errors": dict(self._errors),
                 "error": self._error,

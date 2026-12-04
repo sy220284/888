@@ -49,7 +49,7 @@ __all__ = [
 @lru_cache(maxsize=64)
 def _finite_price_prefix(values):
     """Exact common-denominator prefix; shared across periods on one axis."""
-    parts = [Fraction(str(value)) for value in values]
+    parts = [Fraction(value) for value in values]
     scale = 1
     for part in parts:
         scale = scale // math.gcd(scale, part.denominator) * part.denominator
@@ -95,7 +95,7 @@ def sma_series(values: Any, n: int) -> List[Optional[float]]:
     if (type(n) is int and len(vals) <= 10000 and all(
             type(value) in (int, float) and abs(value) <= float_info.max / max(1, len(vals))
             for value in vals)):
-        return list(_finite_price_sma(tuple(vals), n))
+        return list(_finite_price_sma(tuple(map(str, vals)), n))
     # 前缀只累计可解析的数值; 缺口计数保证其离开窗口后可恢复。
     # Fraction不受调用方Decimal上下文精度影响, 不推断标的或固定报价档位。
     totals, invalid = _decimal_prefix(vals)

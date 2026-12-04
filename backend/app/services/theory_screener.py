@@ -95,15 +95,15 @@ def submit(repo,request,on_submit):
     chunks=[observed[i:i+CHUNK_SIZE] for i in range(0,len(observed),CHUNK_SIZE)]
     ids=[str(i) for i in range(len(chunks))]
     def job(handle):
-        # Verify the captured source identity once, when the run actually
-        # starts: submit() may sit in the queue behind other work, so this
-        # catches updates landed in between. Recomputing it after every
-        # chunk re-stats thousands of daily partition files per chunk and
-        # dominated the scan's bookkeeping; an update landing mid-run is
-        # caught by the next scan's submit-time identity instead, and the
-        # rows published here keep the source_version verified at run start.
+        # Verify before reading, then stage all rows and verify again before
+        # publication. A mid-run revision must never release mixed-version
+        # evidence. Progress is separate from unverified rows.
         if source_identity(repo,asset,cutoff,request.price_basis)!=version:
             raise WorkBusyError("扫描期间行情、复权或停牌凭证发生更新，请重新扫描")
+        staged={}
+        processed=len(absent)
+        total=len(observed)+len(absent)
+        handle.set_progress(processed,total)
         for sid,symbols in zip(ids,chunks,strict=True):
             if handle.cancel_requested():
                 handle.fail("扫描已取消",status_code=409)
@@ -124,8 +124,16 @@ def submit(repo,request,on_submit):
             if handle.cancel_requested():
                 handle.fail("扫描已取消",status_code=409)
                 return
-            handle.complete(sid,{"as_of":cutoff.isoformat(),"total":len(observed)+len(absent),
-                                 "rows":rows,"errors":errors,"absent":absent if sid=="0" else [],"source_version":version})
+            staged[sid]={"as_of":cutoff.isoformat(),"total":total,
+                         "rows":rows,"errors":errors,"absent":absent if sid=="0" else [],"source_version":version}
+            processed+=len(symbols)
+            handle.set_progress(processed,total)
+        if handle.cancel_requested():
+            handle.fail("扫描已取消",status_code=409)
+            return
+        if source_identity(repo,asset,cutoff,request.price_basis)!=version:
+            raise WorkBusyError("扫描期间行情、复权或停牌凭证发生更新，请重新扫描")
+        handle.publish_verified(staged)
     handle=strategy_run_queue.MANAGER.get_or_submit(key,ids,job,reuse_completed_ms=300000,
         source_version=version,on_submit=on_submit)
     return {"task_id":handle.id,"as_of":cutoff.isoformat(),"total":len(observed)+len(absent)}
@@ -137,8 +145,10 @@ def result(repo,task_id):
     if snapshot is None:
         return None
     chunks=list(snapshot["results"].values())
+    progress=snapshot["progress"]
     return {"task_id":task_id,"as_of":chunks[0]["as_of"] if chunks else None,
-            "total":chunks[0]["total"] if chunks else None,
+            "total":chunks[0]["total"] if chunks else progress.get("total"),
+            "processed":progress.get("processed",0),
             "source_version":chunks[0]["source_version"] if chunks else None,
             "rows":[row for chunk in chunks for row in chunk["rows"]],
             "errors":{symbol:error for chunk in chunks for symbol,error in chunk["errors"].items()},

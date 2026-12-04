@@ -4242,7 +4242,7 @@ export const api = {
     request<{task_id:string; as_of:string; total:number}>('/api/screener/theory-screen',{method:'POST',body:JSON.stringify(body)}),
   cancelTheoryScreen: (taskId:string) => request<{cancel_requested:boolean}>(`/api/screener/theory-screen/${encodeURIComponent(taskId)}/cancel`,{method:'POST'}),
   theoryScreenResult: (taskId:string) => request<{
-    task_id:string; as_of:string|null; total:number|null; done:boolean; complete:boolean; error:string|null;
+    task_id:string; as_of:string|null; total:number|null; processed?:number; source_version?:string|null; done:boolean; complete:boolean; error:string|null;
     rows:{symbol:string;period:string;latest_bar:string|null;coverage:string;calendar_prefix_unverified:boolean;quarantined_closed_day_count?:number;f1_count:number;elliott_count:number;cross_status:string|null;chan:number|null;elliott:number|null;gann:number|null}[];
     errors:Record<string,string>;absent:string[]
   }>(`/api/screener/theory-screen/${encodeURIComponent(taskId)}`),

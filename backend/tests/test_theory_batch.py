@@ -132,7 +132,7 @@ def test_batch_isolates_chunk_construction_failure_and_continues(monkeypatch):
         list(analyze_market(repo, symbols, ("day",), now, chunk_size=1))
 
 
-def test_screen_computes_source_identity_once_per_run_not_per_chunk(tmp_path,monkeypatch):
+def test_screen_verifies_source_before_and_after_run_not_per_chunk(tmp_path,monkeypatch):
     from types import SimpleNamespace
     from app.services import theory_screener as screen
     from app.services.strategy_run_queue import StrategyRunManager
@@ -159,9 +159,8 @@ def test_screen_computes_source_identity_once_per_run_not_per_chunk(tmp_path,mon
         if result and result["done"]:break
         time.sleep(.01)
     assert result["complete"]
-    # One identity computation at submit, one verification when the run
-    # starts — independent of the chunk count (was 1 + 1 + 3 before).
-    assert len(calls)==2
+    # Submit, start and atomic release: independent of the chunk count.
+    assert len(calls)==3
 
 
 def test_repository_reuses_unchanged_theory_partitions_and_replaces_revisions(tmp_path, monkeypatch):
@@ -267,3 +266,44 @@ def test_screen_queue_reuses_result_and_isolates_scope(tmp_path,monkeypatch):
     again=screen.submit(repo,screen.TheoryScreenRequest(as_of=now.date(),symbols=["600000.SH","000001.SZ"]),lambda:admitted.append(1))
     assert again==task and admitted==[1]
     assert screen.result(SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path/"other")),task["task_id"]) is None
+
+
+def test_screen_rejects_midrun_revision_without_publishing_rows(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    from app.services import theory_screener as screen, heavy_job_limiter
+    from app.services.strategy_run_queue import StrategyRunManager
+    from threading import Event
+    import time
+    manager=StrategyRunManager()
+    monkeypatch.setattr(heavy_job_limiter,"_memory_admission_ok",lambda:True)
+    monkeypatch.setattr(screen.strategy_run_queue,"MANAGER",manager)
+    now=datetime(2025,1,24,16,tzinfo=ZoneInfo("Asia/Shanghai"))
+    monkeypatch.setattr(screen,"cn_now",lambda:now)
+    version=["before"]
+    reached, resume=Event(),Event()
+    monkeypatch.setattr(screen,"source_identity",lambda *args:version[0])
+    def analyze(repo,symbols,*args,**kwargs):
+        for symbol in symbols:
+            yield symbol,"day",{"symbol":symbol}
+        if symbols[0]=="600064.SH":
+            reached.set()
+            assert resume.wait(5)
+    monkeypatch.setattr(screen,"analyze_market",analyze)
+    monkeypatch.setattr(screen,"screen_row",lambda payload,cutoff:payload)
+    symbols=[f"{600000+i}.SH" for i in range(65)]
+    repo=SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path),
+                         get_backtest_raw_daily=lambda *args,**kw:pl.DataFrame({"symbol":symbols}))
+    task=screen.submit(repo,screen.TheoryScreenRequest(as_of=now.date()),lambda:None)
+    try:
+        assert reached.wait(5)
+        pending=screen.result(repo,task["task_id"])
+        assert pending["processed"]==64 and not pending["rows"] and not pending["done"]
+        version[0]="revised"
+    finally:
+        resume.set()
+    for _ in range(500):
+        result=screen.result(repo,task["task_id"])
+        if result["done"]:break
+        time.sleep(.01)
+    assert result["done"] and not result["complete"] and not result["rows"]
+    assert "发生更新" in result["error"] and result["source_version"] is None

@@ -33,3 +33,13 @@ def test_missing_and_nonfinite_keep_existing_semantics():
     import math
     assert sma_series([1.0, float("inf"), 2.0], 2)[1:] == [float("inf"),float("inf")]
     assert math.isnan(sma_series([1.0,float("nan"),2.0],2)[-1])
+
+
+def test_exact_sma_cache_distinguishes_decimal_text_of_equal_int_and_float():
+    value=1e23
+    integer=int(value)
+    assert value == integer and Fraction(str(value)) != Fraction(str(integer))
+    values_float=[value,-integer]
+    values_int=[integer,-integer]
+    assert sma_series(values_float,2)[-1] == float((Fraction(str(value))-integer)/2)
+    assert sma_series(values_int,2)[-1] == 0.0

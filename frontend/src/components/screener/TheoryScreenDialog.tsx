@@ -26,7 +26,7 @@ export function TheoryScreenDialog({asset,asOf,onClose,onOpen}:{asset:'stock'|'e
     const v=[r.chan,r.elliott,r.gann]
     return r.symbol.includes(search.trim().toUpperCase())&&(filter==='all'||filter==='up'&&v.every(x=>x===1)||filter==='down'&&v.every(x=>x===-1)||filter==='conflict'&&v.includes(1)&&v.includes(-1)||filter==='chan'&&r.chan===1||filter==='elliott'&&r.elliott===1||filter==='gann'&&r.gann===1)
   })
-  const done=(data?.rows.length??0)+Object.keys(data?.errors??{}).length+(data?.absent.length??0)
+  const done=data?.processed??((data?.rows.length??0)+Object.keys(data?.errors??{}).length+(data?.absent.length??0))
   return <Modal onClose={onClose} ariaLabel="三理论选股" panelClassName="w-[94vw] max-w-4xl max-h-[90vh] overflow-y-auto bg-surface border border-border rounded-card shadow-xl">
     <div className="p-4 space-y-4">
       <div className="flex items-center justify-between"><h2 className="text-base font-semibold">三理论选股</h2><button onClick={onClose} className="text-sm text-muted">关闭</button></div>
@@ -40,9 +40,9 @@ export function TheoryScreenDialog({asset,asOf,onClose,onOpen}:{asset:'stock'|'e
       <label className="block text-sm">证券池（留空扫描全市场）<input value={pool} disabled={running} onChange={e=>setPool(e.target.value)} placeholder="600000.SH, 000001.SZ" className="w-full border border-border rounded-btn bg-surface p-2"/></label>
       <button disabled={running} onClick={()=>launch.mutate()} className="px-3 py-2 bg-accent text-white rounded-btn text-sm disabled:opacity-50">{running?'计算中':'开始筛选'}</button>
       {task&&running&&<button disabled={cancel.isPending||cancel.isSuccess} onClick={()=>cancel.mutate()} className="ml-2 px-3 py-2 rounded-btn border border-border text-sm">{cancel.isSuccess?'取消请求已提交':'取消扫描'}</button>}
-      {task&&<div className="text-sm space-y-1"><p>{task.as_of} · 已处理 {done}/{task.total} · {data?.complete?'完成':data?.done?'失败':'计算中'}</p><progress className="w-full" max={task.total} value={done}/></div>}
+      {task&&<div className="text-sm space-y-1"><p>{task.as_of} · 已处理 {done}/{task.total} · {data?.complete?'完成':data?.done?'失败':done===task.total?'核验行情版本':'计算中'}</p><progress className="w-full" max={task.total} value={done}/></div>}
       {(launch.error||query.error||cancel.error||data?.error)&&<p role="alert" className="text-sm text-red-500">{String(launch.error||query.error||cancel.error||data?.error)}</p>}
-      {data&&<>
+      {data?.complete&&<>
         <div className="flex flex-wrap items-center gap-2 text-sm"><select aria-label="筛选条件" value={filter} onChange={e=>{setFilter(e.target.value);setPage(0)}} className="border border-border rounded-btn bg-surface p-2"><option value="up">三理论一致向上</option><option value="down">三理论一致向下</option><option value="conflict">方向冲突</option><option value="chan">缠论向上</option><option value="elliott">波浪向上</option><option value="gann">江恩向上</option><option value="all">全部证据</option></select><input aria-label="搜索证券" value={search} onChange={e=>{setSearch(e.target.value);setPage(0)}} placeholder="搜索代码" className="border border-border rounded-btn bg-surface p-2"/><span className="text-muted">{rows.length} 项 · {Object.keys(data.errors).length} 项数据错误 · {data.absent.length} 项无当日行情</span></div>
         <div className="overflow-x-auto"><table className="w-full text-xs whitespace-nowrap"><thead><tr>{['证券','缠论','波浪','江恩','F1','浪形','最后收盘','覆盖'].map(s=><th key={s} className="text-left p-2">{s}</th>)}</tr></thead><tbody>{rows.slice(page*50,page*50+50).map(r=><tr key={r.symbol} className="border-t border-border"><td className="p-2"><button className="text-accent" onClick={()=>onOpen(r.symbol)}>{r.symbol}</button></td><td>{label(r.chan)}</td><td>{label(r.elliott)}</td><td>{label(r.gann)}</td><td>{r.f1_count}</td><td>{r.elliott_count}</td><td>{r.latest_bar||'—'}</td><td>{r.coverage==='checked'?'已核验':r.coverage==='unverified'?'待核验':'缺档截断'}{r.calendar_prefix_unverified?' / 早期日历待核':''}{r.quarantined_closed_day_count ? ` / 已隔离 ${r.quarantined_closed_day_count} 根休市日 K` : ''}</td></tr>)}</tbody></table></div>
         {!rows.length&&<p className="text-sm text-muted">当前已返回结果中没有符合条件的证券。</p>}
