@@ -4,7 +4,8 @@ import logging
 import sqlite3
 import zlib
 from collections import OrderedDict
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from hashlib import sha256
 from pathlib import Path
 from threading import Lock
@@ -121,7 +122,113 @@ def _decode_checkpoint(blob, digest):
     return value
 
 
+def _ensure_structure_table(connection):
+    connection.execute("CREATE TABLE IF NOT EXISTS structures (key TEXT PRIMARY KEY, payload BLOB NOT NULL, digest TEXT NOT NULL, touched INTEGER NOT NULL, size INTEGER NOT NULL)")
+
+
+# One bounded transaction for both state and result caches; no write lock
+# is held while numerical work is running.
+_WRITE_BATCH = ContextVar("theory_cache_write_batch", default=None)
+_BATCH_MAX_BYTES = 16 * 1024**2
+_BATCH_MAX_ROWS = 64
+
+
+def _persist_cache_rows(root, pending, limits, touches):
+    with closing(_open(root)) as connection:
+        if "structures" in limits:
+            _ensure_structure_table(connection)
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            for table, (count, size) in limits.items():
+                column = {"checkpoints": "data", "structures": "payload"}[table]
+                ensure_cache_budget(connection, table)
+                if table == "structures" and touches:
+                    connection.executemany("UPDATE structures SET touched=max(touched,?) WHERE key=?", touches)
+                connection.executemany(
+                    f"""INSERT INTO {table} VALUES(?,?,?,?,?)
+                    ON CONFLICT(key) DO UPDATE SET {column}=excluded.{column},
+                    digest=excluded.digest,touched=excluded.touched,size=excluded.size""",
+                    (row for (name, _), row in pending.items() if name == table))
+                trim_cache(connection, table, count, size)
+
+
+class _CacheWriteBatch:
+    def __init__(self, root):
+        self.root = root
+        self.rows = {}
+        self.limits = {}
+        self.touches = []
+        self.bytes = 0
+
+    def add(self, table, row, max_count, max_bytes, touches):
+        key = (table, row[0])
+        old = self.rows.get(key)
+        self.bytes += row[-1] - (old[-1] if old else 0)
+        self.rows[key] = row
+        self.limits[table] = (max_count, max_bytes)
+        self.touches.extend(touches)
+        if self.bytes >= _BATCH_MAX_BYTES or len(self.rows) >= _BATCH_MAX_ROWS:
+            self.flush()
+
+    def flush(self):
+        if not self.rows:
+            return
+        try:
+            _persist_cache_rows(self.root, self.rows, self.limits, self.touches)
+        finally:
+            self.rows.clear()
+            self.limits.clear()
+            self.touches.clear()
+            self.bytes = 0
+
+
+def _active_write_batch(root):
+    batch = _WRITE_BATCH.get()
+    return batch if batch is not None and batch.root == Path(root).resolve() else None
+
+
+def pending_cache_row(root, table, key):
+    batch = _active_write_batch(root)
+    row = batch.rows.get((table, key)) if batch is not None else None
+    return (row[1], row[2]) if row is not None else None
+
+
+def store_cache_row(root, table, row, max_count, max_bytes, *, touches=()):
+    batch = _active_write_batch(root)
+    if batch is None:
+        _persist_cache_rows(root, {(table, row[0]): row}, {table: (max_count, max_bytes)}, touches)
+    else:
+        batch.add(table, row, max_count, max_bytes, touches)
+
+
+@contextmanager
+def cache_write_batch(repo):
+    root = getattr(getattr(repo, "store", None), "data_dir", None)
+    if root is None:
+        yield
+        return
+    root = Path(root).resolve()
+    if _active_write_batch(root) is not None:
+        yield
+        return
+    batch = _CacheWriteBatch(root)
+    token = _WRITE_BATCH.set(batch)
+    try:
+        yield
+        try:
+            batch.flush()
+        except _CACHE_ERRORS as exc:
+            from app.services.workload import workload
+            workload.record("theory.structure", "failed")
+            logger.warning("三理论批量状态缓存提交失败: %s", exc)
+    finally:
+        _WRITE_BATCH.reset(token)
+
+
 def _read_checkpoint(root, key):
+    staged = pending_cache_row(root, "checkpoints", key)
+    if staged is not None:
+        return _decode_checkpoint(*staged)
     with closing(_open(root)) as connection:
         row = connection.execute("SELECT data,digest FROM checkpoints WHERE key=?", (key,)).fetchone()
     return _decode_checkpoint(*row) if row is not None else {}
@@ -134,14 +241,8 @@ def _write_checkpoint(root, key, value):
     blob = zlib.compress(raw, level=1)
     if len(blob) > _MAX_ENTRY:
         return
-    with closing(_open(root)) as connection, connection:
-        connection.execute("BEGIN IMMEDIATE")
-        ensure_cache_budget(connection, "checkpoints")
-        connection.execute("""INSERT INTO checkpoints VALUES(?,?,?,?,?)
-            ON CONFLICT(key) DO UPDATE SET data=excluded.data,digest=excluded.digest,
-            touched=excluded.touched,size=excluded.size""",
-            (key, blob, sha256(raw).hexdigest(), time_ns(), len(blob)))
-        trim_cache(connection, "checkpoints", _MAX_COUNT, _MAX_BYTES)
+    store_cache_row(root, "checkpoints", (key, blob, sha256(raw).hexdigest(), time_ns(), len(blob)),
+                    _MAX_COUNT, _MAX_BYTES)
 
 
 def _cooling_down(retry_key):

@@ -14,6 +14,7 @@ from app.repository import RawDailyUnavailable
 from app.services import three_theories as svc
 from app.services.theory_price_basis import TheoryInputError
 from app.services.theory_structure_store import structure_cache_session
+from app.services.theory_checkpoints import cache_write_batch
 
 CHUNK_SIZE = 64
 RAW_SCHEMA = {"date":pl.Date, **{f"raw_{k}":pl.Float64 for k in ("open","high","low","close","volume")}}
@@ -185,9 +186,10 @@ def _init_market_worker(stop):
 def _run_shard(chunk, members, *args):
     # Error identity is data across the process boundary. Arbitrary exception
     # classes need not be pickleable; MemoryError still propagates.
-    return [(s, p, value, None if exc is None else (type(exc).__name__, str(exc)))
-            for s, p, value, exc in _calculate_chunk(
-                chunk, members, *args, cancelled=_WORKER_STOP.is_set)]
+    with cache_write_batch(chunk):
+        return [(s, p, value, None if exc is None else (type(exc).__name__, str(exc)))
+                for s, p, value, exc in _calculate_chunk(
+                    chunk, members, *args, cancelled=_WORKER_STOP.is_set)]
 
 
 def _worker_count(size, requested=None):
@@ -278,11 +280,12 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
                     report(TheoryBatchError(symbol, type(exc).__name__, str(exc)), exc)
                 continue
             if executor is None:
-                for symbol, period, payload, exc in _calculate_chunk(chunk, members, *args, cancelled):
-                    if exc is not None:
-                        report(TheoryBatchError(symbol, type(exc).__name__, str(exc), period=period), exc)
-                    else:
-                        yield symbol, period, payload
+                with cache_write_batch(chunk):
+                    for symbol, period, payload, exc in _calculate_chunk(chunk, members, *args, cancelled):
+                        if exc is not None:
+                            report(TheoryBatchError(symbol, type(exc).__name__, str(exc), period=period), exc)
+                        else:
+                            yield symbol, period, payload
                 continue
             # More shards than workers balance dense and sparse Elliott trees.
             width = max(1, min(4, (len(members) + count - 1) // count))

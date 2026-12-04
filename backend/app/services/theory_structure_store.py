@@ -17,8 +17,7 @@ from pathlib import Path
 from threading import Lock
 from time import monotonic, time_ns
 
-from app.services.theory_checkpoints import _open
-from app.services.theory_cache_budget import ensure_cache_budget, trim_cache
+from app.services.theory_checkpoints import _open, _ensure_structure_table, pending_cache_row, store_cache_row
 from app.services.workload import workload
 
 logger = logging.getLogger(__name__)
@@ -69,7 +68,7 @@ def code_version():
 def _connect(root):
     conn = _open(root)
     try:
-        conn.execute("CREATE TABLE IF NOT EXISTS structures (key TEXT PRIMARY KEY, payload BLOB NOT NULL, digest TEXT NOT NULL, touched INTEGER NOT NULL, size INTEGER NOT NULL)")
+        _ensure_structure_table(conn)
     except BaseException:
         conn.close()
         raise
@@ -116,6 +115,9 @@ def _key(input_digest):
 
 
 def _read(root, key):
+    staged = pending_cache_row(root, "structures", key)
+    if staged is not None:
+        return _decode(*staged)
     path = Path(root) / "research" / "theory-checkpoints.sqlite3"
     if not path.is_file():
         return None
@@ -134,15 +136,8 @@ def _write(root, key, raw):
     blob = zlib.compress(raw, level=3)
     if len(blob) > MAX_BYTES:
         return
-    with closing(_connect(root)) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
-        ensure_cache_budget(conn, "structures")
-        conn.executemany("UPDATE structures SET touched=max(touched,?) WHERE key=?", _take_touches(root))
-        conn.execute("""INSERT INTO structures VALUES(?,?,?,?,?)
-            ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,digest=excluded.digest,
-            touched=excluded.touched,size=excluded.size""",
-            (key,blob,sha256(raw).hexdigest(),time_ns(),len(blob)))
-        trim_cache(conn, "structures", MAX_ENTRIES, MAX_BYTES)
+    store_cache_row(root, "structures", (key, blob, sha256(raw).hexdigest(), time_ns(), len(blob)),
+                    MAX_ENTRIES, MAX_BYTES, touches=_take_touches(root))
 
 
 def read_structure(repo, input_digest, *, full_digest=None, projection=None):
