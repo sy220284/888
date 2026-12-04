@@ -80,3 +80,32 @@ def test_batch_matches_cold_individual_and_one_bulk_read():
     assert {k:screen_row(v,cutoff) for k,v in compact.items()}=={k:screen_row(v,cutoff) for k,v in expected.items()}
     assert all(v["section"]=="screen" and "bars" not in v for v in compact.values())
     _ANALYSIS_WORK.clear();_CHART_WORK.clear()
+
+
+
+def test_screen_queue_reuses_result_and_isolates_scope(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    from app.services import theory_screener as screen
+    from app.services.strategy_run_queue import StrategyRunManager
+    from app.services import heavy_job_limiter
+    import time
+    manager=StrategyRunManager()
+    monkeypatch.setattr(heavy_job_limiter,"_memory_admission_ok",lambda:True)
+    monkeypatch.setattr(screen.strategy_run_queue,"MANAGER",manager)
+    now=datetime(2025,1,24,16,tzinfo=ZoneInfo("Asia/Shanghai"))
+    monkeypatch.setattr(screen,"cn_now",lambda:now)
+    monkeypatch.setattr(screen,"source_identity",lambda *args:"source")
+    monkeypatch.setattr(screen,"analyze_market",lambda *args,**kwargs:iter([("600000.SH","day",{"symbol":"600000.SH"})]))
+    monkeypatch.setattr(screen,"screen_row",lambda payload,cutoff:{"symbol":payload["symbol"]})
+    repo=SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path),get_backtest_raw_daily=lambda *args,**kw:pl.DataFrame({"symbol":["600000.SH"]}))
+    admitted=[]
+    task=screen.submit(repo,screen.TheoryScreenRequest(as_of=now.date(),symbols=["600000.SH","000001.SZ"]),lambda:admitted.append(1))
+    for _ in range(300):
+        result=screen.result(repo,task["task_id"])
+        if result["done"]:break
+        time.sleep(.01)
+    assert result["complete"] and result["rows"]==[{"symbol":"600000.SH"}]
+    assert result["absent"]==["000001.SZ"] and result["total"]==2
+    again=screen.submit(repo,screen.TheoryScreenRequest(as_of=now.date(),symbols=["600000.SH","000001.SZ"]),lambda:admitted.append(1))
+    assert again==task and admitted==[1]
+    assert screen.result(SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path/"other")),task["task_id"]) is None

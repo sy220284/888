@@ -17,8 +17,9 @@ export function TheoryScreenDialog({asset,asOf,onClose,onOpen}:{asset:'stock'|'e
   const [search,setSearch]=useState('')
   const [page,setPage]=useState(0)
   const [task,setTask]=useState<{task_id:string;as_of:string;total:number}|null>(null)
-  const launch=useMutation({mutationFn:()=>api.startTheoryScreen({asset_type:asset,as_of:day||undefined,period,price_basis:basis,bi_standard:standard,symbols:pool.trim()?Array.from(new Set(pool.trim().toUpperCase().split(/[\s,，]+/))):undefined}),onSuccess:value=>{setTask(value);setPage(0)}})
+  const launch=useMutation({mutationFn:()=>api.startTheoryScreen({asset_type:asset,as_of:day||undefined,period,price_basis:basis,bi_standard:standard,symbols:pool.trim()?Array.from(new Set(pool.trim().toUpperCase().split(/[\s,，]+/))):undefined}),onSuccess:value=>{setTask(value);setPage(0);cancel.reset()}})
   const query=useQuery({queryKey:['theory-screen',task?.task_id],queryFn:()=>api.theoryScreenResult(task!.task_id),enabled:!!task,refetchInterval:q=>q.state.data?.done||q.state.error?false:1500})
+  const cancel=useMutation({mutationFn:()=>api.cancelTheoryScreen(task!.task_id)})
   const data=query.data
   const running=launch.isPending||!!task&&!data?.done&&!query.error
   const rows=(data?.rows??[]).filter(r=>{
@@ -31,15 +32,16 @@ export function TheoryScreenDialog({asset,asOf,onClose,onOpen}:{asset:'stock'|'e
       <div className="flex items-center justify-between"><h2 className="text-base font-semibold">三理论选股</h2><button onClick={onClose} className="text-sm text-muted">关闭</button></div>
       <p className="text-xs text-muted">使用本地已收盘行情，全市场范围为该日有原始记录的证券。方向是结构假设，空值表示证据不足。盘中报价不会改变已确认结构。</p>
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm">
-        <label>截面日期<input type="date" value={day} disabled={running} onChange={e=>setDay(e.target.value)} className="w-full border border-border rounded-btn bg-surface p-2"/></label>
+        <label>截面日期（留空取最近收盘）<input type="date" value={day} disabled={running} onChange={e=>setDay(e.target.value)} className="w-full border border-border rounded-btn bg-surface p-2"/></label>
         <label>周期<select value={period} disabled={running} onChange={e=>setPeriod(e.target.value as Period)} className="w-full border border-border rounded-btn bg-surface p-2"><option value="day">日线</option><option value="week">周线</option><option value="month">月线</option></select></label>
         <label>复权<select value={basis} disabled={running} onChange={e=>setBasis(e.target.value as Basis)} className="w-full border border-border rounded-btn bg-surface p-2"><option value="qfq">前复权</option><option value="raw">不复权</option><option value="hfq">后复权</option></select></label>
         <label>成笔标准<select value={standard} disabled={running} onChange={e=>setStandard(e.target.value as Standard)} className="w-full border border-border rounded-btn bg-surface p-2"><option value="81">81课</option><option value="106">106课</option><option value="2007-09-18">新笔</option></select></label>
       </div>
       <label className="block text-sm">证券池（留空扫描全市场）<input value={pool} disabled={running} onChange={e=>setPool(e.target.value)} placeholder="600000.SH, 000001.SZ" className="w-full border border-border rounded-btn bg-surface p-2"/></label>
       <button disabled={running} onClick={()=>launch.mutate()} className="px-3 py-2 bg-accent text-white rounded-btn text-sm disabled:opacity-50">{running?'计算中':'开始筛选'}</button>
+      {task&&running&&<button disabled={cancel.isPending||cancel.isSuccess} onClick={()=>cancel.mutate()} className="ml-2 px-3 py-2 rounded-btn border border-border text-sm">{cancel.isSuccess?'取消请求已提交':'取消扫描'}</button>}
       {task&&<div className="text-sm space-y-1"><p>{task.as_of} · 已处理 {done}/{task.total} · {data?.complete?'完成':data?.done?'失败':'计算中'}</p><progress className="w-full" max={task.total} value={done}/></div>}
-      {(launch.error||query.error||data?.error)&&<p role="alert" className="text-sm text-red-500">{String(launch.error||query.error||data?.error)}</p>}
+      {(launch.error||query.error||cancel.error||data?.error)&&<p role="alert" className="text-sm text-red-500">{String(launch.error||query.error||cancel.error||data?.error)}</p>}
       {data&&<>
         <div className="flex flex-wrap items-center gap-2 text-sm"><select aria-label="筛选条件" value={filter} onChange={e=>{setFilter(e.target.value);setPage(0)}} className="border border-border rounded-btn bg-surface p-2"><option value="up">三理论一致向上</option><option value="down">三理论一致向下</option><option value="conflict">方向冲突</option><option value="chan">缠论向上</option><option value="elliott">波浪向上</option><option value="gann">江恩向上</option><option value="all">全部证据</option></select><input aria-label="搜索证券" value={search} onChange={e=>{setSearch(e.target.value);setPage(0)}} placeholder="搜索代码" className="border border-border rounded-btn bg-surface p-2"/><span className="text-muted">{rows.length} 项 · {Object.keys(data.errors).length} 项数据错误 · {data.absent.length} 项无当日行情</span></div>
         <div className="overflow-x-auto"><table className="w-full text-xs whitespace-nowrap"><thead><tr>{['证券','缠论','波浪','江恩','F1','浪形','最后收盘','覆盖'].map(s=><th key={s} className="text-left p-2">{s}</th>)}</tr></thead><tbody>{rows.slice(page*50,page*50+50).map(r=><tr key={r.symbol} className="border-t border-border"><td className="p-2"><button className="text-accent" onClick={()=>onOpen(r.symbol)}>{r.symbol}</button></td><td>{label(r.chan)}</td><td>{label(r.elliott)}</td><td>{label(r.gann)}</td><td>{r.f1_count}</td><td>{r.elliott_count}</td><td>{r.latest_bar||'—'}</td><td>{r.coverage==='checked'?'已核验':r.coverage==='unverified'?'待核验':'缺档截断'}{r.calendar_prefix_unverified?' / 早期日历待核':''}</td></tr>)}</tbody></table></div>

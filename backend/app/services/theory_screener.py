@@ -99,10 +99,16 @@ def submit(repo,request,on_submit):
                 raise WorkBusyError("扫描期间行情、复权或停牌凭证发生更新，请重新扫描")
         check()
         for sid,symbols in zip(ids,chunks,strict=True):
+            if handle.cancel_requested():
+                handle.fail("扫描已取消",status_code=409)
+                return
             errors={}
             rows=[screen_row(payload,cutoff) for _,_,payload in analyze_market(
                 repo,symbols,(request.period,),now,cutoff,price_basis=request.price_basis,
-                bi_standard=request.bi_standard,on_error=lambda s,e:errors.__setitem__(s,e),screen_only=True)]
+                bi_standard=request.bi_standard,on_error=lambda s,e:errors.__setitem__(s,e),screen_only=True,cancelled=handle.cancel_requested)]
+            if handle.cancel_requested():
+                handle.fail("扫描已取消",status_code=409)
+                return
             # Publish only after verifying the captured input version.
             check()
             handle.complete(sid,{"as_of":cutoff.isoformat(),"total":len(observed)+len(absent),
@@ -125,3 +131,9 @@ def result(repo,task_id):
             "absent":[symbol for chunk in chunks for symbol in chunk["absent"]],
             "complete":snapshot["done"] and not snapshot["error"],
             "done":snapshot["done"],"error":snapshot["error"]}
+
+
+
+def cancel(repo,task_id):
+    root=str(Path(repo.store.data_dir).resolve())
+    return strategy_run_queue.MANAGER.cancel_scoped(task_id,("theory-screen",root))

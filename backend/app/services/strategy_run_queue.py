@@ -96,6 +96,13 @@ class StrategyRunHandle:
         self._error: str | None = None
         self._error_status = 500
         self._done = False
+        self._cancel = threading.Event()
+
+    def cancel_requested(self):
+        return self._cancel.is_set()
+
+    def request_cancel(self):
+        self._cancel.set()
 
     def complete(self, sid: str, payload: dict) -> None:
         with self._lock:
@@ -248,6 +255,14 @@ class StrategyRunManager:
             self._retire_if_done(handle)
             raise WorkBusyError("无法启动策略计算，请稍后重试") from exc
         return handle
+
+    def cancel_scoped(self, task_id: str, prefix: tuple) -> bool:
+        with self._lock:
+            handle=next((h for h in self._handles.values() if h.id==task_id and h.key[:len(prefix)]==prefix),None)
+        if handle is None:
+            return False
+        handle.request_cancel()
+        return True
 
     def scoped_snapshot(self, task_id: str, prefix: tuple) -> dict | None:
         """Return the full result only to the corresponding task family/data root."""

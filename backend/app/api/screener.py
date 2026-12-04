@@ -490,6 +490,13 @@ def run_theory_screen(req: TheoryScreenRequest, request: Request):
         raise HTTPException(status_code=400,detail=str(exc)) from exc
 
 
+@router.post("/theory-screen/{task_id}/cancel")
+def cancel_theory_screen(task_id: str, request: Request):
+    if not theory_screener.cancel(request.app.state.repo,task_id):
+        raise HTTPException(status_code=409,detail="任务已完成或不存在")
+    return {"cancel_requested":True}
+
+
 @router.get("/theory-screen/{task_id}")
 def theory_screen_result(task_id: str, request: Request):
     result=theory_screener.result(request.app.state.repo,task_id)
