@@ -3,10 +3,6 @@ from hashlib import sha256
 import json
 from math import isfinite, prod
 
-import polars as pl
-
-from app.indicators.pipeline import _apply_adj_factor
-
 OHLC = ("open", "high", "low", "close")
 
 
@@ -41,12 +37,32 @@ def project_prices(rows, events, symbol, cutoff, mode):
     total = prod(unique.values())
     if not isfinite(total) or total <= 0:
         raise TheoryInputError("累计复权因子超出数值范围")
-    # Reuse 888's existing projection; all events are already validated and cut off.
-    frame = pl.DataFrame([{**row, "symbol": symbol} for row in rows])
-    adjusted = _apply_adj_factor(frame, pl.DataFrame(records))
-    if mode == "hfq":
-        adjusted = adjusted.with_columns([pl.col(key) * total for key in OHLC])
-    result = adjusted.select("date", *OHLC, "volume").to_dicts()
-    if any(not isfinite(row[key]) or row[key] <= 0 for row in result for key in OHLC):
-        raise TheoryInputError("复权价格超出有效范围")
+    # Single-security specialization of pipeline._apply_adj_factor:
+    # sorted float64 cumulative product, backward event join and the exact
+    # same multiplication order. Avoid constructing and joining three
+    # temporary tables for each chart observation.
+    cumulative = 1.0
+    effective = []
+    for record in records:
+        cumulative *= float(record["ex_factor"])
+        if not isfinite(cumulative) or cumulative <= 0:
+            raise TheoryInputError("累计复权因子超出数值范围")
+        effective.append((record["trade_date"], cumulative))
+    final_factor = cumulative
+    current, cursor = 1.0, 0
+    result = []
+    for row in sorted(rows, key=lambda value: value["date"]):
+        day = row["date"]
+        while cursor < len(effective) and effective[cursor][0] <= day:
+            current = effective[cursor][1]
+            cursor += 1
+        ratio = current / final_factor
+        prices = {key: float(row[key]) * ratio for key in OHLC}
+        # Preserve the established HFQ arithmetic, including the input-order
+        # factor product used by the general engine.
+        if mode == "hfq":
+            prices = {key: value * total for key, value in prices.items()}
+        if any(not isfinite(value) or value <= 0 for value in prices.values()):
+            raise TheoryInputError("复权价格超出有效范围")
+        result.append({"date": day, **prices, "volume": row["volume"]})
     return result, meta

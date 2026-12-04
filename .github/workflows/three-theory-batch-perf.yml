@@ -10,6 +10,11 @@ on:
       - backend/chan/**
       - backend/app/indicators/elliott_grammar.py
       - backend/app/services/three_theories.py
+      - backend/app/services/theory_price_basis.py
+      - backend/app/services/theory_batch.py
+      - backend/app/services/theory_screener.py
+      - backend/app/services/theory_checkpoints.py
+      - backend/app/services/theory_structure_store.py
       - backend/app/indicators/elliott_grammar.py
       - .github/workflows/three-theory-batch-perf.yml
   workflow_dispatch:
@@ -67,7 +72,7 @@ jobs:
             /tmp/current.json
       - name: 单机首次查询、次日更新与收盘选股
         env:
-          ENFORCE_TARGETS: ${{ inputs.enforce_targets || contains(github.event.head_commit.message, '[perf-release-gate]') }}
+          ENFORCE_TARGETS: ${{ github.event_name == 'push' || inputs.enforce_targets }}
         if: matrix.shard == 'native'
         working-directory: backend
         run: |

@@ -46,3 +46,33 @@ def test_adjustment_requires_a_record_effective_by_the_cutoff():
     result, evidence = project_prices(rows, [{"trade_date": day, "ex_factor": 1.}], "600000.SH", day, "qfq")
     assert result == rows
     assert evidence["events"] == 1
+
+
+@pytest.mark.parametrize("mode", ["qfq","hfq"])
+def test_linear_projection_matches_existing_pipeline_bit_for_bit(mode):
+    import polars as pl
+    from math import prod
+    from random import Random
+    from app.indicators.pipeline import _apply_adj_factor
+    rng=Random(221204)
+    origin=date(2000,1,1)
+    symbol="600000.SH"
+    days=[origin+timedelta(days=i) for i in range(2000)]
+    rows=[]
+    for day in days:
+        price=rng.uniform(1,200)
+        rows.append({"date":day,"open":price,"high":price*1.02,"low":price*.98,
+                     "close":price*1.005,"volume":rng.randrange(100000)})
+    events=[{"trade_date":origin-timedelta(days=2),"ex_factor":1.00003}]
+    events.extend({"trade_date":d,"ex_factor":rng.uniform(.92,1.15)} for d in days[::31])
+    rng.shuffle(events)
+    rng.shuffle(rows)
+    records=[{"symbol":symbol,**row} for row in events]
+    old=_apply_adj_factor(pl.DataFrame([{**row,"symbol":symbol} for row in rows]),pl.DataFrame(records))
+    fields=("open","high","low","close")
+    if mode=="hfq":
+        total=prod(row["ex_factor"] for row in events)
+        old=old.with_columns([pl.col(key)*total for key in fields])
+    expected=old.select("date",*fields,"volume").to_dicts()
+    actual,_=project_prices(rows,events,symbol,days[-1],mode)
+    assert actual==expected
