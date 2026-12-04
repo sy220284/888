@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, time
+from datetime import date, datetime, time
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -89,7 +89,7 @@ def create(request: Request, body: ObservationRequest):
         due = None
     if due is None:
         raise HTTPException(409, "本地交易日历未覆盖验证日期")
-    if now.date() > due or (now.date() == due and now.time() >= time(15)):
+    if not body.theory_draft and (now.date() > due or (now.date() == due and now.time() >= time(15))):
         raise HTTPException(409, "验证日已收盘，请更新行情后再建立观察")
     close = research.read_prices(repo, [body.symbol], body.as_of, body.as_of).get((body.symbol, body.as_of))
     if close is None:
@@ -97,8 +97,6 @@ def create(request: Request, body: ObservationRequest):
     item = {**body.model_dump(mode="json", exclude={"theory_draft"}), "note": body.note.strip(),
             "due": due.isoformat(), "anchor_close": close}
     if body.theory_draft:
-        if now.date() == due and now.time() >= time(9, 15):
-            raise HTTPException(409, "验证交易日已进入竞价，当前候选不能登记为盘前观察")
         if body.as_of != research.expected_day(now):
             raise HTTPException(409, "只有最近一个已收盘、数据完整的交易日可以生成理论观察")
         from app.services.engine_jobs.theory_scan import algorithm_digest
@@ -131,6 +129,9 @@ def create(request: Request, body: ObservationRequest):
         item["evidence"] = {"algorithm_sha256": algorithm_digest(), "theory": draft.theory, "period": draft.period,
                             "candidate": candidate, "provenance": proof, "basis": "raw"}
     try:
+        if body.theory_draft:
+            return research.save(repo.store.data_dir, item, admission_clock=cn_now,
+                                 admission_deadline=datetime.combine(due,time(9,15),now.tzinfo))
         return research.save(repo.store.data_dir, item, created_at=now)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc

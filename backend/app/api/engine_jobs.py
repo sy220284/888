@@ -157,7 +157,7 @@ def retry(request: Request, job_id: str):
 @router.get("/{job_id}/reports/{node_id}")
 def report(request: Request, job_id: str, node_id: str):
     store = manager(request).store
-    return invoke(lambda: read_published_report(store, job_id, node_id).model_dump(mode="json"))
+    return invoke(lambda: read_published_report(store, job_id, node_id, indexed_only=True).model_dump(mode="json"))
 
 
 @router.post("/{job_id}/reports/{node_id}/theory-field")
@@ -193,7 +193,7 @@ def result_zip(request: Request, job_id: str, node_id: str):
 
     def download():
         store = manager(request).store
-        published = read_published_report(store, job_id, node_id)
+        published = read_published_report(store, job_id, node_id, indexed_only=True)
         stream, size = prepare_result_zip(store, published)
         return _ResultDownload(stream, size, f"tivelo-result-{published.execution.identity}.zip")
 

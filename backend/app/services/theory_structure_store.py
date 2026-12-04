@@ -10,10 +10,12 @@ import logging
 import sqlite3
 import zlib
 from contextlib import closing
+from collections import OrderedDict
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
-from time import time_ns
+from threading import Lock
+from time import monotonic, time_ns
 
 from app.services.theory_checkpoints import _open
 from app.services.workload import workload
@@ -22,6 +24,39 @@ logger = logging.getLogger(__name__)
 MAX_RAW = 4 * 1024**2
 MAX_BYTES = 512 * 1024**2
 MAX_ENTRIES = 20000
+_touch_lock = Lock()
+_touches = OrderedDict()
+_write_retry = OrderedDict()
+
+
+def _record_hit(root, key):
+    with _touch_lock:
+        entry = (root, key)
+        _touches[entry] = time_ns()
+        _touches.move_to_end(entry)
+        if len(_touches) > 4096:
+            _touches.popitem(last=False)
+
+
+def _take_touches(root):
+    with _touch_lock:
+        entries = [(entry, stamp) for entry, stamp in _touches.items() if entry[0] == root][:128]
+        for entry, _ in entries:
+            del _touches[entry]
+    return [(stamp, entry[1]) for entry, stamp in entries]
+
+
+def _writes_available(root):
+    with _touch_lock:
+        return monotonic() >= _write_retry.get(root, 0)
+
+
+def _defer_writes(root):
+    with _touch_lock:
+        _write_retry[root] = monotonic() + 5
+        _write_retry.move_to_end(root)
+        if len(_write_retry) > 128:
+            _write_retry.popitem(last=False)
 
 
 @lru_cache(maxsize=1)
@@ -59,14 +94,18 @@ def _key(input_digest):
 
 
 def _read(root, key):
-    with closing(_connect(root)) as conn:
-        row = conn.execute("SELECT payload,digest FROM structures WHERE key=?", (key,)).fetchone()
-        if row is None:
-            return None
-        value = _decode(*row)
-        with conn:
-            conn.execute("UPDATE structures SET touched=? WHERE key=?", (time_ns(),key))
-        return value
+    path = Path(root) / "research" / "theory-checkpoints.sqlite3"
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=0)) as conn:
+        try:
+            row = conn.execute("SELECT payload,digest FROM structures WHERE key=?", (key,)).fetchone()
+        except sqlite3.OperationalError as exc:
+            # The shared DB can contain only the older F1 table.
+            if getattr(exc,"sqlite_errorcode",None) == sqlite3.SQLITE_ERROR and str(exc) == "no such table: structures":
+                return None
+            raise
+    return _decode(*row) if row else None
 
 
 def _write(root, key, raw):
@@ -75,6 +114,7 @@ def _write(root, key, raw):
         return
     with closing(_connect(root)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
+        conn.executemany("UPDATE structures SET touched=max(touched,?) WHERE key=?", _take_touches(root))
         conn.execute("INSERT OR REPLACE INTO structures VALUES(?,?,?,?,?)",
                      (key,blob,sha256(raw).hexdigest(),time_ns(),len(blob)))
         count, size = conn.execute("SELECT count(*), coalesce(sum(size),0) FROM structures").fetchone()
@@ -92,10 +132,17 @@ def cached_structure(repo, input_digest, calculate):
     root = getattr(getattr(repo,"store",None),"data_dir",None)
     if root is None:
         return calculate()
-    key = _key(input_digest)
+    root = Path(root).resolve()
+    try:
+        key = _key(input_digest)
+    except (OSError, ValueError, ImportError) as exc:
+        workload.record("theory.structure","failed")
+        logger.warning("三理论缓存版本不可用，使用纯计算: %s",type(exc).__name__)
+        return calculate()
     try:
         value = _read(root,key)
         if value is not None:
+            _record_hit(root, key)
             workload.record("theory.structure","cache_hit")
             return value
     except (OSError,sqlite3.Error,ValueError,zlib.error) as exc:
@@ -105,11 +152,12 @@ def cached_structure(repo, input_digest, calculate):
     # The persisted result is the same JSON contract the API and scan publish.
     raw = json.dumps(value,ensure_ascii=False,sort_keys=True,allow_nan=False,
                      separators=(",",":")).encode()
-    if len(raw) <= MAX_RAW:
+    if len(raw) <= MAX_RAW and _writes_available(root):
         try:
             _write(root,key,raw)
             workload.record("theory.structure","completed")
         except (OSError,sqlite3.Error) as exc:
+            _defer_writes(root)
             workload.record("theory.structure","failed")
             logger.warning("三理论结构缓存写入失败 %s: %s",key[:12],exc)
     return json.loads(raw)

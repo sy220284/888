@@ -139,7 +139,7 @@ def publish_document(store, path, value, observer):
     atomic_write_text(path, payload.decode("utf-8"), durable=True)
 
 
-def inspect_attempt(store, plan, node_id, attempt):
+def inspect_attempt(store, plan, node_id, attempt, *, indexed_only=False):
     """Bounded metadata/hash inspection in the parent; no DataFrame materialization."""
     role, locked, parents = stages(plan)[node_id]
     from .preparation import ROLES, inspect_node
@@ -155,6 +155,8 @@ def inspect_attempt(store, plan, node_id, attempt):
         if (contents.snapshot_id,contents.bundle_id,contents.algorithm_sha256,contents.request)!=(locked.snapshot_id,locked.bundle_id,locked.theory_code_sha256,locked.request.theory):
             raise JobError("DATA_CONFLICT","三理论研究制品不属于该输入")
         for f in contents.files:
+            if indexed_only and contents.index_version and f.path.startswith("evidence/"):
+                continue
             path=store.path(output.relative_to(store.root).as_posix(),f.path)
             if path.stat().st_size!=f.size_bytes or hashlib.sha256(read_document(path,4*1024**2)).hexdigest()!=f.sha256:
                 raise JobError("ARTIFACT_CORRUPT","三理论证据与摘要不一致")
@@ -214,17 +216,17 @@ def inspect_attempt(store, plan, node_id, attempt):
     )
 
 
-def verify_completed(store, plan, node_id):
+def verify_completed(store, plan, node_id, *, indexed_only=False):
     node = store.get(plan.plan_id)["nodes"][node_id]
     if node["status"] != "succeeded" or not node["attempts"]:
         raise JobError("STATE_CONFLICT", "上游节点未完成")
-    actual = inspect_attempt(store, plan, node_id, node["attempts"][-1])
+    actual = inspect_attempt(store, plan, node_id, node["attempts"][-1], indexed_only=indexed_only)
     if actual.model_dump(mode="json") != node["artifact"]:
         raise JobError("ARTIFACT_CORRUPT", "已完成的上游制品已改变")
     return actual
 
 
-def read_published_report(store, job_id, node_id):
+def read_published_report(store, job_id, node_id, *, indexed_only=False):
     plan = store.plan(job_id)
     if node_id not in {item.request.node_id for item in plan.inputs if not item.request.capture}:
         raise JobError("NOT_FOUND", "研究节点不存在")
@@ -233,7 +235,7 @@ def read_published_report(store, job_id, node_id):
     if fingerprint(report) != archive.identity:
         raise JobError("ARTIFACT_CORRUPT", "已发布的研究报告已改变")
     if report.execution.kind == "theory_scan":
-        execution = verify_completed(store,plan,node_id+".execute")
+        execution = verify_completed(store,plan,node_id+".execute",indexed_only=indexed_only)
         if execution != report.execution:
             raise JobError("ARTIFACT_CORRUPT","三理论报告与执行摘要不一致")
     return report

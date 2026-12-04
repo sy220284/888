@@ -26,7 +26,8 @@ class Archive:
     def instruments(self, query):
         assert query.effective_at == query.as_of
         return [SimpleNamespace(instrument_id="sec-a", display_symbol="600000", venue_id="XSHG",
-                                asset_class="equity", quote_currency="CNY")]
+                                asset_class="equity", quote_currency="CNY", market_id="cn.equity",
+                                timezone="Asia/Shanghai", calendar_id="cn.equity.xshg.regular-auction")]
 
     def iter_bars(self, query):
         return ()
@@ -104,8 +105,9 @@ def test_theory_observation_verifies_identity_and_rejects_opening_auction(tmp_pa
     assert saved["created_at"] == clock.isoformat()
     assert routes.create(request, body)["id"] == saved["id"]
     clock = clock.replace(minute=15)
+    assert routes.create(request, body)["id"] == saved["id"]
     with pytest.raises(HTTPException) as too_late:
-        routes.create(request, body)
+        routes.create(request, body.model_copy(update={"note":"new"}))
     assert too_late.value.status_code == 409
     assert routes.create(request, routes.ObservationRequest(**base))["id"] != saved["id"]
 
@@ -121,3 +123,59 @@ def test_benchmark_rejects_different_observation_grid_even_with_same_totals(tmp_
     new.write_text(json.dumps({**core, "attempted_grid_sha256": "b"*64}))
     with pytest.raises(ValueError, match="attempted observation grid"):
         compare(SimpleNamespace(baseline=old, current=new, output=tmp_path/"delta.json"))
+
+
+def test_observation_checks_clock_after_transaction_lock(tmp_path):
+    from datetime import datetime
+    from app.market_time import CN_TZ
+    from app.services import today_research as research
+    due = date(2026, 8, 21)
+    before = datetime(2026, 8, 21, 9, 14, 59, tzinfo=CN_TZ)
+    after = before.replace(minute=15, second=1)
+    item = {"symbol":"600000.SH", "due":str(due),"kind":"theory_close_before_open_v1"}
+    with pytest.raises(ValueError,match="竞价"):
+        research.save(tmp_path,item,created_at=before,admission_clock=lambda:after,
+                      admission_deadline=before.replace(minute=15,second=0))
+    assert research.list_items(tmp_path)==[]
+    first=research.save(tmp_path,item,admission_clock=lambda:before,
+                        admission_deadline=before.replace(minute=15,second=0))
+    assert first["created_at"]==before.isoformat()
+    assert research.save(tmp_path,item,admission_clock=lambda:after,
+                         admission_deadline=before.replace(minute=15,second=0))==first
+
+
+
+def test_snapshot_rejects_wrong_calendar(monkeypatch):
+    original=Archive.instruments
+    def mismatch(self,query):
+        records=original(self,query)
+        records[0].calendar_id="different.calendar"
+        return records
+    monkeypatch.setattr(Archive,"instruments",mismatch)
+    spec=TheoryScan.model_validate({"instruments":[{"instrument_id":"sec-a","symbol":"600000.SH"}],
+                                    "cutoffs":["2026-08-21"]})
+    with pytest.raises(JobError,match="交易日历"):
+        SnapshotTheoryRepo(Archive(),spec,date(2026,8,21))
+
+
+def test_partial_snapshot_factors_stay_research_only():
+    from datetime import datetime
+    from decimal import Decimal
+    from app.market_time import CN_TZ
+    close=datetime(2026,8,21,15,tzinfo=CN_TZ)
+    inst="sec-a"
+    class Partial(Archive):
+        datasets=()
+        def actions(self, query):
+            return ()
+        def factors(self, query):
+            return [SimpleNamespace(instrument_id=inst,effective_at=close.replace(hour=0),
+              definition_id="events",baseline_id="base",factor_kind="event_ratio",value=Decimal("1"))]
+        def iter_bars(self,query):
+            return [SimpleNamespace(instrument_id=inst,trading_date=close.date(),bar_end=close,
+                quote_currency="CNY",quantity_unit="share",open=10,high=11,low=9,close=10,volume=10)]
+    spec=TheoryScan.model_validate({"instruments":[{"instrument_id":inst,"symbol":"600000.SH"}],
+                                    "cutoffs":["2026-08-21"],"price_basis":"qfq"})
+    adapter=SnapshotTheoryRepo(Partial(),spec,close.date())
+    assert len(adapter.events["600000.SH"])==1
+    assert "factor_coverage_unverified" in adapter.proof["600000.SH"]

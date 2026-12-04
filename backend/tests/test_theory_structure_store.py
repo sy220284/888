@@ -69,3 +69,14 @@ def test_period_batch_and_persistent_results(tmp_path,monkeypatch):
     revised=analyze_three_theories(repo,"600000.SH","day",now,cutoff)
     assert revised["provenance"]["raw_daily_sha256"]!=result["day"]["provenance"]["raw_daily_sha256"]
     _ANALYSIS_WORK.clear()
+
+
+def test_structure_hit_survives_writer_lock(tmp_path,monkeypatch):
+    repo=SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    monkeypatch.setattr(cache,"code_version",lambda:"lock-test")
+    assert cache.cached_structure(repo,"key",lambda:{"hit":1})=={"hit":1}
+    def unexpected():
+        pytest.fail("valid persistent cache hit must not require a write lock")
+    with sqlite3.connect(tmp_path/"research"/"theory-checkpoints.sqlite3") as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        assert cache.cached_structure(repo,"key",unexpected)=={"hit":1}

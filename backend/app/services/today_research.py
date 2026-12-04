@@ -6,6 +6,7 @@ import math
 import sqlite3
 import uuid
 from contextlib import closing
+from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -138,7 +139,13 @@ def list_items(root: Path) -> list[dict]:
                 )]
 
 
-def save(root: Path, item: dict, *, created_at: datetime | None = None) -> dict:
+def save(
+    root: Path, item: dict, *, created_at: datetime | None = None,
+    admission_clock: Callable[[], datetime] | None = None,
+    admission_deadline: datetime | None = None,
+) -> dict:
+    if (admission_clock is None) != (admission_deadline is None):
+        raise ValueError("观察截止时间和校验时钟必须同时提供")
     payload = json.dumps(item, sort_keys=True, ensure_ascii=False, allow_nan=False)
     with closing(_connect(root)) as conn, conn:
         _created_column(conn)
@@ -149,6 +156,10 @@ def save(root: Path, item: dict, *, created_at: datetime | None = None) -> dict:
         if conn.execute("SELECT count(*) FROM observations").fetchone()[0] >= MAX_ITEMS:
             raise ValueError("跟踪已达上限，请先清理一条旧记录")
         key = uuid.uuid4().hex
+        if admission_clock is not None:
+            created_at = admission_clock()
+            if created_at >= admission_deadline:
+                raise ValueError("验证交易日已进入竞价，当前候选不能登记为盘前观察")
         stamp = created_at.isoformat() if created_at is not None else None
         conn.execute("INSERT INTO observations (id,payload,created_at) VALUES (?,?,?)", (key, payload, stamp))
         return {"id": key, **item, **({"created_at": stamp} if stamp else {})}

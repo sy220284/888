@@ -50,9 +50,15 @@ class TheoryScanContents(Contract):
     observations: int
     index_version: Literal["theory-structures-v1"] | None = Field(default=None,exclude_if=lambda v:v is None)
 
+    strategy_eligible_rows: tuple[int,...] | None = Field(default=None,exclude_if=lambda v:v is None)
+
     @model_validator(mode="after")
     def complete(self) -> Self:
         total=len(self.request.instruments)*len(self.request.cutoffs)*len(self.request.periods)
+        if self.strategy_eligible_rows is not None and (not self.index_version or
+                tuple(sorted(set(self.strategy_eligible_rows))) != self.strategy_eligible_rows or
+                any(i < 0 or i >= total for i in self.strategy_eligible_rows)):
+            raise ValueError("策略证据行号无效")
         expected={"summary.json",*(f"evidence/{i:06d}.json" for i in range(total))}
         if self.index_version:
             expected.add("structures.parquet")

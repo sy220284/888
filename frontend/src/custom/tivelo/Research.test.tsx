@@ -1036,3 +1036,25 @@ test('three-theory report filters structural evidence without showing financial 
   expect(host.textContent).not.toContain('600001.SH')
   expect(host.textContent).not.toContain('区间收益率')
 })
+
+
+test('verified theory report publishes a strategy field with the delayed daily execution template', async () => {
+  const publish = vi.spyOn(api, 'publishTheoryField').mockResolvedValue({
+    dataset:{dataset_id:'theory.data',version_id:'immutable'}, field_reference:{dataset_id:'theory.data',field_sha256:'proof'},
+    formula_operand:{alias:'ext_day_chan_selected_direction'}, observations:2, non_null:1, withheld:1,
+    execution_policy:{fill_at:'next_open',minimum_delay_seconds:2100},
+    availability:'15:35 Asia/Shanghai; next local midnight expiry',scope:'research',archive_id:'fixed',
+  })
+  await render(<Report report={{...report('theory','research.report'),
+    execution:{kind:'theory_scan',identity:'verified-report',path:'output'},
+    summary:{kind:'theory_scan',knowledge:'historical_versions',rows:[
+      {period:'day',asset:'etf',symbol:'510300.SH',strategy_evidence_eligible:true},
+      {period:'day',asset:'index',symbol:'000001.SH',strategy_evidence_eligible:true},
+    ]},
+  }} />)
+  expect(Array.from(host.querySelectorAll('option')).map(o => o.value)).not.toContain('index')
+  await click('发布到数据引擎')
+  expect(publish).toHaveBeenCalledWith('theory','research',{period:'day',theory:'chan',asset:'etf'})
+  expect(host.textContent).toContain('"decision_delay_seconds": 2100')
+  expect(host.textContent).toContain('1 个因证据不足保留为空')
+})

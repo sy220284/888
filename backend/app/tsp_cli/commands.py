@@ -154,6 +154,8 @@ add("research", "jobs", "GET", "/api/engine-jobs", "研究任务")
 add("research", "show", "GET", "/api/engine-jobs/{job_id}", "研究状态", ("job_id", "path"))
 add("research", "cancel", "POST", "/api/engine-jobs/{job_id}/cancel", "取消研究任务", ("job_id", "path"))
 add("research", "retry", "POST", "/api/engine-jobs/{job_id}/retry", "重试研究任务", ("job_id", "path"))
+add("research", "publish-theory-field", "POST", "/api/engine-jobs/{job_id}/reports/{node_id}/theory-field",
+    "发布已核验三理论策略字段", ("job_id", "path"), ("node_id", "path"), ("period", "body"), ("theory", "body"))
 add("research", "export", "GET", "/api/engine-jobs/{job_id}/results/{node_id}.zip", "导出结果", ("job_id", "path"), ("node_id", "path"))
 add("ai", "status", "GET", "/api/custom/assistant/status", "AI 助手状态")
 add("ai", "suggests", "GET", "/api/custom/assistant/suggests", "AI 快捷任务")

@@ -1514,7 +1514,7 @@ def build(*, parameters_json, dependencies):
     assert failure["nodes"]["tape.execute"]["artifact"] is None
     assert failure["nodes"]["tape.report"]["artifact"] is None
 
-def test_native_theory_scan_uses_snapshot_and_verified_export(make_manager):
+def test_native_theory_scan_uses_snapshot_and_verified_export(make_manager,capsys,monkeypatch):
     from app.services.engine_jobs.artifacts import read_published_report
     from app.services.engine_jobs.result_export import prepare_result_zip
     from zipfile import ZipFile
@@ -1545,8 +1545,35 @@ def test_native_theory_scan_uses_snapshot_and_verified_export(make_manager):
     from app.services.engine_jobs.theory_fields import TheoryFieldRequest, publish_theory_field
     from tivelo_data import DataEngine
     from tivelo_contracts.extension_fields import ExtensionQuery
-    field=publish_theory_field(manager.store,job_id,"theory",TheoryFieldRequest(period="day",theory="chan"))
+    import httpx
+    from app.tsp_cli.__main__ import dispatch, parser
+    app=FastAPI()
+    app.include_router(router)
+    app.state.engine_job_manager=manager
+    from fastapi.responses import JSONResponse
+    monkeypatch.delenv("TSP_TOKEN",raising=False)
+    monkeypatch.setattr("app.tsp_cli.client.password",lambda:"isolated-test")
+    @app.get("/api/auth/status")
+    def auth_status():
+        return {"configured":True}
+    @app.post("/api/auth/login")
+    def login():
+        reply=JSONResponse({"authenticated":True})
+        reply.set_cookie("tf_session","isolated-test")
+        return reply
+    cli=parser().parse_args(["--session","--format","json","research","publish-theory-field",
+                            job_id,"theory","day","chan","--yes"])
+    with TestClient(app) as client:
+        def relay(req):
+            return client.request(req.method, req.url.raw_path.decode(),
+                                  headers=dict(req.headers),content=req.read())
+        capsys.readouterr()
+        assert dispatch(cli,transport=httpx.MockTransport(relay))==0
+        field=json.loads(capsys.readouterr().out)
     assert field["observations"]==1
+    assert field["withheld"]==0 and field["execution_policy"]["minimum_delay_seconds"]==2100
+    with pytest.raises(JobError,match="指数"):
+        publish_theory_field(manager.store,job_id,"theory",TheoryFieldRequest(period="day",theory="chan",asset="index"))
     engine=DataEngine(manager.store.path("data"))
     snapshot=engine.create_snapshot((field["dataset"]["version_id"],))
     with engine.open_reader(snapshot.snapshot_id) as reader:
@@ -1556,7 +1583,11 @@ def test_native_theory_scan_uses_snapshot_and_verified_export(make_manager):
         assert not values("2025-01-06T07:34:59Z")
         assert len(values("2025-01-06T07:35:00Z"))==1
     path=manager.store.path(report.execution.path,"evidence/000000.json")
-    path.write_bytes(path.read_bytes()+b" ")
+    original=path.read_bytes()
+    path.write_bytes(original[:-1]+b" ")
+    assert read_published_report(manager.store,job_id,"theory",indexed_only=True)==report
+    with pytest.raises(JobError,match="摘要"):
+        prepare_result_zip(manager.store,report)
     with pytest.raises(JobError,match="摘要"):
         read_published_report(manager.store,job_id,"theory")
 
@@ -1649,6 +1680,10 @@ def test_theory_native_field_drives_delayed_next_open_backtest(make_manager,seed
     backtest=JobRequest.model_validate({"idempotency_key":"theory-field-fill","nodes":[{
         "node_id":"daily","prepare":{"versions":sorted(versions,key=lambda v:v["dataset_id"]),
         "definition":"theory-fill-strategy","run":run}}]})
+    default_clock=backtest.model_dump(mode="json")
+    default_clock["nodes"][0]["prepare"]["run"]["execution"]["decision_delay_seconds"]=0
+    with pytest.raises(JobError,match="15:35"):
+        manager.preview(JobRequest.model_validate(default_clock))
     job=manager.submit(backtest)["job_id"]
     state=drain(manager,job,maximum=64)
     assert state["status"]=="succeeded",json.dumps(state,ensure_ascii=False,indent=2)

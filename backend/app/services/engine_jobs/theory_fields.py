@@ -4,21 +4,19 @@ The source records are derived from historical-version input, with modeled
 closed-session observation time, actual ingestion time, and explicit expiry.
 Missing evidence stays null; this is a formula operand, not a trade order.
 """
-import json
 from datetime import datetime, time, timedelta
-from hashlib import sha256
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from typing import Literal
 
 from tivelo_contracts.base import Contract, fingerprint
-from tivelo_contracts.extension_fields import ExtensionField, ExtensionValue
+from tivelo_contracts.extension_fields import (ExtensionField, ExtensionValue, THEORY_CLOSE_BASIS,
+    THEORY_FIELD_READY, theory_field_policy)
 from tivelo_contracts.providers import SyncRequest
 from tivelo_data import DataEngine
 from tivelo_data.jsonl import JSONLinesProvider
 from tivelo_data.providers import FixedSourceResolver
 from app.market_time import CN_TZ
-from app.services.today_research import CLOSE_READY
 from .artifacts import read_document, read_published_report
 from .storage import JobError
 from .theory_scan_models import TheoryScanArchive
@@ -33,7 +31,9 @@ class TheoryFieldRequest(Contract):
 
 
 def publish_theory_field(store, job_id, node_id, request):
-    report = read_published_report(store,job_id,node_id)
+    if request.asset == "index":
+        raise JobError("UNSUPPORTED_ASSET","指数可用于研究筛选，不能发布为日线策略字段")
+    report = read_published_report(store,job_id,node_id,indexed_only=True)
     if report.execution.kind != "theory_scan":
         raise JobError("DATA_CONFLICT","仅三理论研究制品可以发布方向字段")
     root = report.execution.path
@@ -43,6 +43,9 @@ def publish_theory_field(store, job_id, node_id, request):
     spec = archive.contents.request
     if spec.knowledge != "historical_versions":
         raise JobError("DATA_CONFLICT","当前档案回溯结果不能作为历史可知策略字段")
+    if archive.contents.strategy_eligible_rows is None:
+        raise JobError("DATA_COVERAGE_INSUFFICIENT","旧制品未封存策略证据，请重新运行三理论研究")
+    eligible=set(archive.contents.strategy_eligible_rows)
     if request.period not in spec.periods:
         raise ValueError("该研究未计算所选周期")
     instruments = tuple(i for i in spec.instruments if i.asset == request.asset)
@@ -51,7 +54,7 @@ def publish_theory_field(store, job_id, node_id, request):
     field = ExtensionField(table_id="theory_scan",table_version=archive.contents.algorithm_sha256,
         field_id=f"{request.period}_{request.theory}_selected_direction",
         field_version=archive.archive_id,value_type="int",unit="direction",granularity="instrument",
-        time_basis="derived_at_closed_observation")
+        time_basis=THEORY_CLOSE_BASIS)
     digest = fingerprint(field)
     dataset_id = f"theory.{archive.archive_id}.{request.asset}.{field.field_id}"
     source_id = f"theory.derived.{archive.archive_id}"
@@ -60,41 +63,26 @@ def publish_theory_field(store, job_id, node_id, request):
         instrument_ids=tuple(sorted(i.instrument_id for i in instruments)),extension_field=field,
         start=datetime.combine(spec.cutoffs[0],time.min,CN_TZ),
         end=datetime.combine(spec.cutoffs[-1]+timedelta(days=1),time.min,CN_TZ))
-    declarations = {f.path:f for f in archive.contents.files}
     state=store.get(job_id)
     finished=datetime.fromisoformat(state["nodes"][node_id+".execute"]["attempts"][-1]["finished_at"])
     records=[]
     nonnull=0
-    if archive.contents.index_version:
-        frame=read_index(store,root,archive).filter(
-            (pl.col("asset")==request.asset)&(pl.col("period")==request.period))
-        observations=frame.select("instrument_id","cutoff",request.theory+"_direction","evidence_sha256").iter_rows()
-    else:
-        # Immutable v1 archives remain publishable; they predate the index.
-        def legacy_observations():
-            idx=0
-            for cutoff in spec.cutoffs:
-                for item in spec.instruments:
-                    for period in spec.periods:
-                        path=f"evidence/{idx:06d}.json"
-                        idx+=1
-                        if item.asset != request.asset or period != request.period:
-                            continue
-                        raw=read_document(store.path(root,path),4*1024**2)
-                        if sha256(raw).hexdigest()!=declarations[path].sha256:
-                            raise JobError("ARTIFACT_CORRUPT","三理论证据摘要已改变")
-                        payload=json.loads(raw)
-                        if (payload.get("symbol"),payload.get("period"),payload.get("cutoff")) != (item.symbol,period,cutoff.isoformat()):
-                            raise JobError("DATA_CONFLICT","三理论证据坐标与归档不符")
-                        yield item.instrument_id,cutoff,direction_value(payload,request.theory,cutoff),declarations[path].sha256
-        observations=legacy_observations()
-    for instrument_id,cutoff,value,revision in observations:
-        observed=datetime.combine(cutoff,CLOSE_READY,CN_TZ)
+    withheld=0
+    frame=read_index(store,root,archive).with_row_index("sequence").filter(
+        (pl.col("asset")==request.asset)&(pl.col("period")==request.period))
+    observations=frame.select("instrument_id","cutoff",request.theory+"_direction","evidence_sha256","sequence").iter_rows()
+    for instrument_id,cutoff,value,revision,sequence in observations:
+        if sequence not in eligible:
+            withheld+=1
+            value=None
+        observed=datetime.combine(cutoff,THEORY_FIELD_READY,CN_TZ)
         expires=datetime.combine(cutoff+timedelta(days=1),time.min,CN_TZ)
         nonnull+=int(value is not None)
         records.append(ExtensionValue(field_sha256=digest,instrument_id=instrument_id,
             effective_at=observed,available_at=observed,valid_until=expires,
             ingested_at=max(finished,observed),revision_id=revision,source_id=source_id,int_value=value))
+    if withheld==len(records):
+        raise JobError("DATA_COVERAGE_INSUFFICIENT","没有可发布的已核验策略截面")
     with TemporaryDirectory(prefix="theory-field-") as tmp:
         path=Path(tmp)/"observations.jsonl"
         path.write_text("".join(v.model_dump_json()+"\n" for v in records),encoding="utf-8")
@@ -110,7 +98,8 @@ def publish_theory_field(store, job_id, node_id, request):
             "field_reference":{"dataset_id":dataset_id,"field_sha256":digest},
             "formula_operand":{"dataset_id":dataset_id,"field_sha256":digest,
                                "alias":f"ext_{field.field_id}","value_type":"int"},
-            "observations":len(records),"non_null":nonnull,
+            "observations":len(records),"non_null":nonnull,"withheld":withheld,
+            "execution_policy":theory_field_policy(field),
             "availability":"15:35 Asia/Shanghai; next local midnight expiry",
             "scope":"historical_input_derived_hypothesis_not_trade_order",
             "archive_id":archive.archive_id}

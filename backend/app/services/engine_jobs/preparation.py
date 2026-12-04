@@ -122,6 +122,16 @@ def check_pinned_versions(store, request):
             raise JobError("DATA_CONFLICT", "锁定版本属于其他数据集")
         if request.prepare and version.contents.knowledge_basis != "historical_versions":
             raise JobError("FUTURE_INFORMATION", "严格历史回测需要历史版本")
+        if request.prepare:
+            from tivelo_contracts.extension_fields import validate_theory_field_execution
+            scope = version.contents.scope
+            run = request.prepare.run
+            if scope is not None and any(ref.dataset_id == reference.dataset_id for ref in run.extension_fields):
+                try:
+                    validate_theory_field_execution(scope.extension_field, scope.asset_class, run.execution)
+                except TiveloError as exc:
+                    raise JobError(str(exc.code),str(exc)) from exc
+
 
 
 def snapshot_references(store, plan, locked):

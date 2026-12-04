@@ -217,22 +217,25 @@ function TheoryFieldPublish({ report }: { report: EngineResearchReport }) {
   const periods = Array.from(new Set(list(summary.rows).map(r => record(r).period))).filter((v): v is 'day' | 'week' | 'month' => v === 'day' || v === 'week' || v === 'month')
   const [period, setPeriod] = useState<'day' | 'week' | 'month'>(periods[0] ?? 'day')
   const [theory, setTheory] = useState<'chan' | 'elliott' | 'gann'>('chan')
-  const [asset, setAsset] = useState<'stock' | 'etf' | 'index'>('stock')
+  const assets = Array.from(new Set(list(summary.rows).map(r => record(r).asset))).filter((v): v is 'stock' | 'etf' => v === 'stock' || v === 'etf')
+  const [asset, setAsset] = useState<'stock' | 'etf'>(assets[0] ?? 'stock')
   const publish = useMutation({ mutationFn: () => api.publishTheoryField(report.plan_id, report.node_id.replace(/\.report$/, ''), { period, theory, asset }) })
   if (summary.knowledge !== 'historical_versions') return <p className="text-sm text-secondary">回溯重建结果只用于观察研究，历史策略字段需要历史可知版本。</p>
+  if (!list(summary.rows).some(r => record(r).strategy_evidence_eligible === true)) return <p className="text-sm text-secondary">本报告没有已核验策略截面，可重新准备证据并运行研究；原报告仍可查看和导出。</p>
+  if (!assets.length) return <p className="text-sm text-secondary">指数仅用于研究筛选。</p>
   return <section className="space-y-3 border-t border-border pt-3">
     <h4 className="font-medium">发布策略研究字段</h4>
     <p className="text-sm text-secondary">方向假设：1 向上，-1 向下，无证据为空。截面 15:35 可知，次日零点失效；策略须自行定义条件与下一交易时段执行规则。</p>
     <div className="grid gap-2 sm:grid-cols-3">
       <label className="text-sm">周期<select className={inputClass} value={period} disabled={publish.isPending} onChange={e => {setPeriod(e.target.value as typeof period);publish.reset()}}>{periods.map(p => <option key={p} value={p}>{({day:'日线',week:'周线',month:'月线'})[p]}</option>)}</select></label>
       <label className="text-sm">理论<select className={inputClass} value={theory} disabled={publish.isPending} onChange={e => {setTheory(e.target.value as typeof theory);publish.reset()}}><option value="chan">缠论</option><option value="elliott">波浪</option><option value="gann">江恩</option></select></label>
-      <label className="text-sm">资产<select className={inputClass} value={asset} disabled={publish.isPending} onChange={e => {setAsset(e.target.value as typeof asset);publish.reset()}}><option value="stock">股票</option><option value="etf">ETF</option><option value="index">指数</option></select></label>
+      <label className="text-sm">资产<select className={inputClass} value={asset} disabled={publish.isPending} onChange={e => {setAsset(e.target.value as typeof asset);publish.reset()}}>{assets.map(a => <option key={a} value={a}>{a === 'stock' ? '股票' : 'ETF'}</option>)}</select></label>
     </div>
     <Button disabled={publish.isPending || !periods.length} onClick={() => publish.mutate()}>{publish.isPending ? '正在校验并发布' : '发布到数据引擎'}</Button>
     {publish.error && <ErrorNotice error={publish.error}/>}
-    {publish.data && <div className="space-y-2 text-sm"><p>已发布 {publish.data.observations} 个截面，其中 {publish.data.non_null} 个有方向证据。</p>
-      <p>将以下固定数据版本加入研究任务的数据版本，将字段引用加入回测扩展字段。</p>
-      <pre className="whitespace-pre-wrap break-all">{JSON.stringify({versions:[publish.data.dataset],extension_fields:[publish.data.field_reference],formula_operand:publish.data.formula_operand},null,2)}</pre></div>}
+    {publish.data && <div className="space-y-2 text-sm"><p>已发布 {publish.data.observations} 个截面，其中 {publish.data.non_null} 个有方向证据，{publish.data.withheld} 个因证据不足保留为空。</p>
+      <p>将固定数据版本放入 prepare.versions，字段引用和执行配置放入 prepare.run，公式字段放入策略定义。不会修改现有策略。</p>
+      <pre className="whitespace-pre-wrap break-all">{JSON.stringify({versions:[publish.data.dataset],extension_fields:[publish.data.field_reference],formula_operand:publish.data.formula_operand,execution:{timeframe:"1d",signal_at:"bar_close",fill_at:publish.data.execution_policy.fill_at,decision_delay_seconds:publish.data.execution_policy.minimum_delay_seconds}},null,2)}</pre></div>}
   </section>
 }
 
@@ -279,7 +282,7 @@ export function Report({ report }: { report: EngineResearchReport }) {
       {report.format !== 'tsp-engine-report' || report.version !== '1.0' ? (
         <ErrorNotice error="报告版本不受当前页面支持，请导出原始报告。" />
       ) : report.execution.kind === 'theory_scan' && summary.kind === 'theory_scan' ? (
-        <><TheoryScanReport key={report.execution.identity} summary={summary} /><TheoryFieldPublish key={report.execution.identity} report={report} /></>
+        <><TheoryScanReport key={`scan-${report.execution.identity}`} summary={summary} /><TheoryFieldPublish key={`publish-${report.execution.identity}`} report={report} /></>
       ) : (
         <>
           <dl className="grid gap-x-5 gap-y-1.5 border-y border-border py-2.5 text-sm sm:grid-cols-2">

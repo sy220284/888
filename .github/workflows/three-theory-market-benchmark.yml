@@ -42,12 +42,14 @@ jobs:
       start_year: ${{ steps.plan.outputs.start_year }}
       end_year: ${{ steps.plan.outputs.end_year }}
       baseline_run_id: ${{ steps.plan.outputs.baseline_run_id }}
+      paired_base: ${{ steps.plan.outputs.paired_base }}
     steps:
       - id: plan
         env:
           PROFILE: ${{ inputs.profile || (contains(github.event.head_commit.message, '[market-sample150]') && 'sample150' || (contains(github.event.head_commit.message, '[market-sample]') && 'sample' || 'quick')) }}
           START_YEAR: ${{ inputs.start_year || '2000' }}
           END_YEAR: ${{ inputs.end_year || '2026' }}
+          PAIRED_BASE: ${{ contains(github.event.head_commit.message, '[paired-audit-base]') && '38a6bb0876508f741ede0ad9e425000cf1225ca5' || '' }}
           BASELINE_RUN_ID: ${{ inputs.baseline_run_id || (contains(github.event.head_commit.message, '[compare-150-baseline]') && '47084210999' || '') }}
         run: |
           set -euo pipefail
@@ -64,6 +66,7 @@ jobs:
           echo "start_year=$START_YEAR" >> "$GITHUB_OUTPUT"
           echo "end_year=$END_YEAR" >> "$GITHUB_OUTPUT"
           if [[ -n "$BASELINE_RUN_ID" ]]; then [[ "$BASELINE_RUN_ID" =~ ^[0-9]+$ ]]; fi
+          echo "paired_base=$PAIRED_BASE" >> "$GITHUB_OUTPUT"
           echo "baseline_run_id=$BASELINE_RUN_ID" >> "$GITHUB_OUTPUT"
           echo "profile=$PROFILE" >> "$GITHUB_OUTPUT"
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
@@ -137,6 +140,37 @@ jobs:
           path: ${{ runner.temp }}/market-reports/shard-*.json
           if-no-files-found: error
           retention-days: 30
+      - uses: actions/checkout@v4
+        if: needs.plan.outputs.paired_base != ''
+        with:
+          ref: ${{ needs.plan.outputs.paired_base }}
+          path: paired-base
+          persist-credentials: false
+      - name: 同一固定档案和网格重跑整改前基线
+        if: needs.plan.outputs.paired_base != ''
+        working-directory: paired-base/backend
+        env:
+          PAIRED_BASE: ${{ needs.plan.outputs.paired_base }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/theory-baseline"
+          options=()
+          if [[ -f "$GITHUB_WORKSPACE/docs/three-theory-market-labels.jsonl" ]]; then
+            options+=(--labels "$GITHUB_WORKSPACE/docs/three-theory-market-labels.jsonl")
+          fi
+          uv sync --extra dev --frozen
+          uv run --frozen python -m app.services.theory_market_benchmark run \
+            --data "$RUNNER_TEMP/market-input/qlib_bin" --profile "$PROFILE" \
+            --shards "$SHARDS" --shard "$SHARD" --archive-sha "$ARCHIVE_SHA" \
+            --start-year "$START_YEAR" --end-year "$END_YEAR" \
+            --commit "$PAIRED_BASE" --output "$RUNNER_TEMP/theory-baseline/shard-$SHARD.json" "${options[@]}"
+      - uses: actions/upload-artifact@v4
+        if: needs.plan.outputs.paired_base != ''
+        with:
+          name: theory-baseline-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/theory-baseline/shard-*.json
+          if-no-files-found: error
+          retention-days: 30
   report:
     if: always() && needs.plan.result == 'success'
     needs: [plan, replay]
@@ -158,8 +192,19 @@ jobs:
         run: |
           uv sync --extra dev --frozen
           uv run --frozen python -m app.services.theory_market_benchmark merge --reports ../reports --output ../benchmark-summary.json
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.paired_base != ''
+        with:
+          pattern: theory-baseline-shard-*
+          path: baseline-reports
+      - name: 核对同一行情档案的精确观察网格
+        if: needs.plan.outputs.paired_base != ''
+        working-directory: backend
+        run: |
+          uv run --frozen python -m app.services.theory_market_benchmark merge --reports ../baseline-reports --output ../paired-baseline.json
+          uv run --frozen python -m app.services.theory_market_benchmark compare --baseline ../paired-baseline.json --current ../benchmark-summary.json --output ../comparison.json --require-exact-grid
       - name: 下载旧版同口径汇总
-        if: needs.plan.outputs.baseline_run_id != ''
+        if: needs.plan.outputs.paired_base == '' && needs.plan.outputs.baseline_run_id != ''
         uses: actions/download-artifact@v4
         with:
           name: theory-market-summary
@@ -167,7 +212,7 @@ jobs:
           run-id: ${{ needs.plan.outputs.baseline_run_id }}
           github-token: ${{ github.token }}
       - name: 对比版本差异
-        if: needs.plan.outputs.baseline_run_id != ''
+        if: needs.plan.outputs.paired_base == '' && needs.plan.outputs.baseline_run_id != ''
         working-directory: backend
         run: uv run --frozen python -m app.services.theory_market_benchmark compare --baseline ../baseline/benchmark-summary.json --current ../benchmark-summary.json --output ../comparison.json
       - name: 汇总关键指标
@@ -190,6 +235,7 @@ jobs:
           path: |
             benchmark-summary.json
             comparison.json
+            paired-baseline.json
           if-no-files-found: error
           retention-days: 30
 

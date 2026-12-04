@@ -15,7 +15,7 @@ from tivelo_contracts.data import BarQuery, HistoryQuery
 
 from app.market_time import CN_TZ
 from app.services.fs_utils import atomic_write_text
-from app.services.today_research import CLOSE_READY
+from app.services.today_research import CLOSE_READY, calendar_days
 from .storage import JobError
 from .theory_scan_models import TheoryScanArchive, TheoryScanContents
 
@@ -26,7 +26,10 @@ def algorithm_digest():
     paths += [app/"services"/"three_theories.py", app/"services"/"today_research.py", Path(__file__), Path(__file__).with_name("theory_scan_models.py"), Path(__file__).with_name("theory_index.py")]
     from tivelo_backtest.research import matrix, matrix_features
     from chan.xd import XD
+    from tivelo_market_cn.presets import installed_calendar_presets
     h = sha256()
+    for preset in installed_calendar_presets():
+        h.update(preset.version_id.encode()+b"\0")
     for package in ("chan-lun-core", "numpy", "numba", "tivelo-backtest", "tivelo-contracts", "polars"):
         try:
             installed = version(package)
@@ -60,19 +63,22 @@ def validate_theory_identity(reader, spec, cutoff):
         displayed = record.display_symbol.upper() if record else ""
         authoritative = f"{displayed}.{suffix}" if suffix and displayed.isascii() and displayed.isdigit() else displayed
         if (not record or not suffix or authoritative != item.symbol or not authoritative.endswith(f".{suffix}")
-                or assets.get(record.asset_class) != item.asset or record.quote_currency != "CNY"):
-            raise JobError("DATA_CONFLICT", f"{cutoff} 快照证券 {item.instrument_id} 的代码、市场或资产类型与请求不一致")
+                or assets.get(record.asset_class) != item.asset or record.quote_currency != "CNY"
+                or record.market_id != "cn.equity" or record.timezone != "Asia/Shanghai"
+                or record.calendar_id != f"cn.equity.{record.venue_id.lower()}.regular-auction"):
+            raise JobError("DATA_CONFLICT", f"{cutoff} 快照证券 {item.instrument_id} 的代码、市场、资产类型或交易日历与请求不一致")
     return identities
 
 
 class SnapshotTheoryRepo:
     """One bulk snapshot read per cutoff; retain raw facts and explicit gaps."""
     def __init__(self, reader, spec, cutoff):
-        validate_theory_identity(reader, spec, cutoff)
+        identities = validate_theory_identity(reader, spec, cutoff)
         self.spec=spec
         self.mapping={i.symbol:i for i in spec.instruments}
         self.rows={s:[] for s in self.mapping}
         self.events={s:[] for s in self.mapping}
+        self.proof={s:[] for s in self.mapping}
         decision=datetime.combine(cutoff,CLOSE_READY,CN_TZ)
         known=spec.known_at or decision
         ids=tuple(i.instrument_id for i in spec.instruments)
@@ -84,12 +90,47 @@ class SnapshotTheoryRepo:
             if b.trading_date>cutoff or b.bar_end>decision or b.quote_currency!="CNY" or b.quantity_unit!="share":
                 raise JobError("DATA_CONFLICT","快照日线单位、日期或收盘时间与三理论口径不符")
             self.rows[by_id[b.instrument_id]].append({"date":b.trading_date,**{f"raw_{k}":float(getattr(b,k)) for k in ("open","high","low","close","volume")}})
+        for symbol,rows in self.rows.items():
+            venue=identities[self.mapping[symbol].instrument_id].venue_id
+            dates={r["date"] for r in rows}
+            for year in range(min(dates | {cutoff}).year, cutoff.year+1):
+                calendar={d.trading_date:d for d in calendar_days(venue,year)}
+                relevant=[d for d in dates if d.year==year] + ([cutoff] if cutoff.year==year else [])
+                if not calendar or any(d not in calendar or calendar[d].available_at > decision for d in relevant):
+                    self.proof[symbol].append("calendar_unverified")
+                if any(d in calendar and calendar[d].available_at <= decision and not calendar[d].is_open
+                       for d in dates if d.year==year):
+                    self.proof[symbol].append("bar_on_calendar_closed_day")
+            if not rows:
+                self.proof[symbol].append("no_bars")
         if spec.price_basis!="raw":
+            historical = HistoryQuery(instrument_ids=ids,effective_at=decision,as_of=known)
+            action_days={s:set() for s in self.mapping}
+            for action in reader.actions(historical):
+                action_days[by_id[action.instrument_id]].add(action.effective_at.astimezone(CN_TZ).date())
             groups={s:[] for s in self.mapping}
             for f in reader.factors(HistoryQuery(instrument_ids=ids,effective_at=decision,as_of=known)):
                 groups[by_id[f.instrument_id]].append(f)
             for symbol,fs in groups.items():
                 fs.sort(key=lambda x:x.effective_at)
+                instrument_id=self.mapping[symbol].instrument_id
+                trade_dates=[row["date"] for row in self.rows[symbol]]
+                if not trade_dates:
+                    continue
+                first=min(trade_dates)
+                def covers(kind):
+                    return any(
+                        d.contents.record_type==kind and d.contents.knowledge_basis=="historical_versions"
+                        and d.contents.coverage.status in ("complete","empty")
+                        and (d.contents.coverage.status=="complete" or all(x.reason=="no_events" for x in d.contents.coverage.issues))
+                        and d.contents.scope is not None and instrument_id in d.contents.scope.instrument_ids
+                        and d.contents.scope.start<=datetime.combine(first,time.min,CN_TZ)
+                        and d.contents.scope.end>decision for d in reader.datasets)
+                factor_days={x.effective_at.astimezone(CN_TZ).date() for x in fs}
+                if not covers("adjustment_factor") or not covers("corporate_action") or (
+                    {day for day in action_days[symbol] if first <= day <= cutoff} - factor_days
+                ) or (fs and fs[0].factor_kind=="cumulative_forward" and min(factor_days)>first):
+                    self.proof[symbol].append("factor_coverage_unverified")
                 if not fs:
                     continue
                 if len({(x.definition_id,x.baseline_id,x.factor_kind) for x in fs})!=1:
@@ -142,6 +183,7 @@ def execute_theory_scan(store,locked,directory,observer):
     count=0
     rows=[]
     index_rows=[]
+    eligible=[]
     total=len(spec.instruments)*len(spec.cutoffs)*len(spec.periods)
     with PortableSnapshotReader(store.path("inputs/"+locked.request.snapshot),snapshot_id=locked.snapshot_id) as reader:
         selected=[d for d in reader.datasets if d.contents.record_type=="bar" and d.contents.price_basis=="raw"
@@ -164,6 +206,15 @@ def execute_theory_scan(store,locked,directory,observer):
                         bi_standard=spec.bi_standard,price_basis=spec.price_basis):
                     if observer.cancelled(): raise JobError("CANCELLED","三理论研究已取消")
                     observer.progress(count,total,"theory_scan")
+                    reasons=set(repo.proof[instrument.symbol])
+                    coverage=payload["daily_coverage"]
+                    if coverage["calendar_prefix_unverified"] or coverage["calendar_tail_unverified"] or coverage["status"]=="unverified":
+                        reasons.add("calendar_coverage_unverified")
+                    if spec.knowledge!="historical_versions":
+                        reasons.add("latest_reconstruction")
+                    if not reasons:
+                        eligible.append(count)
+                    payload["strategy_input_evidence"]={"eligible":not reasons,"reasons":sorted(reasons)}
                     path=f"evidence/{count:06d}.json"
                     write(path,payload)
                     summary=theory_response_section(payload,"summary")
@@ -173,7 +224,7 @@ def execute_theory_scan(store,locked,directory,observer):
                                  "cutoff":cutoff.isoformat(),
                                  "period":period,"latest_bar":payload["latest_bar"],"coverage":payload["daily_coverage"]["status"],
                                  "overview":summary["overview"],"directions":{name:indexed[name+"_direction"] for name in ("chan","elliott","gann")},
-                                 "evidence":path,"sha256":files[-1].sha256})
+                                 "evidence":path,"sha256":files[-1].sha256,"strategy_evidence_eligible":not reasons})
                     count+=1
         reader.verify()
     if observer.cancelled(): raise JobError("CANCELLED","三理论研究已取消")
@@ -185,6 +236,6 @@ def execute_theory_scan(store,locked,directory,observer):
     write("summary.json",{"kind":"theory_scan","index_version":INDEX_VERSION,"knowledge":spec.knowledge,"known_at":spec.known_at.isoformat() if spec.known_at else None,
                           "snapshot_id":locked.snapshot_id,"observations":count,"rows":rows})
     contents=TheoryScanContents(snapshot_id=locked.snapshot_id,bundle_id=locked.bundle_id,algorithm_sha256=locked.theory_code_sha256,
-                                 request=spec,files=tuple(sorted(files,key=lambda f:f.path)),observations=count,index_version=INDEX_VERSION)
+                                 request=spec,files=tuple(sorted(files,key=lambda f:f.path)),observations=count,index_version=INDEX_VERSION,strategy_eligible_rows=tuple(eligible))
     manifest=TheoryScanArchive(archive_id=fingerprint(contents),contents=contents)
     publish_document(store,directory/"manifest.json",manifest,observer)
