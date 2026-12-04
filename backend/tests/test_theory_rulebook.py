@@ -1,8 +1,10 @@
+import json
 import sys
 
 import pytest
 
-from app.services.theory_fingerprint import algorithm_digest, source_manifest
+from app.services import theory_fingerprint as fingerprint
+from app.services.theory_fingerprint import source_manifest
 from app.services.theory_rulebook import RULEBOOK_VERSION, rulebook_provenance
 
 
@@ -31,16 +33,29 @@ def test_rulebook_provenance_identifies_compatible_and_engineering_profiles():
     assert all(value["source"] and value["version"] for value in index.values())
 
 
-def test_frozen_digest_matches_the_build_and_rejects_invalid_evidence(tmp_path, monkeypatch):
-    digest = algorithm_digest()
-    file = tmp_path / "theory-algorithm.sha256"
-    file.write_text(digest + "\n", encoding="ascii")
+def test_frozen_digest_matches_bundle_and_tracks_mounted_engine(tmp_path, monkeypatch):
+    digest = fingerprint.algorithm_digest()
+    file = tmp_path / "theory-algorithm.json"
+    file.write_text(json.dumps(fingerprint.algorithm_inputs()), encoding="utf-8")
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
-    assert algorithm_digest() == digest
-    file.write_text("invalid", encoding="ascii")
-    with pytest.raises(ValueError, match="算法摘要无效"):
-        algorithm_digest()
+
+    archive = tmp_path / "pyz"
+    embedded = dict.fromkeys(fingerprint.DEPENDENCY_ROOTS, archive)
+    monkeypatch.setattr(fingerprint, "_dependency_roots", lambda: embedded)
+    assert fingerprint.algorithm_digest() == digest
+
+    engine = tmp_path / "tivelo_data"
+    engine.mkdir()
+    (engine / "__init__.py").write_text("version = 2", encoding="utf-8")
+    embedded["tivelo_data"] = engine
+    assert fingerprint.algorithm_digest() != digest
+    embedded["tivelo_data"] = archive
+    assert fingerprint.algorithm_digest() == digest
+
+    file.write_text('{"sources": {}, "distributions": {}}', encoding="utf-8")
+    with pytest.raises(ValueError, match="算法清单不完整"):
+        fingerprint.algorithm_digest()
     file.unlink()
     with pytest.raises(FileNotFoundError):
-        algorithm_digest()
+        fingerprint.algorithm_digest()

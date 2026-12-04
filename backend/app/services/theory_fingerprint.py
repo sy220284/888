@@ -1,5 +1,5 @@
 """Deterministic source manifest for local, portable and cached theory results."""
-import re
+import json
 import sys
 from hashlib import sha256
 from importlib import import_module
@@ -20,32 +20,48 @@ def source_manifest(roots: dict[str, Path]) -> dict[str, str]:
     return result
 
 
-def algorithm_digest() -> str:
-    if getattr(sys, "frozen", False):
-        # The freezer stores Python modules in an archive, so rglob can
-        # see only a subset of the sources present at build time.
-        digest_path = Path(sys._MEIPASS) / "theory-algorithm.sha256"
-        value = digest_path.read_text(encoding="ascii").strip()
-        if not re.fullmatch(r"[0-9a-f]{64}", value):
-            raise ValueError("冻结包三理论算法摘要无效")
-        return value
-    app = Path(__file__).resolve().parents[1]
-    roots = {"app": app}
-    for package in DEPENDENCY_ROOTS:
-        roots[package] = Path(import_module(package).__file__).resolve().parent
-    manifest = source_manifest(roots)
-    from tivelo_market_cn.presets import installed_calendar_presets
-    rows = [("source:" + name,digest) for name,digest in manifest.items()]
-    rows.extend(("calendar:" + p.contents.preset_version,p.version_id) for p in installed_calendar_presets())
+def _dependency_roots():
+    return {name: Path(import_module(name).__file__).resolve().parent for name in DEPENDENCY_ROOTS}
+
+
+def algorithm_inputs():
+    distributions = {}
     for name in NUMERIC_DISTRIBUTIONS:
         try:
-            release = version(name)
+            distributions[name] = version(name)
         except PackageNotFoundError:
             if name != "numba":
                 raise
-            release = "unavailable"
-        rows.append(("distribution:" + name,release))
+            distributions[name] = "unavailable"
+    roots = {"app": Path(__file__).resolve().parents[1], **_dependency_roots()}
+    return {"sources": source_manifest(roots), "distributions": distributions}
+
+
+def algorithm_digest() -> str:
+    if getattr(sys, "frozen", False):
+        # The archive hides Python sources, but a selected desktop engine
+        # can be mounted as real files and must then replace its bundled hashes.
+        path = Path(sys._MEIPASS) / "theory-algorithm.json"
+        inputs = json.loads(path.read_text(encoding="utf-8"))
+        manifest = inputs["sources"]
+        if ({name.partition("/")[0] for name in manifest} != {"app", *DEPENDENCY_ROOTS}
+                or inputs["distributions"].keys() != set(NUMERIC_DISTRIBUTIONS)):
+            raise ValueError("冻结包三理论算法清单不完整")
+        mounted = {name: root for name, root in _dependency_roots().items()
+                   if (root / "__init__.py").is_file()}
+        inputs["sources"] = {
+            **{name: digest for name, digest in manifest.items() if name.partition("/")[0] not in mounted},
+            **source_manifest(mounted),
+        }
+    else:
+        inputs = algorithm_inputs()
+
+    from tivelo_market_cn.presets import installed_calendar_presets
+
+    rows = [("source:" + name, value) for name, value in inputs["sources"].items()]
+    rows.extend(("calendar:" + p.contents.preset_version, p.version_id) for p in installed_calendar_presets())
+    rows.extend(("distribution:" + name, value) for name, value in inputs["distributions"].items())
     digest = sha256()
-    for name,value in sorted(rows):
+    for name, value in sorted(rows):
         digest.update(f"{name}\0{value}\n".encode())
     return digest.hexdigest()
