@@ -546,8 +546,10 @@ def _calculate_chan(repo, symbol, period, end, bi_standard, price_basis, history
     chan_result = analyze_chan_profile(inputs, bi_standard)
     confirmed_segments = [segment for segment in find_xds(chan_result.bis[:-1]) if segment.complete]
     chan = chan_result.to_dict()
-    chan["center_expansions"] = center_expansions(chan_result.xd_zss, chan_result.xds)
-    chan["quasi_points"] = quasi_third_points(chan_result.xd_zss, chan_result.xds)
+    # Only completed segments may evidence an expansion connection or a
+    # completed exit; the still-forming final segment proves neither.
+    chan["center_expansions"] = center_expansions(chan_result.xd_zss, confirmed_segments)
+    chan["quasi_points"] = quasi_third_points(chan_result.xd_zss, confirmed_segments)
     coordinates = {fx.bar_index: _fractal_coordinate(inputs, chan_result.new_bars, fx) for fx in chan_result.fxs}
     for item, fx in zip(chan["fxs"], chan_result.fxs, strict=True):
         item["coordinate"] = coordinates[fx.bar_index]
