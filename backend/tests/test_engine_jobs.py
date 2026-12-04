@@ -1651,7 +1651,7 @@ def test_theory_native_field_drives_delayed_next_open_backtest(make_manager,seed
         "definition":"theory-fill-strategy","run":run}}]})
     job=manager.submit(backtest)["job_id"]
     state=drain(manager,job,maximum=64)
-    assert state["status"]=="succeeded",state
+    assert state["status"]=="succeeded",json.dumps(state,ensure_ascii=False,indent=2)
     output=manager.store.path(state["nodes"]["daily.execute"]["artifact"]["path"])
     lock,result,_=read_result(output)
     assert lock.contents.spec.execution.decision_delay_seconds==2100
