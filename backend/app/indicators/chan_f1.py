@@ -24,7 +24,7 @@ from chan import (
     travel_force,
     validate_bars,
 )
-from chan.recurse import _level_up_traced, _unit_dir
+from chan.recurse import CausalPartitionCursor, _level_up_traced, _unit_dir
 
 from app.indicators.chan_macd_evidence import MacdEvidence, consolidation_macd, macd_scan_payload, nested_macd, scan_macd
 from app.indicators.chan_strokes import advance_stroke
@@ -65,6 +65,9 @@ def freeze_f1(batches: Iterable, level="L1", *, state=None):
     segment_times = dict(state["times"]) if state else {}
     last_observed = state["observed"] if state else None
     last_segments = list(state["segments"]) if state else []
+    boundary = sum(len(move.unit_ids) for move in frozen)
+    cursor = CausalPartitionCursor(boundary, state.get("partition") if state else None)
+    blocked = bool(state and state.get("partition_blocked"))
     if state is not None:
         state.clear()
     for observed, segments in batches:
@@ -90,16 +93,17 @@ def freeze_f1(batches: Iterable, level="L1", *, state=None):
         # The checked, append-only segment prefix cannot revise a previously
         # completed partition: all of its closing evidence was already visible.
         # Preserve its original confirmation timestamp and replay the open suffix.
-        boundary = sum(len(move.unit_ids) for move in frozen)
-        moves, traces = _level_up_traced(segments, start=boundary)
+        if blocked:
+            continue
+        completed = cursor.advance(segments)
         current = []
         evidence_ids = tuple(_segment_id(s) for s in segments)
-        for move, spans in zip(moves, traces, strict=True):
-            if not move.complete:
-                break
+        for move, spans, _ in completed:
             if not _peripheral_separated(segments, spans, move.kind):
                 # A higher-level expansion needs its own construction. Do not
                 # call the affected interval a strict same-level trend.
+                # Its completed evidence cannot become valid by appending.
+                blocked = True
                 break
             group = segments[move.seg_start:move.seg_end + 1]
             identity = json.dumps([level, _segment_id(group[0])], ensure_ascii=False)
@@ -111,7 +115,8 @@ def freeze_f1(batches: Iterable, level="L1", *, state=None):
             ))
         frozen.extend(current)
     if state is not None:
-        state.update(moves=frozen, times=segment_times, observed=last_observed, segments=last_segments)
+        state.update(moves=frozen, times=segment_times, observed=last_observed, segments=last_segments,
+                     partition=cursor.checkpoint(), partition_blocked=blocked)
     evidence = [{**s.to_dict(), "id": _segment_id(s), "confirmed_dt": str(segment_times[_segment_id(s)])}
                 for s in last_segments]
     return frozen, evidence, "conditional_on_window_origin" if frozen else "insufficient_complete_structure"
@@ -303,7 +308,8 @@ def _encode_frozen_state(state):
                        u.start_price, u.end_price, u.low, u.high, str(u.confirmed_dt),
                        list(u.unit_ids), list(u.evidence_ids), list(u.centers)] for u in state["moves"]],
             "times": {key: str(value) for key, value in state["times"].items()},
-            "observed": str(state["observed"]) if state["observed"] is not None else None}
+            "observed": str(state["observed"]) if state["observed"] is not None else None,
+            "partition": state["partition"], "partition_blocked": state["partition_blocked"]}
 
 
 def _restore_frozen_state(encoded, raw, saved):
@@ -313,7 +319,8 @@ def _restore_frozen_state(encoded, raw, saved):
                                tuple(tuple(center) for center in row[13])) for row in encoded["moves"]]
     return {"moves": moves, "times": {k: coordinates[v] for k, v in encoded["times"].items()},
             "observed": coordinates[encoded["observed"]] if encoded["observed"] is not None else None,
-            "segments": [_decode_xd(record, raw) for record in saved[-1][1]] if saved else []}
+            "segments": [_decode_xd(record, raw) for record in saved[-1][1]] if saved else [],
+            "partition": encoded.get("partition"), "partition_blocked": encoded.get("partition_blocked", False)}
 
 
 def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None):
