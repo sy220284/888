@@ -94,6 +94,19 @@ def test_pivot_confirmation_and_snapshot_no_future_data():
     json.dumps(prefix, allow_nan=False)
 
 
+@pytest.mark.parametrize("days_back", [30, 90, 150, 210])
+def test_truncation_equivalence_scans_multiple_cutoffs(days_back):
+    # Multi-cutoff scan: for every cutoff, analysing the full history as-of
+    # the cutoff must equal analysing the physically truncated history.
+    cutoff = NOW.date() - timedelta(days=days_back)
+    repo = Repo()
+    prefix = analyze_three_theories(repo, "600000.SH", "day", NOW, cutoff)
+    repo.rows = [row for row in repo.rows if row["date"] <= cutoff.isoformat()]
+    assert prefix == analyze_three_theories(repo, "600000.SH", "day", NOW, cutoff)
+    assert all(point["confirmed_at"] <= cutoff.isoformat()
+               for wave in prefix["elliott"] for point in wave["points"])
+
+
 def test_gann_fan_scale_time_and_square_of_nine():
     history = bars(20)
     sessions = [date.fromisoformat(row["date"]) for row in history[::2]]
