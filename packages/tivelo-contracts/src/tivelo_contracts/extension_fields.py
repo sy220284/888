@@ -30,7 +30,7 @@ def theory_field_policy(field):
     if field is None or field.table_id != "theory_scan" or field.time_basis != THEORY_CLOSE_BASIS:
         return None
     return {"timezone":"Asia/Shanghai", "available_from":THEORY_FIELD_READY.isoformat(),
-            "valid_until":"next_local_midnight", "minimum_delay_seconds":THEORY_FIELD_MIN_DELAY,
+            "valid_until":"through_next_trading_day", "minimum_delay_seconds":THEORY_FIELD_MIN_DELAY,
             "fill_at":"next_open"}
 
 

@@ -4,7 +4,7 @@ The source records are derived from historical-version input, with modeled
 closed-session observation time, actual ingestion time, and explicit expiry.
 Missing evidence stays null; this is a formula operand, not a trade order.
 """
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from typing import Literal
@@ -22,6 +22,43 @@ from .storage import JobError
 from .theory_scan_models import STRATEGY_EVIDENCE_VERSION, TheoryScanArchive
 from .theory_index import direction_value, read_index
 import polars as pl
+
+
+def next_trading_day(day: date) -> date | None:
+    """Next CN-equity trading day after ``day`` from the installed calendar presets.
+
+    Expiry must follow the trading calendar, never natural days: a Friday
+    field fills at Monday's open, so a natural next-midnight expiry lapses
+    before its own fill. When no preset covers the target year, fall back to
+    skipping weekends only (documented degradation, still past Monday open).
+    """
+    try:
+        from app.services.today_research import calendar_days
+    except Exception:
+        calendar_days = None
+    for offset in range(1, 32):
+        target = day + timedelta(days=offset)
+        days = calendar_days("XSHG", target.year) if calendar_days is not None else ()
+        if days:
+            entry = days[(target - date(target.year, 1, 1)).days]
+            if entry.is_open:
+                return target
+        elif target.weekday() < 5:
+            return target
+    return None
+
+
+def field_valid_until(cutoff: date) -> datetime:
+    """The field stays valid through the whole next trading day.
+
+    ``fill_at`` is next-open, so expiry is the midnight ending the next
+    trading day: strictly after that day's open and close, for Fridays and
+    holiday eves alike.
+    """
+    following = next_trading_day(cutoff)
+    if following is None:
+        raise JobError("DATA_COVERAGE_INSUFFICIENT", "交易日历未覆盖截面后的下一交易日，无法确定字段有效期")
+    return datetime.combine(following + timedelta(days=1), time.min, CN_TZ)
 
 
 class TheoryFieldRequest(Contract):
@@ -77,7 +114,7 @@ def publish_theory_field(store, job_id, node_id, request):
             withheld+=1
             value=None
         observed=datetime.combine(cutoff,THEORY_FIELD_READY,CN_TZ)
-        expires=datetime.combine(cutoff+timedelta(days=1),time.min,CN_TZ)
+        expires=field_valid_until(cutoff)
         nonnull+=int(value is not None)
         records.append(ExtensionValue(field_sha256=digest,instrument_id=instrument_id,
             effective_at=observed,available_at=observed,valid_until=expires,
@@ -101,6 +138,6 @@ def publish_theory_field(store, job_id, node_id, request):
                                "alias":f"ext_{field.field_id}","value_type":"int"},
             "observations":len(records),"non_null":nonnull,"withheld":withheld,
             "execution_policy":theory_field_policy(field),
-            "availability":"15:35 Asia/Shanghai; next local midnight expiry",
+            "availability":"15:35 Asia/Shanghai; valid through the next trading day",
             "scope":"historical_input_derived_hypothesis_not_trade_order",
             "archive_id":archive.archive_id}
