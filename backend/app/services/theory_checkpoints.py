@@ -5,16 +5,12 @@ import sqlite3
 from collections import OrderedDict
 from contextlib import closing
 from copy import deepcopy
-from functools import lru_cache
 from hashlib import sha256
-from inspect import getfile
 from pathlib import Path
 from threading import Lock
 from time import monotonic, sleep, time_ns
 
-import chan as _chan_lun
-from app.indicators import chan_compiled, chan_f1, chan_strokes
-from chan.xd import XD
+from app.indicators import chan_f1
 from app.services.theory_cache_budget import ensure_cache_budget, trim_cache
 
 logger = logging.getLogger(__name__)
@@ -27,15 +23,10 @@ _SCHEMA_VERSION = 2
 _INIT_LOCKS = tuple(Lock() for _ in range(32))
 
 
-@lru_cache(maxsize=1)
 def _version():
-    # Vendored chan-lun-core (backend/chan/, see chan/VENDORED.md): the
-    # version string is identical to the former distribution's, so existing
-    # checkpoint identities stay valid.
-    digest = sha256(_chan_lun.__version__.encode())
-    for module in (chan_f1, chan_compiled, chan_strokes, XD):
-        digest.update(Path(getfile(module)).read_bytes())
-    return digest.hexdigest()
+    # One transitive algorithm identity for results and checkpoints.
+    from app.services.theory_structure_store import code_version
+    return code_version()
 
 
 def _schema_version(connection):

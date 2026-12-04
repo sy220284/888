@@ -7,7 +7,7 @@
 不是单笔/线段或全样本MoveType.complete。本模块沿用level_up的
 允许延伸f2切分, 不采用课38不延伸的同级切分, 不新增背驰完成规则。
 
-每批证据到达后重算可见前缀, 首次complete才冻结结果。完成所用
+按证据到达位置一次扫描可见前缀, 首次complete才冻结结果。完成所用
 证据可能在走势端点之后、甚至属于下一走势; confirmed_dt不能只
 取组成单元的最晚确认时间。输入身份、价格坐标与完成版本须冻结,
 本入口不证明提供者的基础走势识别正确或自动建立一类点/因果中枢。
@@ -170,45 +170,42 @@ def confirm_level_up(units, as_of, next_level, *, center_formations=None):
       同一时刻多单元整批进入, 不虚构批内不同到达时间。
 
     沿用level_up允许延伸的切分, 只输出complete类型, 尾部与无中枢
-    残段不升为确认结果。内部逐到达批重算并检查完成项没有修订或撤销。
-    初次确认时间取完成证据到达时刻, 即使晚于所有组成单元。复杂度
-    为O(n²)最坏时间, 输入应是走势类型序列, 不是逐笔原始行情。
-    精确冻结前缀可复用分区; 修订输入改变缓存键, 不混淆身份。
+    残段不升为确认结果。单次因果分区记录每个完成项的证据单元位置。
+    初次确认时间取证据所属的整批到达时刻, 即使晚于所有组成单元。
+    不再逐前缀重复分区; 完整证据身份列表的输出成本仍随可见前缀增长。
+    输入修订后重新构造可见证据, 不混淆身份。
     center_formations 可接收每个完成项各中枢的首三单元身份, 顺序和 centers 一致。
     """
     visible, time_kind = _visible_units(units, as_of, next_level)
-    frozen, records = {}, {}
+    records = {}
     formations = {}
-    for stop in range(1, len(visible)+1):
-        if stop < len(visible) and visible[stop-1].confirmed_dt == visible[stop].confirmed_dt:
-            continue  # 同一到达时刻整批处理, 不按任意列表位置制造确认时刻。
-        prefix = visible[:stop]
-        current = {}
-        moves, traces = confirmed_partition(tuple(prefix))
-        for move, spans in zip(moves, traces):
-            if not move.complete:
-                continue  # 无中枢残段和未完成尾部均不作次级完成证据。
-            first, last = prefix[move.seg_start], prefix[move.seg_end]
-            identity = json.dumps([next_level, first.move_id], ensure_ascii=False, separators=(',', ':'))
-            unit_ids = tuple(u.move_id for u in prefix[move.seg_start:move.seg_end+1])
-            body = (move.kind, move.direction, move.start_dt, move.end_dt,
-                    first.start_price, last.end_price, move.low, move.high,
-                    unit_ids, tuple(move.centers))
-            current[identity] = body
-            if identity not in frozen:
-                frozen[identity] = body
-                records[identity] = ConfirmedMoveType(
-                    identity, next_level, *body[:8], prefix[-1].confirmed_dt,
-                    unit_ids, tuple(u.move_id for u in prefix), body[-1])
-            elif frozen[identity] != body:
-                raise ValueError('递归已完成项修订, 不能冻结为确认走势')
-            if center_formations is not None:
-                formation = tuple(tuple(u.move_id for u in prefix[start:formed + 1])
-                                  for start, formed, _ in spans)
-                if formations.setdefault(identity, formation) != formation:
-                    raise ValueError('递归已完成中枢组成修订, 不能冻结为确认走势')
-        if any(identity not in current for identity in frozen):
-            raise ValueError('递归已完成项撤销, 不能冻结为确认走势')
+    # VENDORED-LOCAL-CHANGE: the causal partition already visits evidence
+    # in observation order. Record completion at the exact decision index
+    # and expand to its arrival batch, preserving the former prefix contract.
+    completed_at = []
+    moves, traces = _level_up_traced(visible, completed_at=completed_at)
+    arrival_stops = [len(visible)] * len(visible)
+    stop = len(visible)
+    for i in range(len(visible)-1, -1, -1):
+        if i+1 < len(visible) and visible[i].confirmed_dt != visible[i+1].confirmed_dt:
+            stop = i+1
+        arrival_stops[i] = stop
+    for move, spans, evidence in zip(moves, traces, completed_at, strict=True):
+        if not move.complete:
+            continue
+        if evidence is None or not move.seg_end < evidence < len(visible):
+            raise ValueError('完成项缺少有效的后续证据位置')
+        stop = arrival_stops[evidence]
+        first, last = visible[move.seg_start], visible[move.seg_end]
+        identity = json.dumps([next_level, first.move_id], ensure_ascii=False, separators=(',', ':'))
+        unit_ids = tuple(u.move_id for u in visible[move.seg_start:move.seg_end+1])
+        records[identity] = ConfirmedMoveType(
+            identity, next_level, move.kind, move.direction, move.start_dt, move.end_dt,
+            first.start_price, last.end_price, move.low, move.high, visible[stop-1].confirmed_dt,
+            unit_ids, tuple(u.move_id for u in visible[:stop]), tuple(move.centers))
+        if center_formations is not None:
+            formations[identity] = tuple(tuple(u.move_id for u in visible[start:formed+1])
+                                         for start, formed, _ in spans)
     if center_formations is not None:
         center_formations.update(formations)
     return sorted(records.values(), key=lambda item: _time(item.start_dt, time_kind))

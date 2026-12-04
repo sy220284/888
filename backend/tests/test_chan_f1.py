@@ -409,7 +409,6 @@ def test_incremental_segment_proofs_match_full_search_on_append_and_revision():
             if previous and result and result[0] is previous[0]:
                 reused = True
         revised = prices.copy()
-        revised[16] = (prices[15]+prices[17])/2 - 1
         # Retain alternating direction at the changed trough.
         revised[16] = min(prices[15], prices[17]) - 1
         changed = pens(revised)
@@ -433,3 +432,43 @@ def test_confirmed_partition_suffix_has_global_traces():
             expected = [(x,t) for x,t in zip(full,trace) if x.seg_start >= start]
             assert [(x.to_dict(), t) for x,t in zip(suffix,suffix_trace)] == [
                 (x.to_dict(),t) for x,t in expected]
+
+
+def test_single_pass_f2_matches_prefix_oracle_with_batched_arrivals():
+    import json
+    from random import Random
+    from chan import ConfirmedMove, ConfirmedMoveType, confirm_level_up
+    from chan.recurse import _level_up_traced
+
+    rng = Random(603)
+    start = datetime(2025,1,1)
+    for sample in range(25):
+        prices = [100.]
+        for i in range(100):
+            prices.append(prices[-1]+(1 if i%2==0 else -1)*rng.uniform(1,15))
+        units = [ConfirmedMove(str(i),"L1","up" if b>a else "down",
+                 start+timedelta(days=i),start+timedelta(days=i+1),a,b,min(a,b),max(a,b),
+                 start+timedelta(days=(i//3+1)*3+1))
+                 for i,(a,b) in enumerate(zip(prices,prices[1:]))]
+        expected, formations = {}, {}
+        for stop in range(1,len(units)+1):
+            if stop<len(units) and units[stop-1].confirmed_dt==units[stop].confirmed_dt:
+                continue
+            prefix=units[:stop]
+            moves,traces=_level_up_traced(prefix)
+            for move,spans in zip(moves,traces):
+                if not move.complete:
+                    continue
+                first,last=prefix[move.seg_start],prefix[move.seg_end]
+                key=json.dumps(["L2",first.move_id],ensure_ascii=False,separators=(",",":"))
+                expected.setdefault(key,ConfirmedMoveType(
+                    key,"L2",move.kind,move.direction,move.start_dt,move.end_dt,
+                    first.start_price,last.end_price,move.low,move.high,prefix[-1].confirmed_dt,
+                    tuple(u.move_id for u in prefix[move.seg_start:move.seg_end+1]),
+                    tuple(u.move_id for u in prefix),tuple(move.centers)))
+                formations.setdefault(key,tuple(tuple(u.move_id for u in prefix[a:b+1])
+                                                for a,b,_ in spans))
+        actual_formations={}
+        actual=confirm_level_up(units,units[-1].confirmed_dt,"L2",center_formations=actual_formations)
+        assert actual==list(expected.values())
+        assert actual_formations==formations

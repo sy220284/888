@@ -108,7 +108,7 @@ def level_up(units: List[Any]) -> List[MoveType]:
     return _level_up_traced(units)[0]
 
 
-def _level_up_traced(units, *, start=0):
+def _level_up_traced(units, *, start=0, completed_at=None):
     """同一f2计算附中枢形成/延伸索引, start须是已确认切分边界。"""
     # VENDORED-LOCAL-CHANGE: keep global unit indices when resuming a suffix.
     if not 0 <= start <= len(units):
@@ -118,9 +118,11 @@ def _level_up_traced(units, *, start=0):
     traces = []
     spans = []
 
-    def emit(move):
+    def emit(move, evidence=None):
         out.append(move)
         traces.append(tuple(spans))
+        if completed_at is not None:
+            completed_at.append(evidence)
 
     if n == 0:
         return out, traces
@@ -163,7 +165,7 @@ def _level_up_traced(units, *, start=0):
                 # A1A2A3 构成高一级别中枢情形——当前走势类型完成于
                 # 前一单元(含离开单元), 回抽单元开启下一走势类型
                 emit(_build(units, pos, k - 1, centers,
-                                  entry_dir, kind, True))
+                                  entry_dir, kind, True), k)
                 pos = k
                 break
             # unit 与最后中枢区间完全不重叠: 离开单元(track_zs 同口径)
@@ -187,7 +189,7 @@ def _level_up_traced(units, *, start=0):
                     # 方向相反: 当前走势类型完成于离开单元前,
                     # 离开单元归下一走势类型(作为其进入段 a 的一部分)
                     emit(_build(units, pos, leave_start - 1, centers,
-                                      entry_dir, kind, True))
+                                      entry_dir, kind, True), k)
                     pos = leave_start
                     break
                 # 同向延续要求进入方向一致; a 为空时由中枢移动方向补定

@@ -14,7 +14,9 @@ an external pip dependency.
   results and stops an unqualified search once later starts cannot precede
   the earliest evidence, and retains completed contextless segment proofs
   across identical evidence prefixes. `recurse.py` supports resuming at a
-  confirmed partition boundary with global trace indices. Local changes use inline
+  confirmed partition boundary with global trace indices; `completion.py`
+  consumes the exact completion index from one causal scan, preserving
+  batched arrival evidence. Local changes use inline
   `# VENDORED-LOCAL-CHANGE:` comments.
 - Version identity: `chan.__version__` remains `"1.2.6"`; runtime version
   fingerprints (theory checkpoints / algorithm digest) include the local
