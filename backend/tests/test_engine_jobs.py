@@ -1577,3 +1577,83 @@ def test_theory_field_direction_requires_exact_observation_and_visible_evidence(
         direction_value(payload,"chan",cutoff)
     payload["forecast"]["origin_date"]="2025-01-03"
     assert direction_value(payload,"chan",cutoff) is None
+
+
+def test_theory_native_field_drives_delayed_next_open_backtest(make_manager,seed):
+    """A synthetic known Gann reversal becomes a real controlled-strategy operand."""
+    from datetime import datetime,date,timezone,timedelta
+    from tivelo_contracts.base import canonical_bytes
+    from tivelo_contracts.artifacts import SnapshotBundle
+    from tivelo_backtest.definitions import seal_definition
+    from tivelo_backtest.archives import read_result
+    from app.services.engine_jobs.theory_fields import TheoryFieldRequest,publish_theory_field
+    from app.services.engine_jobs.artifacts import read_published_report
+
+    manager=make_manager()
+    template=preparing_request(manager,seed,key="theory-fill-template").model_dump(mode="json")
+    prepared=template["nodes"][0]["prepare"]
+    bar_source=next(x for x in prepared["datasets"] if x["request"]["record_type"]=="bar")
+    path=manager.store.path("inputs/"+bar_source["path"])
+    originals=[json.loads(line) for line in path.read_text().splitlines() if line]
+    # A contiguous prehistory: first up, then down, then a confirmed minor
+    # upward swing before Jan 2. Jan 3 is the first executable following open.
+    previous=[]
+    for day,price in ((26,"10"),(27,"11"),(30,"9"),(31,"10")):
+        start=datetime(2024,12,day,1,tzinfo=timezone.utc)
+        end=start+timedelta(hours=6)
+        previous.append({**originals[0],"trading_date":start.date().isoformat(),
+                         "bar_start":start.isoformat(),"bar_end":end.isoformat(),
+                         "available_at":end.isoformat(),"ingested_at":end.isoformat(),
+                         **dict.fromkeys(("open","high","low","close"),price)})
+    path.write_text("\n".join(json.dumps(row) for row in [*previous,*originals]),encoding="utf-8")
+    bar_source["request"]["start"]="2024-12-26T00:00:00Z"
+    bar_source["coverage"]["row_count"]+=len(previous)
+    capture=JobRequest.model_validate({"idempotency_key":"theory-fill-capture","nodes":[
+        {"node_id":"capture","capture":{"datasets":prepared["datasets"]}}]})
+    job=manager.submit(capture)["job_id"]
+    state=drain(manager,job,maximum=64)
+    assert state["status"]=="succeeded",state
+    captured=manager.store.path(state["nodes"]["capture.snapshot"]["artifact"]["path"])
+    bundle=SnapshotBundle.model_validate_json((captured/"bundle.json").read_bytes())
+    shutil.copytree(captured,manager.store.path("inputs/theory-fill-snapshot"))
+    request=JobRequest.model_validate({"idempotency_key":"theory-fill-scan","nodes":[{
+        "node_id":"theory","snapshot":"theory-fill-snapshot",
+        "theory":{"instruments":[{"instrument_id":"A","symbol":"600000.SH"}],
+                  "cutoffs":["2025-01-02","2025-01-03","2025-01-06"],
+                  "periods":["day"],"price_basis":"raw"}}]})
+    scan_job=manager.submit(request)["job_id"]
+    state=drain(manager,scan_job,maximum=64)
+    assert state["status"]=="succeeded",state
+    report=read_published_report(manager.store,scan_job,"theory")
+    assert report.summary["rows"][0]["directions"]["gann"]==1,report.summary["rows"][0]
+    field=publish_theory_field(manager.store,scan_job,"theory",
+        TheoryFieldRequest(period="day",theory="gann"))
+    assert field["non_null"]>=1
+    strategy=manager.store.path("inputs/theory-fill-strategy")
+    strategy.mkdir()
+    operand=field["formula_operand"]
+    program={"format_version":"1.1","missing_fields":"skip_signal",
+             "field_operands":[operand],"entry":operand["alias"]+" == 1",
+             "exit":operand["alias"]+" == -1","score":"1",
+             "max_positions":1,"weight_per_position":"0.5"}
+    (strategy/"program.json").write_text(json.dumps(program),encoding="utf-8")
+    definition=seal_definition(strategy,definition_id="test.theory.direction",version="1",
+        kind="strategy",language="controlled_daily_v1",entrypoint="program.json",files=("program.json",))
+    (strategy/"definition.json").write_bytes(canonical_bytes(definition))
+    versions=[{"dataset_id":v.contents.dataset_id,"version_id":v.version_id} for v in bundle.datasets]
+    versions.append(field["dataset"])
+    run=prepared["run"]
+    run["price_view"]={"provider_id":"tivelo.raw","mode":"raw"}
+    run["extension_fields"]=[field["field_reference"]]
+    run["execution"]={"timeframe":"1d","decision_delay_seconds":2100}
+    backtest=JobRequest.model_validate({"idempotency_key":"theory-field-fill","nodes":[{
+        "node_id":"daily","prepare":{"versions":sorted(versions,key=lambda v:v["dataset_id"]),
+        "definition":"theory-fill-strategy","run":run}}]})
+    job=manager.submit(backtest)["job_id"]
+    state=drain(manager,job,maximum=64)
+    assert state["status"]=="succeeded",state
+    output=manager.store.path(state["nodes"]["daily.execute"]["artifact"]["path"])
+    lock,result,_=read_result(output)
+    assert lock.contents.spec.execution.decision_delay_seconds==2100
+    buys=[entry for entry in result.ledger if entry.kind=="buy"]
+    assert len(buys)==1 and buys[0].instrument_id=="A" and buys[0].at.day==3
