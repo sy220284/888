@@ -1535,6 +1535,13 @@ def test_native_theory_scan_uses_snapshot_and_verified_export(make_manager):
         evidence=json.loads(z.read("output/evidence/000000.json"))
         assert evidence["symbol"]=="600000.SH"
         assert evidence["bars"][-1]["date"]=="2025-01-06"
+        import io
+        import polars as pl
+        indexed=pl.read_parquet(io.BytesIO(z.read("output/structures.parquet")))
+        assert indexed.height==1
+        assert indexed["instrument_id"][0]=="A"
+        assert indexed["evidence"][0]=="evidence/000000.json"
+        assert indexed["input_sha256"][0]==evidence["provenance"]["input_bars_sha256"]
     from app.services.engine_jobs.theory_fields import TheoryFieldRequest, publish_theory_field
     from tivelo_data import DataEngine
     from tivelo_contracts.extension_fields import ExtensionQuery

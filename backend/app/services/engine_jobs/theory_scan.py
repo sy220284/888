@@ -23,7 +23,7 @@ from .theory_scan_models import TheoryScanArchive, TheoryScanContents
 def algorithm_digest():
     app = Path(__file__).resolve().parents[2]
     paths = sorted((app/"indicators").glob("*.py")) + sorted((app/"services").glob("theory*.py"))
-    paths += [app/"services"/"three_theories.py", app/"services"/"today_research.py", Path(__file__), Path(__file__).with_name("theory_scan_models.py")]
+    paths += [app/"services"/"three_theories.py", app/"services"/"today_research.py", Path(__file__), Path(__file__).with_name("theory_scan_models.py"), Path(__file__).with_name("theory_index.py")]
     from tivelo_backtest.research import matrix, matrix_features
     from chan.xd import XD
     h = sha256()
@@ -123,6 +123,8 @@ def execute_theory_scan(store,locked,directory,observer):
     import json
     from app.services.three_theories import analyze_theory_periods,theory_response_section
     from .artifacts import publish_document
+    from .theory_index import INDEX_PATH, INDEX_VERSION, index_frame, structure_row
+    from app.services.fs_utils import atomic_write_parquet
     spec=locked.request.theory
     if algorithm_digest()!=locked.theory_code_sha256:
         raise JobError("DATA_CONFLICT","三理论计算版本已改变，请重新建立任务")
@@ -139,6 +141,7 @@ def execute_theory_scan(store,locked,directory,observer):
         files.append(ArchiveFile(path=path,sha256=sha256(raw).hexdigest(),size_bytes=len(raw)))
     count=0
     rows=[]
+    index_rows=[]
     total=len(spec.instruments)*len(spec.cutoffs)*len(spec.periods)
     with PortableSnapshotReader(store.path("inputs/"+locked.request.snapshot),snapshot_id=locked.snapshot_id) as reader:
         selected=[d for d in reader.datasets if d.contents.record_type=="bar" and d.contents.price_basis=="raw"
@@ -164,15 +167,24 @@ def execute_theory_scan(store,locked,directory,observer):
                     path=f"evidence/{count:06d}.json"
                     write(path,payload)
                     summary=theory_response_section(payload,"summary")
-                    rows.append({"symbol":instrument.symbol,"instrument_id":instrument.instrument_id,"cutoff":cutoff.isoformat(),
+                    indexed=structure_row(payload,instrument,cutoff,period,summary["overview"],path,files[-1].sha256)
+                    index_rows.append(indexed)
+                    rows.append({"symbol":instrument.symbol,"instrument_id":instrument.instrument_id,"asset":instrument.asset,
+                                 "cutoff":cutoff.isoformat(),
                                  "period":period,"latest_bar":payload["latest_bar"],"coverage":payload["daily_coverage"]["status"],
-                                 "overview":summary["overview"],"evidence":path,"sha256":files[-1].sha256})
+                                 "overview":summary["overview"],"directions":{name:indexed[name+"_direction"] for name in ("chan","elliott","gann")},
+                                 "evidence":path,"sha256":files[-1].sha256})
                     count+=1
         reader.verify()
     if observer.cancelled(): raise JobError("CANCELLED","三理论研究已取消")
-    write("summary.json",{"kind":"theory_scan","knowledge":spec.knowledge,"known_at":spec.known_at.isoformat() if spec.known_at else None,
+    atomic_write_parquet(index_frame(index_rows),directory/INDEX_PATH)
+    index_raw=(directory/INDEX_PATH).read_bytes()
+    if len(index_raw)>4*1024**2:
+        raise JobError("RESOURCE_LIMIT","三理论结构索引超过大小限制")
+    files.append(ArchiveFile(path=INDEX_PATH,sha256=sha256(index_raw).hexdigest(),size_bytes=len(index_raw),row_count=count))
+    write("summary.json",{"kind":"theory_scan","index_version":INDEX_VERSION,"knowledge":spec.knowledge,"known_at":spec.known_at.isoformat() if spec.known_at else None,
                           "snapshot_id":locked.snapshot_id,"observations":count,"rows":rows})
     contents=TheoryScanContents(snapshot_id=locked.snapshot_id,bundle_id=locked.bundle_id,algorithm_sha256=locked.theory_code_sha256,
-                                 request=spec,files=tuple(sorted(files,key=lambda f:f.path)),observations=count)
+                                 request=spec,files=tuple(sorted(files,key=lambda f:f.path)),observations=count,index_version=INDEX_VERSION)
     manifest=TheoryScanArchive(archive_id=fingerprint(contents),contents=contents)
     publish_document(store,directory/"manifest.json",manifest,observer)

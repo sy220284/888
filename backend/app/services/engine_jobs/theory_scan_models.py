@@ -48,11 +48,16 @@ class TheoryScanContents(Contract):
     request: TheoryScan
     files: tuple[ArchiveFile,...]
     observations: int
+    index_version: Literal["theory-structures-v1"] | None = Field(default=None,exclude_if=lambda v:v is None)
 
     @model_validator(mode="after")
     def complete(self) -> Self:
         total=len(self.request.instruments)*len(self.request.cutoffs)*len(self.request.periods)
         expected={"summary.json",*(f"evidence/{i:06d}.json" for i in range(total))}
+        if self.index_version:
+            expected.add("structures.parquet")
+            if not any(f.path=="structures.parquet" and f.row_count==total for f in self.files):
+                raise ValueError("三理论结构索引行数不完整")
         if self.observations != total or {f.path for f in self.files} != expected or len(self.files)!=len(expected):
             raise ValueError("三理论制品不完整")
         return self

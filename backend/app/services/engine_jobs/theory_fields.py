@@ -22,27 +22,14 @@ from app.services.today_research import CLOSE_READY
 from .artifacts import read_document, read_published_report
 from .storage import JobError
 from .theory_scan_models import TheoryScanArchive
+from .theory_index import direction_value, read_index
+import polars as pl
 
 
 class TheoryFieldRequest(Contract):
     period: Literal["day","week","month"]
     theory: Literal["chan","elliott","gann"]
     asset: Literal["stock","etf","index"] = "stock"
-
-
-def direction_value(payload, theory, cutoff):
-    forecast = payload.get("forecast") or {}
-    day = cutoff.isoformat()
-    if (forecast.get("status") != "available" or forecast.get("observed_at") != day
-            or str(forecast.get("origin_date",""))[:10] != day):
-        return None
-    selected = (forecast.get("selected") or {}).get(theory)
-    if not selected:
-        return None
-    known = str(selected.get("evidence_known_at") or "")[:10]
-    if not known or known > day or selected.get("observed_at") != day:
-        raise JobError("DATA_CONFLICT","三理论方向证据超出观察截面")
-    return {"up":1,"down":-1}.get(selected.get("direction"))
 
 
 def publish_theory_field(store, job_id, node_id, request):
@@ -78,28 +65,36 @@ def publish_theory_field(store, job_id, node_id, request):
     finished=datetime.fromisoformat(state["nodes"][node_id+".execute"]["attempts"][-1]["finished_at"])
     records=[]
     nonnull=0
-    idx=0
-    for cutoff in spec.cutoffs:
-        observed = datetime.combine(cutoff,CLOSE_READY,CN_TZ)
-        expires = datetime.combine(cutoff+timedelta(days=1),time.min,CN_TZ)
-        for item in spec.instruments:
-            for period in spec.periods:
-                path=f"evidence/{idx:06d}.json"
-                idx+=1
-                if item.asset != request.asset or period != request.period:
-                    continue
-                raw=read_document(store.path(root,path),4*1024**2)
-                if sha256(raw).hexdigest()!=declarations[path].sha256:
-                    raise JobError("ARTIFACT_CORRUPT","三理论证据摘要已改变")
-                payload=json.loads(raw)
-                if (payload.get("symbol"),payload.get("period"),payload.get("cutoff")) != (item.symbol,period,cutoff.isoformat()):
-                    raise JobError("DATA_CONFLICT","三理论证据坐标与归档不符")
-                value=direction_value(payload,request.theory,cutoff)
-                nonnull+=int(value is not None)
-                records.append(ExtensionValue(field_sha256=digest,instrument_id=item.instrument_id,
-                    effective_at=observed,available_at=observed,valid_until=expires,
-                    ingested_at=max(finished,observed),revision_id=declarations[path].sha256,
-                    source_id=source_id,int_value=value))
+    if archive.contents.index_version:
+        frame=read_index(store,root,archive).filter(
+            (pl.col("asset")==request.asset)&(pl.col("period")==request.period))
+        observations=frame.select("instrument_id","cutoff",request.theory+"_direction","evidence_sha256").iter_rows()
+    else:
+        # Immutable v1 archives remain publishable; they predate the index.
+        def legacy_observations():
+            idx=0
+            for cutoff in spec.cutoffs:
+                for item in spec.instruments:
+                    for period in spec.periods:
+                        path=f"evidence/{idx:06d}.json"
+                        idx+=1
+                        if item.asset != request.asset or period != request.period:
+                            continue
+                        raw=read_document(store.path(root,path),4*1024**2)
+                        if sha256(raw).hexdigest()!=declarations[path].sha256:
+                            raise JobError("ARTIFACT_CORRUPT","三理论证据摘要已改变")
+                        payload=json.loads(raw)
+                        if (payload.get("symbol"),payload.get("period"),payload.get("cutoff")) != (item.symbol,period,cutoff.isoformat()):
+                            raise JobError("DATA_CONFLICT","三理论证据坐标与归档不符")
+                        yield item.instrument_id,cutoff,direction_value(payload,request.theory,cutoff),declarations[path].sha256
+        observations=legacy_observations()
+    for instrument_id,cutoff,value,revision in observations:
+        observed=datetime.combine(cutoff,CLOSE_READY,CN_TZ)
+        expires=datetime.combine(cutoff+timedelta(days=1),time.min,CN_TZ)
+        nonnull+=int(value is not None)
+        records.append(ExtensionValue(field_sha256=digest,instrument_id=instrument_id,
+            effective_at=observed,available_at=observed,valid_until=expires,
+            ingested_at=max(finished,observed),revision_id=revision,source_id=source_id,int_value=value))
     with TemporaryDirectory(prefix="theory-field-") as tmp:
         path=Path(tmp)/"observations.jsonl"
         path.write_text("".join(v.model_dump_json()+"\n" for v in records),encoding="utf-8")
