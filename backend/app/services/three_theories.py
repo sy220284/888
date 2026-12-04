@@ -55,6 +55,7 @@ from app.indicators.gann_original import original_analysis, reverse_swing_observ
 from app.services.theory_minute import read_minutes
 from app.services.shared_work import SharedWork
 from app.services.theory_checkpoints import daily_f1_checkpoint
+from app.services.theory_structure_store import cached_structure
 from app.services.theory_price_basis import project_prices
 from app.services.today_research import CLOSE_READY, VENUES, calendar_days, closed_through
 
@@ -356,13 +357,32 @@ def _chan_inputs(rows: list[dict]) -> list[dict]:
     ]
 
 
+def _prepare_history(repo, symbol, history_start, end, calendar_now, price_basis):
+    sessions = visible_sessions(symbol, history_start, calendar_now)
+    # External research adapters without a status source carry no positive
+    # evidence; their unknown gaps remain gaps rather than assumed suspensions.
+    status_reader = getattr(repo, "get_daily_nontrading_evidence", None)
+    nontrading = status_reader(symbol, history_start, end) if status_reader is not None else {}
+    raw_history = _read_bars(repo, symbol, history_start, end, nontrading)
+    factors = []
+    history = raw_history
+    basis_meta = {"mode": "raw", "availability": "current_archive_closed_prefix"}
+    basis_label = PRICE_BASIS
+    if price_basis != "raw":
+        asset = repo.resolve_asset_type(symbol)
+        factors = repo.get_theory_factor_events(symbol, end, asset).to_dicts()
+        history, basis_meta = project_prices(raw_history, factors, symbol, end, price_basis)
+        basis_label = ("前复权" if price_basis == "qfq" else "后复权") + "（当前档案按截止日生效事件重算）"
+    return sessions, nontrading, raw_history, factors, history, basis_meta, basis_label
+
+
 def _analyze_three_theories(
     repo, symbol: str, period: Period, now: datetime, as_of: date | None = None,
     anchor: date | None = None, side: str | None = None, unit: float | None = None,
     bi_standard: BiStandard = "81",
     price_basis: Literal["raw", "qfq", "hfq"] = "raw",
     verify_intraday: bool = False,
-    minutes: int = 5, session_count: int = 10,
+    minutes: int = 5, session_count: int = 10, *, prepared=None,
 ) -> dict:
     cutoff = closed_through(now)
     if as_of is not None and as_of > cutoff:
@@ -381,21 +401,9 @@ def _analyze_three_theories(
     # Read once across the longest horizon, then preserve each period's
     # previous input bounds for independent candidates and shared context.
     history_start = start if period == "minute" else (end - timedelta(days=9000)).replace(day=1)
-    sessions = visible_sessions(symbol, history_start, calendar_now)
-    # External research adapters without a status source carry no positive
-    # evidence; their unknown gaps remain gaps rather than assumed suspensions.
-    status_reader = getattr(repo, "get_daily_nontrading_evidence", None)
-    nontrading = status_reader(symbol, history_start, end) if status_reader is not None else {}
-    raw_history = _read_bars(repo, symbol, history_start, end, nontrading)
-    factors = []
-    history = raw_history
-    basis_meta = {"mode": "raw", "availability": "current_archive_closed_prefix"}
-    basis_label = PRICE_BASIS
-    if price_basis != "raw":
-        asset = repo.resolve_asset_type(symbol)
-        factors = repo.get_theory_factor_events(symbol, end, asset).to_dicts()
-        history, basis_meta = project_prices(raw_history, factors, symbol, end, price_basis)
-        basis_label = ("前复权" if price_basis == "qfq" else "后复权") + "（当前档案按截止日生效事件重算）"
+    if prepared is None:
+        prepared = _prepare_history(repo, symbol, history_start, end, calendar_now, price_basis)
+    sessions, nontrading, raw_history, factors, history, basis_meta, basis_label = prepared
     coverage = None
     input_rows, daily_coverage = _complete_input(
         [row for row in history if row["date"] >= start], period, end, sessions, nontrading,
@@ -481,7 +489,7 @@ def _analyze_three_theories(
             for d in calendar_days(venue, year)
         ])
     key = _content_digest((payload, calendar_version, str(now.tzinfo)))
-    return deepcopy(_ANALYSIS_WORK.run(key, calculate, ttl_s=300))
+    return deepcopy(_ANALYSIS_WORK.run(key, lambda: cached_structure(repo, key, calculate) if period != "minute" else calculate(), ttl_s=300))
 
 
 def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_standard,
@@ -631,6 +639,25 @@ def analyze_three_theories(
     with theory_scope():
         return _analyze_three_theories(repo, symbol, period, now, as_of, anchor, side, unit,
                                       bi_standard, price_basis, verify_intraday, minutes, session_count)
+
+
+def analyze_theory_periods(repo, symbol, periods, now, as_of=None, *,
+                           bi_standard="81", price_basis="raw"):
+    """One source read and adjustment per symbol/cutoff, independent period proofs."""
+    periods = tuple(periods)
+    if not periods or len(set(periods)) != len(periods) or set(periods)-{"day","week","month"}:
+        raise ValueError("批量分析只接受唯一日周月周期")
+    cutoff = closed_through(now)
+    end = as_of or cutoff
+    if end > cutoff:
+        raise ValueError("分析日期必须在已收盘日期范围内")
+    calendar_now = min(now, datetime.combine(end, CLOSE_READY, tzinfo=now.tzinfo)) if as_of else now
+    prepared = _prepare_history(repo, symbol, (end-timedelta(days=9000)).replace(day=1),
+                                end, calendar_now, price_basis)
+    with theory_scope():
+        for period in periods:
+            yield period, _analyze_three_theories(repo,symbol,period,now,as_of,
+                bi_standard=bi_standard,price_basis=price_basis,prepared=prepared)
 
 
 def theory_response_section(payload: dict, section: str) -> dict:

@@ -3,7 +3,8 @@ from datetime import datetime, time, timedelta
 from decimal import Context, localcontext
 from hashlib import sha256
 from pathlib import Path
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
+from types import SimpleNamespace
 from inspect import getfile
 
 import polars as pl
@@ -27,7 +28,13 @@ def algorithm_digest():
     from chan.xd import XD
     h = sha256()
     for package in ("chan-lun-core", "numpy", "numba", "tivelo-backtest", "tivelo-contracts", "polars"):
-        h.update(package.encode()+b"\0"+version(package).encode()+b"\0")
+        try:
+            installed = version(package)
+        except PackageNotFoundError:
+            if package != "numba":
+                raise
+            installed = "unavailable"
+        h.update(package.encode()+b"\0"+installed.encode()+b"\0")
     for module in (matrix, matrix_features, XD, PortableSnapshotReader):
         path=Path(getfile(module))
         h.update(path.name.encode()+b"\0"+path.read_bytes()+b"\0")
@@ -114,7 +121,7 @@ class SnapshotTheoryRepo:
 
 def execute_theory_scan(store,locked,directory,observer):
     import json
-    from app.services.three_theories import analyze_three_theories,theory_response_section
+    from app.services.three_theories import analyze_theory_periods,theory_response_section
     from .artifacts import publish_document
     spec=locked.request.theory
     if algorithm_digest()!=locked.theory_code_sha256:
@@ -146,11 +153,14 @@ def execute_theory_scan(store,locked,directory,observer):
         for cutoff in spec.cutoffs:
             if observer.cancelled(): raise JobError("CANCELLED","三理论研究已取消")
             repo=SnapshotTheoryRepo(reader,spec,cutoff)
+            repo.store=SimpleNamespace(data_dir=store.data_dir)
             for instrument in spec.instruments:
-                for period in spec.periods:
+                if observer.cancelled(): raise JobError("CANCELLED","三理论研究已取消")
+                for period,payload in analyze_theory_periods(repo,instrument.symbol,spec.periods,
+                        datetime.combine(cutoff,CLOSE_READY,CN_TZ),cutoff,
+                        bi_standard=spec.bi_standard,price_basis=spec.price_basis):
+                    if observer.cancelled(): raise JobError("CANCELLED","三理论研究已取消")
                     observer.progress(count,total,"theory_scan")
-                    payload=analyze_three_theories(repo,instrument.symbol,period,datetime.combine(cutoff,CLOSE_READY,CN_TZ),cutoff,
-                                                  bi_standard=spec.bi_standard,price_basis=spec.price_basis)
                     path=f"evidence/{count:06d}.json"
                     write(path,payload)
                     summary=theory_response_section(payload,"summary")
