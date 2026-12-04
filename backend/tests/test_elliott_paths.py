@@ -11,15 +11,42 @@ from app.indicators.theory_search_budget import SearchBudget
 
 
 def exhaustive(nodes, count):
+    if len(nodes) <= count:
+        return
     for mids in combinations(range(1, len(nodes) - 1), count - 1):
         indexes = (0, *mids, len(nodes) - 1)
-        if all(
-            nodes[i].high != nodes[j].high
-            and min(nodes[i].price, nodes[j].price) <= min(p.price for p in nodes[i:j + 1])
-            and max(p.price for p in nodes[i:j + 1]) >= max(p.price for p in nodes[i:j + 1])
-            for i, j in zip(indexes, indexes[1:])
-        ):
+        valid = True
+        for i, j in zip(indexes, indexes[1:]):
+            a, b = nodes[i], nodes[j]
+            lo, hi = sorted((a.price, b.price))
+            if a.high == b.high or any(not lo <= p.price <= hi for p in nodes[i + 1:j]):
+                valid = False
+                break
+        if valid:
             yield tuple(nodes[i] for i in indexes)
+
+
+def legacy_paths(nodes, count):
+    """Independent oracle: original all-edge graph and exact-depth traversal."""
+    terminal = len(nodes) - 1
+    edges = [[] for _ in nodes]
+    for i, left in enumerate(nodes[:-1]):
+        low = high = left.price
+        for j in range(i + 1, len(nodes)):
+            right = nodes[j]
+            if left.high != right.high and min(left.price, right.price) <= low <= high <= max(left.price, right.price):
+                edges[i].append(j)
+            low, high = min(low, right.price), max(high, right.price)
+
+    def visit(i, remaining, path):
+        if remaining == 0:
+            if i == terminal:
+                yield tuple(nodes[j] for j in path)
+            return
+        for j in edges[i]:
+            yield from visit(j, remaining - 1, (*path, j))
+
+    return list(visit(0, count, (0,)))
 
 
 @pytest.mark.parametrize("count", [3, 5])
@@ -28,7 +55,7 @@ def test_exact_path_order_and_equal_extrema(count):
     for n in range(2, 15):
         for _ in range(100):
             nodes = [Pivot(i, rng.randrange(1, 10), bool(rng.getrandbits(1)), i) for i in range(n)]
-            assert list(reachable_paths(nodes, count)) == list(exhaustive(nodes, count))
+            assert list(reachable_paths(nodes, count)) == legacy_paths(nodes, count) == list(exhaustive(nodes, count))
 
 
 @pytest.mark.parametrize("count", [3, 5])
