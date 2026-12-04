@@ -1,0 +1,80 @@
+name: 三理论批量性能精确对照
+on:
+  push:
+    branches: [feat/three-theory-analysis]
+    paths:
+      - backend/scripts/benchmark_theory_batch.py
+      - .github/workflows/three-theory-batch-perf.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  paired:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: e7d6a8dae9197a50316da06a549684c8d98f8862
+          path: baseline
+      - uses: astral-sh/setup-uv@v6
+      - name: 固定行情档案校验与安全解包
+        run: |
+          curl --fail --location --retry 3 -o /tmp/qlib.tar.gz https://github.com/chenditc/investment_data/releases/download/2026-12-02/qlib_bin.tar.gz
+          echo 'c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3  /tmp/qlib.tar.gz' | sha256sum -c -
+          test "$(stat -c%s /tmp/qlib.tar.gz)" = 573855585
+          mkdir /tmp/market
+          python - <<'PY'
+          import tarfile
+          with tarfile.open('/tmp/qlib.tar.gz') as f:
+              for m in f.getmembers():
+                  if not (m.isfile() or m.isdir()): raise ValueError(m.name)
+              f.extractall('/tmp/market',filter='data')
+          PY
+          find /tmp/market -type d -name calendars -printf '%h\n' | head -1 > /tmp/market-root
+          test -s /tmp/market-root
+      - name: 同机旧版基线
+        working-directory: baseline/backend
+        run: |
+          uv sync --extra dev --frozen
+          PYTHONPATH="$PWD" uv run --frozen python "$GITHUB_WORKSPACE/backend/scripts/benchmark_theory_batch.py" run --data "$(cat /tmp/market-root)" --mode single --shard ${{ matrix.shard }} --output /tmp/baseline.json
+      - name: 同机新版完整与筛选
+        working-directory: backend
+        run: |
+          uv sync --extra dev --frozen
+          PYTHONPATH="$PWD" uv run --frozen python scripts/benchmark_theory_batch.py run --data "$(cat /tmp/market-root)" --mode batch --shard ${{ matrix.shard }} --output /tmp/current.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paired-${{ matrix.shard }}
+          path: |
+            /tmp/baseline.json
+            /tmp/current.json
+  compare:
+    needs: paired
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: paired-*
+          path: /tmp/paired
+      - working-directory: backend
+        run: |
+          mkdir /tmp/old /tmp/new
+          for d in /tmp/paired/paired-*; do
+            cp "$d/baseline.json" "/tmp/old/$(basename "$d").json"
+            cp "$d/current.json" "/tmp/new/$(basename "$d").json"
+          done
+          uv sync --extra dev --frozen
+          PYTHONPATH="$PWD" uv run --frozen python scripts/benchmark_theory_batch.py merge --baseline /tmp/old --current /tmp/new --output /tmp/summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paired-summary
+          path: /tmp/summary.json
