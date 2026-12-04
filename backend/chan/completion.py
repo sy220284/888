@@ -148,13 +148,21 @@ _FrozenPartition = namedtuple("_FrozenPartition", "kind complete direction start
 
 
 @lru_cache(maxsize=256)
-def confirmed_partition(prefix):
-    """Share immutable exact-prefix partitions across completion and lineage."""
-    moves, traces = _level_up_traced(prefix)
+def _causal_partition(prefix):
+    """One immutable partition and its actual completion evidence positions."""
+    completed_at = []
+    moves, traces = _level_up_traced(prefix, completed_at=completed_at)
     return (tuple(_FrozenPartition(m.kind, m.complete, m.direction, m.start_dt, m.end_dt,
                                   m.high, m.low, m.seg_start, m.seg_end, tuple(m.centers))
                   for m in moves),
-            tuple(tuple(tuple(span) for span in trace) for trace in traces))
+            tuple(tuple(tuple(span) for span in trace) for trace in traces),
+            tuple(completed_at))
+
+
+def confirmed_partition(prefix):
+    """Share the same causal decomposition across structure consumers."""
+    moves, traces, _ = _causal_partition(tuple(prefix))
+    return moves, traces
 
 
 # VENDORED-LOCAL-CHANGE: retain exact center formation units with a completed movement.
@@ -182,8 +190,7 @@ def confirm_level_up(units, as_of, next_level, *, center_formations=None):
     # VENDORED-LOCAL-CHANGE: the causal partition already visits evidence
     # in observation order. Record completion at the exact decision index
     # and expand to its arrival batch, preserving the former prefix contract.
-    completed_at = []
-    moves, traces = _level_up_traced(visible, completed_at=completed_at)
+    moves, traces, completed_at = _causal_partition(tuple(visible))
     arrival_stops = [len(visible)] * len(visible)
     stop = len(visible)
     for i in range(len(visible)-1, -1, -1):

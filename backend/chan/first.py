@@ -15,8 +15,7 @@ import math
 from chan.availability import _available_bars
 from chan.bars import _bar_time, validate_bars
 from chan.bc import macd_series
-from chan.completion import _visible_units, confirm_level_up
-from chan.recurse import _level_up_traced
+from chan.completion import _visible_units, confirm_level_up, confirmed_partition
 from chan.second import ConfirmedCenter, _price, _time
 from chan._series import _finite_number
 
@@ -135,8 +134,8 @@ def scan_first_points(units, bars, as_of, level, zero_axis_ratio=0.005):
         if trend.kind not in ('up', 'down'):
             excluded.append((trend.move_id, 'not_trend'))
             continue
-        prefix = [u for u in visible if u.move_id in trend.evidence_ids]
-        decomposed, traces = _level_up_traced(prefix)
+        prefix = visible[:len(trend.evidence_ids)]
+        decomposed, traces = confirmed_partition(prefix)
         pair = next((m, spans) for m, spans in zip(decomposed, traces)
                     if m.complete and m.start_dt == trend.start_dt)
         move, spans = pair

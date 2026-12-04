@@ -472,3 +472,52 @@ def test_single_pass_f2_matches_prefix_oracle_with_batched_arrivals():
         actual=confirm_level_up(units,units[-1].confirmed_dt,"L2",center_formations=actual_formations)
         assert actual==list(expected.values())
         assert actual_formations==formations
+
+
+def test_lineage_suffix_replay_matches_full_prefix_oracle(monkeypatch):
+    from random import Random
+    from chan import ConfirmedMove
+    from chan import lineage
+    from chan.recurse import _level_up_traced
+
+    rng = Random(845)
+    start = datetime(2025, 1, 1)
+    for sample in range(25):
+        prices = [1000.]
+        for i in range(100):
+            prices.append(prices[-1] + (1 if i % 2 == 0 else -1) * rng.uniform(1, 15))
+        units = [ConfirmedMove(str(i), "L1", "up" if b > a else "down",
+                 start + timedelta(days=i), start + timedelta(days=i+1), a, b,
+                 min(a, b), max(a, b), start + timedelta(days=(i//3+1)*3+1))
+                 for i, (a, b) in enumerate(zip(prices, prices[1:]))]
+        actual = lineage.track_center_lineage(units, units[-1].confirmed_dt, "L2", "L3")
+        with monkeypatch.context() as m:
+            m.setattr(lineage, "_lineage_partition", lambda prefix, boundary: _level_up_traced(prefix))
+            expected = lineage.track_center_lineage(units, units[-1].confirmed_dt, "L2", "L3")
+        assert actual == expected
+
+
+def test_causal_partition_is_shared_across_completion_consumers(monkeypatch):
+    from chan import completion
+    from chan import ConfirmedMove
+    from chan.recurse import _level_up_traced
+
+    start = datetime(2025, 1, 1)
+    prices = [10, 20, 12, 18, 25, 22, 15, 19, 13]
+    units = [ConfirmedMove(str(i), "L1", "up" if b > a else "down",
+             start + timedelta(days=i), start + timedelta(days=i+1), a, b,
+             min(a, b), max(a, b), start + timedelta(days=i+2))
+             for i, (a, b) in enumerate(zip(prices, prices[1:]))]
+    calls = []
+    def trace(*args, **kwargs):
+        calls.append(1)
+        return _level_up_traced(*args, **kwargs)
+    completion._causal_partition.cache_clear()
+    monkeypatch.setattr(completion, "_level_up_traced", trace)
+    try:
+        first = completion.confirm_level_up(units, units[-1].confirmed_dt, "L2")
+        completion.confirmed_partition(units)
+        assert completion.confirm_level_up(units, units[-1].confirmed_dt, "L2") == first
+        assert len(calls) == 1
+    finally:
+        completion._causal_partition.cache_clear()

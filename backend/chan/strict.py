@@ -101,9 +101,8 @@ import json
 from chan._intervals import _range3
 from chan._series import _finite_number
 from chan.bars import _bar_time
-from chan.completion import _visible_units, confirm_level_up
+from chan.completion import _visible_units, confirm_level_up, confirmed_partition
 from chan.first import _net, _tail
-from chan.recurse import _level_up_traced
 from chan.second import _price, _time
 
 # 四类返回语义(R3规格§11.6): 候选/成立/证据不足/否决。
@@ -382,8 +381,8 @@ def scan_strict_divergence(units, as_of, level, force_fn=None,
         if trend.kind not in ('up', 'down'):
             skipped.append((trend.move_id, 'not_trend'))
             continue
-        prefix = [u for u in visible if u.move_id in trend.evidence_ids]
-        decomposed, traces = _level_up_traced(prefix)
+        prefix = visible[:len(trend.evidence_ids)]
+        decomposed, traces = confirmed_partition(prefix)
         pair = next(((m, spans) for m, spans in zip(decomposed, traces)
                      if m.complete and m.start_dt == trend.start_dt), None)
         if pair is None:
@@ -408,7 +407,7 @@ def scan_strict_divergence(units, as_of, level, force_fn=None,
             leave[-1].end_dt, _price(leave[-1].end_price)))
     open_tail = False
     if visible:
-        decomposed, traces = _level_up_traced(visible)
+        decomposed, traces = confirmed_partition(visible)
         tail_move, tail_spans = decomposed[-1], traces[-1]
         open_tail = not tail_move.complete
         if open_tail:
@@ -498,7 +497,7 @@ def _chain_windows(units, direction):
     (无回试边界或对照/背驰段为空)。中枢区间冻结于首三单元,
     延伸不改变(zd,zg)。
     """
-    decomposed, traces = _level_up_traced(units)
+    decomposed, traces = confirmed_partition(units)
     last = next((i for i in range(len(traces) - 1, -1, -1)
                  if traces[i]), None)
     if last is None:

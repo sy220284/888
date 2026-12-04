@@ -68,8 +68,8 @@ from collections import namedtuple
 from typing import Any, List, Optional
 
 from chan._intervals import _range3
-from chan.completion import _visible_units, confirmed_partition
-from chan.recurse import _unit_dir
+from chan.completion import _visible_units
+from chan.recurse import _level_up_traced, _unit_dir
 from chan.second import _text
 from chan.strict import _identity
 
@@ -197,6 +197,11 @@ def _nine_range(visible: List[Any], start: int):
     return max(lows), min(highs)
 
 
+def _lineage_partition(prefix, boundary):
+    """Re-evaluate only the suffix after the last causally completed type."""
+    return _level_up_traced(prefix, start=boundary)
+
+
 def track_center_lineage(units, as_of, next_level, upper_level=None):
     """已确认次级单元前缀 -> 中枢事件流与快照版本链(课 20/35)。
 
@@ -212,9 +217,9 @@ def track_center_lineage(units, as_of, next_level, upper_level=None):
     中枢新身份、basis='nine_segment'、首九单元三×三交集快照,
     旧身份不删除); 缺省两者均不产生, 其余行为不变。级别邻接由
     调用方明示配置, 不猜 K 线周期。
-    返回 CenterLineage(centers, events)。内部逐到达批重放
-    recurse._level_up_traced, 复杂度 O(n^2) 最坏时间, 输入应是
-    走势类型序列, 不是逐笔原始行情。无跨调用缓存。
+    返回 CenterLineage(centers, events)。每批仅重放未完成走势尾部;
+    已完成切分的中枢及其事件保持冻结。长时间未完成的单一走势
+    最坏仍为 O(n^2), 输入应是走势类型序列。
     """
     visible, _time_kind = _visible_units(units, as_of, next_level)
     if upper_level is not None:
@@ -229,12 +234,17 @@ def track_center_lineage(units, as_of, next_level, upper_level=None):
     latest = {}  # center_id -> 最新快照(供新生关系基准)
     prev_center_id = None  # type: Optional[str]
     reorganized = set()  # 已产生 reorganized 事件的同级别中枢身份
+    boundary = 0
     for stop in range(1, len(visible) + 1):
         if stop < len(visible) and \
                 visible[stop - 1].confirmed_dt == visible[stop].confirmed_dt:
             continue  # 同一到达时刻整批处理, 不虚构批内不同到达时间。
         batch_dt = visible[stop - 1].confirmed_dt
-        _, traces = confirmed_partition(tuple(visible[:stop]))
+        moves, traces = _lineage_partition(visible[:stop], boundary)
+        for move in moves:
+            if not move.complete:
+                break
+            boundary = move.seg_end + 1
         batch = []  # type: List[CenterEvent]
         for spans in traces:
             for start, formed_idx, ext in spans:
