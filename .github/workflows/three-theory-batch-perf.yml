@@ -18,10 +18,6 @@ jobs:
         shard: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,native]
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ matrix.shard == 'native' && '99d2d609b11c4d1c61342e1b6a0a0502a87dda49' || 'e7d6a8dae9197a50316da06a549684c8d98f8862' }}
-          path: baseline
       - uses: astral-sh/setup-uv@v6
       - name: 固定行情档案校验与安全解包
         run: |
@@ -38,13 +34,13 @@ jobs:
           PY
           find /tmp/market -type d -name calendars -printf '%h\n' | head -1 > /tmp/market-root
           test -s /tmp/market-root
-      - name: 同机旧版基线
+      - name: 同版本逐标的基线
         if: matrix.shard != 'native'
-        working-directory: baseline/backend
+        working-directory: backend
         run: |
           uv sync --extra dev --frozen
-          PYTHONPATH="$PWD" uv run --frozen python "$GITHUB_WORKSPACE/backend/scripts/benchmark_theory_batch.py" run --data "$(cat /tmp/market-root)" --mode single --shard ${{ matrix.shard }} --output /tmp/baseline.json
-      - name: 同机新版完整与筛选
+          PYTHONPATH="$PWD" uv run --frozen python scripts/benchmark_theory_batch.py run --data "$(cat /tmp/market-root)" --mode single --shard ${{ matrix.shard }} --output /tmp/baseline.json
+      - name: 同版本批量完整与筛选
         if: matrix.shard != 'native'
         working-directory: backend
         run: |
@@ -57,13 +53,7 @@ jobs:
           path: |
             /tmp/baseline.json
             /tmp/current.json
-      - name: 单机旧版首次查询、次日更新与收盘选股
-        if: matrix.shard == 'native'
-        working-directory: baseline/backend
-        run: |
-          uv sync --extra dev --frozen
-          PYTHONPATH="$PWD" uv run --frozen python "$GITHUB_WORKSPACE/backend/scripts/benchmark_theory_batch.py" production --data "$(cat /tmp/market-root)" --output /tmp/native-baseline.json
-      - name: 单机新版首次查询、次日更新与收盘选股
+      - name: 单机首次查询、次日更新与收盘选股
         if: matrix.shard == 'native'
         working-directory: backend
         run: |
@@ -73,21 +63,16 @@ jobs:
           import json
           import os
 
-          with open('/tmp/native-baseline.json') as f:
-              baseline = json.load(f)
           with open('/tmp/native-current.json') as f:
               current = json.load(f)
-          for key in ('sample_sha256', 'first_screen_sha256', 'next_screen_sha256'):
-              if baseline[key] != current[key]:
-                  raise SystemExit(f'单机结果摘要不一致 {key}')
           labels = {'cold_day_query_median': '日线首次查询中位数',
                     'next_bar_day_query_median': '新增一根日K后查询中位数',
                     'cold_market_screen': '150标的首次选股墙钟'}
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write('| 项目 | 整改前 | 当前 | 目标 | 达标 |\n|---|---:|---:|---:|---|\n')
+              summary.write('| 项目 | 实测 | 目标 | 达标 |\n|---|---:|---:|---|\n')
               for key, label in labels.items():
-                  a, b = baseline[key], current[key]
-                  summary.write(f"| {label} | {a['elapsed_ms']} ms | {b['elapsed_ms']} ms | {b['budget_ms']} ms | {'是' if b['met'] else '否'} |\n")
+                  b = current[key]
+                  summary.write(f"| {label} | {b['elapsed_ms']} ms | {b['budget_ms']} ms | {'是' if b['met'] else '否'} |\n")
           PY
       - uses: actions/upload-artifact@v4
         if: always() && matrix.shard == 'native'

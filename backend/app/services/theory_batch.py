@@ -5,7 +5,9 @@ from types import SimpleNamespace
 import polars as pl
 
 from app.indicators.theory_compute import packed_theory_axes, theory_scope
+from app.repository import RawDailyUnavailable
 from app.services import three_theories as svc
+from app.services.theory_price_basis import TheoryInputError
 
 CHUNK_SIZE = 64
 RAW_SCHEMA = {"date":pl.Date, **{f"raw_{k}":pl.Float64 for k in ("open","high","low","close","volume")}}
@@ -18,13 +20,12 @@ class MarketChunk:
         self.assets = {symbol:repo.resolve_asset_type(symbol) for symbol in symbols}
         self.store = getattr(repo,"store",None)
         self.raw, self.factors, self.status = {}, {}, {}
+        read_daily = getattr(repo, "get_theory_raw_daily", repo.get_backtest_raw_daily)
         for asset in sorted(set(self.assets.values())):
             members = [s for s in symbols if self.assets[s]==asset]
             try:
-                raw=repo.get_backtest_raw_daily(members,start,end,asset_type=asset,include_volume=True)
-            except ValueError as exc:
-                if str(exc) not in {"回测区间没有本地原始日 K，请先同步行情","所选标的没有本地原始日 K，请先同步行情"}:
-                    raise
+                raw=read_daily(members,start,end,asset_type=asset,include_volume=True)
+            except RawDailyUnavailable:
                 raw=pl.DataFrame(schema={"symbol":pl.String,**RAW_SCHEMA})
             if not raw.is_empty():
                 for (symbol,), frame in raw.partition_by("symbol",as_dict=True).items():
@@ -52,7 +53,7 @@ class MarketChunk:
 
     def get_theory_factor_events(self,symbol,end,asset):
         if asset=="index":
-            raise ValueError("该资产没有复权因子")
+            raise TheoryInputError("该资产没有复权因子")
         frame=self.factors.get(symbol)
         return pl.DataFrame(schema=FACTOR_SCHEMA) if frame is None else frame.filter(pl.col("trade_date").is_null() | (pl.col("trade_date")<=end))
 
@@ -112,7 +113,7 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
             try:
                 prepared=svc._prepare_history(chunk,symbol,start,end,calendar_now,price_basis)
                 histories[symbol]=prepared
-            except ValueError as exc:
+            except TheoryInputError as exc:
                 if on_error is None:
                     raise
                 on_error(symbol,str(exc))
@@ -127,6 +128,14 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
                     for period in periods:
                         if cancelled and cancelled():
                             return
-                        yield symbol,period,svc._analyze_three_theories(
-                            chunk,symbol,period,now,as_of,bi_standard=bi_standard,
-                            price_basis=price_basis,prepared=histories[symbol],screen_only=screen_only)
+                        try:
+                            payload = svc._analyze_three_theories(
+                                chunk, symbol, period, now, as_of, bi_standard=bi_standard,
+                                price_basis=price_basis, prepared=histories[symbol], screen_only=screen_only,
+                            )
+                        except TheoryInputError as exc:
+                            if on_error is None:
+                                raise
+                            on_error(symbol, str(exc))
+                            break
+                        yield symbol, period, payload

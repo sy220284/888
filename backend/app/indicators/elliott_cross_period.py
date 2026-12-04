@@ -1,9 +1,24 @@
 """Exact coarse/fine endpoint evidence on the original daily price axis."""
 from datetime import date
-from itertools import pairwise, product
+from dataclasses import dataclass
+from itertools import pairwise
 
 from app.indicators.elliott import pivot_events
-from app.indicators.elliott_grammar import child_templates, parse_wave_grammar, valid_children
+from app.indicators.elliott_grammar import child_templates, parse_wave_grammar
+
+
+@dataclass
+class _SearchBudget:
+    limit: int
+    remaining: int
+
+    @classmethod
+    def start(cls, limit):
+        return cls(limit, limit)
+
+    @property
+    def spent(self):
+        return self.limit - self.remaining
 
 
 def bucket(day, period):
@@ -37,13 +52,65 @@ def source_endpoints(parent, period, daily_bars, *, groups=None):
     return mapped
 
 
-def reconcile_period(parent, period, daily_bars, searcher=None, *, mapped=None, finer_proof=None, final=True):
+def _best_children(parent, templates, choices, proofs, limit):
+    """Maximize additive evidence within each legal child template."""
+    examined = 0
+    best = None
+    compound = parent["family"] == "CMB"
+    truncated = parent["family"] == "I" and parent.get("subtype") in ("short", "touch")
+    by_family = []
+    for index, leg in enumerate(choices):
+        families = {}
+        for order, child in enumerate(leg):
+            kind, status = child["family"], child["status"]
+            if truncated and index == len(choices) - 1 and (kind, status) != ("I", "recursive_pass"):
+                continue
+            rank = (proofs.get(id(child), {}).get("status") == "exact_direct_children",
+                    status == "recursive_pass", status == "leaf_grain", child["score"])
+            incumbent = families.get(kind)
+            if incumbent is None or rank > incumbent[0]:
+                families[kind] = rank, -order, child
+        by_family.append(families)
+
+    for template in templates:
+        states = {(0, 0): ((0, 0, 0, 0.), (), ())}
+        for index, (families, allowed) in enumerate(zip(by_family, template, strict=True)):
+            next_states = {}
+            for (zigzags, triangles), (score, order, group) in states.items():
+                for kind in allowed:
+                    if kind not in families:
+                        continue
+                    if examined >= limit:
+                        return None, examined, True
+                    examined += 1
+                    action = compound and index % 2 == 0
+                    key = (zigzags + int(action and kind == "Z"), triangles + int(action and kind == "T"))
+                    if max(key) > 1:
+                        continue
+                    rank, position, child = families[kind]
+                    candidate = (tuple(a + b for a, b in zip(score, rank, strict=True)),
+                                 (*order, position), (*group, child))
+                    current = next_states.get(key)
+                    if current is None or candidate[:2] > current[:2]:
+                        next_states[key] = candidate
+            states = next_states
+        for candidate in states.values():
+            if best is None or candidate[:2] > best[:2]:
+                best = candidate
+    return (best[2] if best else None), examined, False
+
+
+def reconcile_period(parent, period, daily_bars, searcher=None, *, mapped=None, finer_proof=None, final=True,
+                     combination_budget=512, shared_budget=None):
     """Attempt exact direct-child coverage of one declared coarse candidate."""
     if mapped is None:
         mapped = source_endpoints(parent, period, daily_bars)
     result = {"period": period, "family": parent["family"], "endpoints": mapped,
               "status": "unresolved", "legs": [], "bounded": False,
-              "confirmed_at": parent["confirmed_at"]}
+              "confirmed_at": parent["confirmed_at"], "combinations_examined": 0}
+    if parent.get("status") == "review_only" or parent.get("subtype") == "unresolved":
+        result.update(status="review_only", reason="parent_geometry_requires_review")
+        return result
     if any(p["date"] is None for p in mapped):
         result["reason"] = next(p["status"] for p in mapped if p["date"] is None)
         return result
@@ -63,7 +130,10 @@ def reconcile_period(parent, period, daily_bars, searcher=None, *, mapped=None, 
                   parse_wave_grammar(daily_bars, endpoint_query=(a,b), families=kinds, final=child_final,
                                      pivot_limit=45, budget=4000))
         result["bounded"] |= search["search_bounded"]
-        eligible = [c for c in search["candidates"] if c["status"] in ("recursive_pass", "leaf_grain", "scale_geometry")]
+        exhausted = search.get("budget_exhausted") or search.get("endpoint_status") == "shared_budget_exhausted"
+        eligible = [c for c in search["candidates"] if not exhausted
+                    and c["status"] in ("recursive_pass", "leaf_grain", "scale_geometry")
+                    and c.get("subtype") != "unresolved"]
         recursive_count = sum(c["status"] == "recursive_pass" for c in eligible)
         if finer_proof is not None:
             for candidate in eligible:
@@ -76,18 +146,19 @@ def reconcile_period(parent, period, daily_bars, searcher=None, *, mapped=None, 
                                "recursive_count": recursive_count, "leaf_count": sum(c["status"]=="leaf_grain" for c in eligible),
                                "scaled_count":sum(c["status"]=="scale_geometry" for c in eligible),
                                "lattice_radius":search.get("pivot_radius",1),
-                               "endpoint_status": search.get("endpoint_status"), "search_bounded": search["search_bounded"],
+                               "endpoint_status": "shared_budget_exhausted" if exhausted else search.get("endpoint_status"),
+                               "search_bounded": search["search_bounded"],
                                "chosen": None,
                                "available_families": [c["family"] for c in eligible]})
     if all(choices):
-        legal = (children for children in product(*choices)
-                 if valid_children(parent["family"], tuple(c["family"] for c in children), final)
-                 and (parent["family"] != "I" or parent.get("subtype") not in ("short", "touch")
-                      or (children[-1]["family"] == "I" and children[-1]["status"] == "recursive_pass")))
-        children = max(legal, key=lambda group: (sum(proofs.get(id(c), {}).get("status") == "exact_direct_children" for c in group),
-                                                 sum(c["status"] == "recursive_pass" for c in group),
-                                                 sum(c["status"] == "leaf_grain" for c in group),
-                                                 sum(c["score"] for c in group)), default=None)
+        budget = min(combination_budget, shared_budget.remaining) if shared_budget is not None else combination_budget
+        children, examined, exhausted = _best_children(parent, templates, choices, proofs, budget)
+        if shared_budget is not None:
+            shared_budget.remaining -= examined
+        result["combinations_examined"] = examined
+        if exhausted:
+            result.update(status="budget_exhausted", reason="child_combination_budget_exhausted", bounded=True)
+            return result
         if children is not None:
             for leg, child in zip(result["legs"],children,strict=True):
                 leg["chosen"] = child
@@ -114,6 +185,7 @@ def reconcile_period(parent, period, daily_bars, searcher=None, *, mapped=None, 
     elif "pivot_limit" in statuses:
         result["reason"] = "pivot_limit"
     elif "shared_budget_exhausted" in statuses:
+        result["status"] = "budget_exhausted"
         result["reason"] = "shared_budget_exhausted"
     elif all(choices) and not result["bounded"]:
         result["reason"] = "incompatible_child_families"
@@ -128,11 +200,12 @@ def reconcile_candidates(candidates,period,daily_bars,budget=24000):
         raise ValueError("跨周期搜索预算必须为正")
     if not candidates:
         return None
-    search, spent = _shared_search(daily_bars, budget)
+    shared = _SearchBudget.start(budget)
+    search = _shared_search(daily_bars, shared)
     evaluated=[]
     groups = _groups(daily_bars, period)
     for i,parent in enumerate(candidates):
-        result=reconcile_period(parent,period,daily_bars,searcher=search,
+        result=reconcile_period(parent,period,daily_bars,searcher=search,shared_budget=shared,
                                 mapped=source_endpoints(parent,period,daily_bars,groups=groups))
         result["candidate_index"]=i
         result["parent_score"]=parent["score"]
@@ -151,7 +224,7 @@ def reconcile_candidates(candidates,period,daily_bars,budget=24000):
                            "status":r["status"],"reason":r["reason"],"joint_score":r["joint_score"],
                            "bounded":r["bounded"],"covered_legs":sum(leg["recursive_count"]>0 for leg in r["legs"])}
                           for r in evaluated]
-    best["search_evaluations"]=spent()
+    best["search_evaluations"] = shared.spent
     best["search_budget"]=budget
     best["bounded"]=any(r["bounded"] for r in evaluated)
     return best
@@ -162,26 +235,24 @@ def _shared_search(bars, budget):
     event_coordinates = {(bars[p.index]['date'], p.price): p for p in events}
     event_indices = [p.index for p in events]
     scales = {}
-    remaining = budget
     cache = {}
 
     def search(a, b, kinds, final):
-        nonlocal remaining
         key = (a["date"], a["price"], b["date"], b["price"], kinds, final)
         if key not in cache:
-            if remaining <= 0:
+            if budget.remaining <= 0:
                 return {"search_bounded": True, "candidates": [], "endpoint_status": "shared_budget_exhausted"}
-            query_budget=min(4000,remaining)
+            query_budget=min(4000,budget.remaining)
             def query(radius, lattice=None):
-                nonlocal remaining,query_budget
+                nonlocal query_budget
                 parsed=parse_wave_grammar(
                     bars,endpoint_query=(a,b),families=kinds,final=final,
-                    pivot_limit=45,budget=min(query_budget,remaining),confirmed_lattice=(),confirmed_events=events,
+                    pivot_limit=45,budget=min(query_budget,budget.remaining),confirmed_lattice=(),confirmed_events=events,
                     event_coordinates=event_coordinates,event_indices=event_indices,
                     **({"interior_events":lattice,"lattice_radius":radius} if radius>1 else {}),
                 )
                 spent=parsed["partitions_examined"]+parsed["combinations_examined"]
-                remaining-=spent
+                budget.remaining -= spent
                 query_budget-=spent
                 return parsed
             parsed=query(1)
@@ -190,7 +261,7 @@ def _shared_search(bars, budget):
             # rules. Keep these as conditional geometry, never fine proof.
             if parsed.get("endpoint_status")=="pivot_limit":
                 for radius in (2,4,8,16,32):
-                    if remaining<=0 or query_budget<=0:
+                    if budget.remaining<=0 or query_budget<=0:
                         break
                     if radius not in scales:
                         scales[radius]=list(pivot_events(bars,radius))
@@ -200,22 +271,30 @@ def _shared_search(bars, budget):
                         break
                     if trial.get("endpoint_status") not in ("pivot_limit","insufficient_fine_pivots","exact"):
                         break
-            cache[key] = parsed
+            if not parsed.get("budget_exhausted"):
+                cache[key] = parsed
+            return parsed
         return cache[key]
 
-    return search, lambda: budget - remaining
+    return search
 
 
 def reconcile_month_through_weeks(candidates, daily_bars, weekly_bars, budget=24000):
     """Test adjacent-period grammar, requiring each week extreme to share its daily source."""
+    if budget < 1:
+        raise ValueError("跨周期搜索预算必须为正")
+    if not candidates:
+        return None
     weekly = {bucket(date.fromisoformat(row["date"]), "week"): row for row in weekly_bars}
     daily_by_week = _groups(daily_bars, "week")
     daily_by_month = _groups(daily_bars, "month")
-    week_search, week_spent = _shared_search(weekly_bars, budget // 2)
-    day_search, day_spent = _shared_search(daily_bars, budget - budget // 2)
+    week_budget = _SearchBudget.start(budget // 2)
+    day_budget = _SearchBudget.start(budget - budget // 2)
+    week_search = _shared_search(weekly_bars, week_budget)
+    day_search = _shared_search(daily_bars, day_budget)
 
     def finer_proof(candidate, final):
-        proof = reconcile_period(candidate, "week", daily_bars, searcher=day_search, final=final,
+        proof = reconcile_period(candidate, "week", daily_bars, searcher=day_search, final=final, shared_budget=day_budget,
                                  mapped=source_endpoints(candidate,"week",daily_bars,groups=daily_by_week))
         return {key: proof[key] for key in ("status", "reason", "confirmed_at", "bounded", "endpoints")}
 
@@ -239,16 +318,17 @@ def reconcile_month_through_weeks(candidates, daily_bars, weekly_bars, budget=24
             else:
                 point["date"] = group["date"]
         evidence = reconcile_period(parent, "month", weekly_bars, searcher=week_search,
-                                    mapped=mapped, finer_proof=finer_proof)
+                                    mapped=mapped, finer_proof=finer_proof, shared_budget=week_budget)
         proofs = [leg["finer_proof"] for leg in evidence["legs"] if leg.get("finer_proof")]
         verified = sum(proof["status"] == "exact_direct_children" for proof in proofs)
         complete = bool(proofs) and verified == len(evidence["legs"])
-        status = "exact_month_week_day" if complete else "weekly_children_daily_unproved" if proofs else "unresolved"
+        status = ("exact_month_week_day" if complete else "weekly_children_daily_unproved" if proofs
+                  else "budget_exhausted" if evidence["status"] == "budget_exhausted" else "unresolved")
         confirmed_at = max([evidence["confirmed_at"], *(proof["confirmed_at"] for proof in proofs)]) if complete else None
         evaluated.append({**evidence, "status": status, "weekly_status": evidence["status"],
                           "candidate_index": index, "family": parent["family"], "verified_legs": verified,
                           "parent_score": parent["score"], "confirmed_at": confirmed_at})
     best = max(evaluated, key=lambda row: (row["status"] == "exact_month_week_day", row["verified_legs"],
                                           row["status"] == "weekly_children_daily_unproved", row["parent_score"]))
-    return {**best, "search_evaluations": week_spent() + day_spent(), "search_budget": budget,
+    return {**best, "search_evaluations": week_budget.spent + day_budget.spent, "search_budget": budget,
             "bounded": any(row["bounded"] for row in evaluated), "tested_parents": len(evaluated)}

@@ -41,15 +41,17 @@ it('queries a separate period and opens the requested theory with the same marke
     await act(async () => root.render(<QueryClientProvider client={client}>
       <ThreeTheories symbol="600000.SH" />
     </QueryClientProvider>))
-    await vi.waitFor(() => expect(fetchTheories).toHaveBeenCalledWith('600000.SH', { period: 'day', section: 'chan' }, expect.any(AbortSignal)))
+    await vi.waitFor(() => expect(fetchTheories).toHaveBeenCalledWith('600000.SH', { period: 'day', section: 'chan', detail_only: true }, expect.any(AbortSignal)))
     const button = (name: string) => [...host.querySelectorAll('button')].find(el => el.textContent === name)!
     await act(async () => button('波浪理论').click())
-    await vi.waitFor(() => expect(fetchTheories).toHaveBeenLastCalledWith('600000.SH', { period: 'day', section: 'elliott' }, expect.any(AbortSignal)))
+    await vi.waitFor(() => expect(fetchTheories).toHaveBeenLastCalledWith('600000.SH', { period: 'day', section: 'elliott', detail_only: true }, expect.any(AbortSignal)))
     await act(async () => {
       await vi.waitFor(() => expect(host.textContent).toContain('锯齿 C 浪候选'))
     })
     expect(host.textContent).toContain('1.618 → 8')
     expect(plot).toHaveBeenLastCalledWith(['price', 'waves'])
+    await act(async () => button('计算联合研判').click())
+    await vi.waitFor(() => expect(fetchTheories).toHaveBeenLastCalledWith('600000.SH', { period: 'day', section: 'elliott', detail_only: false }, expect.any(AbortSignal)))
     const select = host.querySelector('select')!
     await act(async () => {
       select.value = 'week'
@@ -57,8 +59,9 @@ it('queries a separate period and opens the requested theory with the same marke
     })
     expect(fetchTheories).toHaveBeenLastCalledWith('600000.SH', expect.objectContaining({ period: 'week' }), expect.any(AbortSignal))
     await act(async () => button('江恩理论').click())
-    await act(async () => {
-      await vi.waitFor(() => expect(host.textContent).toContain('暂无可确认的锚点'))
+    await vi.waitFor(async () => {
+      await act(async () => {})
+      expect(host.textContent).toContain('暂无可确认的锚点')
     })
   } finally {
     await act(async () => root.unmount())
@@ -121,7 +124,7 @@ it('exposes the original-course decomposition, extension and square evidence', a
   fetchTheories.mockResolvedValue(expanded)
   const client = new QueryClient()
   for (const section of ['chan', 'elliott', 'gann'] as const) {
-    client.setQueryData(QK.stockTheories('600000.SH', { period: 'day', section }), expanded)
+    client.setQueryData(QK.stockTheories('600000.SH', { period: 'day', section, detail_only: true }), expanded)
   }
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
@@ -162,7 +165,7 @@ it('shows independent current forecast and alternative evidence',async()=>{
     selected:{chan:null,elliott:row,gann:null},agreement:{directions:{elliott:'up'},status:'insufficient'}}}
   fetchTheories.mockResolvedValue(expanded)
   const client=new QueryClient()
-  client.setQueryData(QK.stockTheories('600000.SH',{period:'day',section:'elliott'}),expanded)
+  client.setQueryData(QK.stockTheories('600000.SH',{period:'day',section:'elliott',detail_only:true}),expanded)
   const host=document.body.appendChild(document.createElement('div'))
   const root=createRoot(host)
   try{

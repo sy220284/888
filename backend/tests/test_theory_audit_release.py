@@ -10,8 +10,7 @@ from app.services.engine_jobs.theory_scan_models import TheoryScan
 
 
 @pytest.mark.parametrize("broken", ["sqlite", "directory"])
-def test_broken_cache_does_not_break_analysis(tmp_path, broken, monkeypatch):
-    monkeypatch.setattr(cache, "_CACHE_RETRY_AT", 0.0)
+def test_broken_cache_does_not_break_analysis(tmp_path, broken):
     research = tmp_path / "research"
     if broken == "sqlite":
         research.mkdir()
@@ -20,6 +19,30 @@ def test_broken_cache_does_not_break_analysis(tmp_path, broken, monkeypatch):
         research.write_text("not a directory")
     repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
     assert cache.daily_f1_checkpoint(repo, "600000.SH", "raw", [], "81") == cache.chan_f1.analyze_f1([], "81")
+
+
+def test_f1_checkpoint_writers_share_wal_without_disabling_other_symbols(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    from threading import Barrier
+
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    start = Barrier(2)
+
+    def calculate(inputs, standard, final_segments, *, checkpoint=None):
+        if checkpoint is not None:
+            start.wait(timeout=10)
+            checkpoint.update(value=inputs[0])
+        return inputs[0]
+
+    monkeypatch.setattr(cache.chan_f1, "analyze_f1", calculate)
+    with ThreadPoolExecutor(2) as pool:
+        x = pool.submit(cache.daily_f1_checkpoint, repo, "600000.SH", "raw", [1], "81")
+        y = pool.submit(cache.daily_f1_checkpoint, repo, "000001.SZ", "raw", [2], "81")
+        assert (x.result(timeout=15), y.result(timeout=15)) == (1, 2)
+    with closing(cache._open(tmp_path)) as connection:
+        assert connection.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+        assert connection.execute("SELECT count(*) FROM checkpoints").fetchone() == (2,)
 
 
 class Archive:

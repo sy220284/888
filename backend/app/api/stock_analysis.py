@@ -167,17 +167,21 @@ def get_theories(
     minutes: int = Query(5, ge=1, le=60),
     session_count: int = Query(10, ge=1, le=20),
     section: Literal["all", "summary", "chan", "elliott", "gann"] = "all",
+    detail_only: bool = False,
 ):
     if minutes not in (1, 5, 15, 30, 60):
         raise HTTPException(422, "分钟周期须为 1、5、15、30 或 60")
     if (anchor is None) != (anchor_side is None):
         raise HTTPException(422, "锚点日期与高低点类型必须同时填写")
+    theory = section if detail_only and section in ("chan", "elliott", "gann") else None
+    if detail_only and theory is None:
+        raise HTTPException(422, "单理论详情须选择缠论、波浪或江恩")
     try:
         payload = analyze_three_theories(
             request.app.state.repo, symbol, period, cn_now(), as_of=as_of,
             anchor=anchor, side=anchor_side, unit=price_per_bar, bi_standard=bi_standard,
             price_basis=price_basis, verify_intraday=verify_intraday,
-            minutes=minutes, session_count=session_count,
+            minutes=minutes, session_count=session_count, theory=theory,
         )
         return theory_response_section(payload, section)
     except WorkBusyError as exc:

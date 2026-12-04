@@ -40,7 +40,8 @@ def fraction_oracle(kind, prices, times=None, extrema=None):
     if kind in ("I","L","E"):
         if lo[1]<=q[0] or lo[3]<=q[2] or q[3]<=q[1]:
             return invalid("EW-R01:retracement_or_wave3_endpoint")
-        ratios = [lengths[i]/p[i] for i in (0,2,4)]
+        # Rational oracle for the order of absolute logarithmic lengths.
+        ratios = [max(p[i], p[i+1]) / min(p[i], p[i+1]) for i in (0,2,4)]
         if ratios[1]<=min(ratios[0],ratios[2]):
             return invalid("EW-R01:wave3_not_strictly_longer")
         if kind=="I":

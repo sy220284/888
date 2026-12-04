@@ -38,7 +38,7 @@ def test_cross_period_ranks_all_parent_candidates(monkeypatch):
                  "confirmed_at":"2025-01-20"} for family,score in (("I",.95),("Z",.6))]
     daily = [{"date":"2025-01-10","low":10,"high":12},
              {"date":"2025-01-17","low":18,"high":20}]
-    def fake(parent,period,bars,searcher=None,*,mapped=None):
+    def fake(parent,period,bars,searcher=None,*,mapped=None,shared_budget=None):
         assert [p["date"] for p in mapped] == ["2025-01-10","2025-01-17"]
         success=parent["family"]=="Z"
         return {"family":parent["family"],"status":"exact_direct_children" if success else "unresolved",
@@ -205,3 +205,29 @@ def test_invalid_and_review_flats_do_not_supply_recursive_or_cross_period_eviden
         assert any("平台" in s.name for s in _shape(points))==(expected=="F")
         child=_child_pattern(points,3)
         assert (child is not None)==(expected is not None)
+
+
+def test_cross_period_dense_children_have_bounded_work_and_partial_is_not_proof():
+    points = [{"date": f"2025-01-{i:02d}"} for i in range(1, 7)]
+    parent = {"family": "I", "confirmed_at": "2025-01-20"}
+
+    def search(a, b, families, final):
+        return {"search_bounded": False, "endpoint_status": "exact", "candidates": [
+            {"family": families[0], "status": "recursive_pass", "confirmed_at": "2025-01-20", "score": i / 12}
+            for i in range(12)
+        ]}
+
+    exhausted = reconcile_period(parent, "week", [], search, mapped=points, combination_budget=4)
+    assert exhausted["status"] == "budget_exhausted"
+    assert exhausted["combinations_examined"] == 4
+    assert all(leg["chosen"] is None for leg in exhausted["legs"])
+    result = reconcile_period(parent, "week", [], search, mapped=points)
+    assert result["status"] == "exact_direct_children"
+    assert result["combinations_examined"] < 100
+    assert all(leg["chosen"]["score"] == 11 / 12 for leg in result["legs"])
+
+
+def test_empty_month_candidate_set():
+    from app.indicators.elliott_cross_period import reconcile_month_through_weeks
+
+    assert reconcile_month_through_weeks([], [], []) is None

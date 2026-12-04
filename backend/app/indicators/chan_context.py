@@ -43,6 +43,8 @@ def latest_fractal_formation(inputs, result, level):
     if not inputs or not result.fxs:
         return None
     fx = result.fxs[-1]
+    if fx.bar_index + 1 >= len(result.new_bars) or not result.new_bars[fx.bar_index + 1].elements:
+        return {"status": "unverified_fractal_version", "range": None, "state": None}
     after = max(result.new_bars[fx.bar_index+1].elements)+1
     previous = find_fxs(remove_includes(inputs[:after]))
     if not any(item.to_dict()==fx.to_dict() for item in previous):

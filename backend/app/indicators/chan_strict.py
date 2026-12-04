@@ -22,7 +22,7 @@ from chan import (
     strict_nested_chain,
     travel_force,
 )
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 Level = Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[\w-]+$")]
 Price = Annotated[float, Field(gt=0, le=1e9, allow_inf_nan=False)]
@@ -40,6 +40,14 @@ class Movement(BaseModel):
     low: Price
     high: Price
     confirmed_dt: AwareDatetime
+
+    @model_validator(mode="after")
+    def validate_structure(self):
+        if not self.start_dt < self.end_dt <= self.confirmed_dt:
+            raise ValueError("走势结束和确认时点顺序无效")
+        if not self.low <= min(self.start_price, self.end_price) <= max(self.start_price, self.end_price) <= self.high:
+            raise ValueError("走势区间须覆盖起止价格")
+        return self
 
     def as_unit(self, level: str) -> ConfirmedMove:
         payload = self.model_dump()
@@ -67,6 +75,14 @@ class EvidenceBar(BaseModel):
     low: Price
     close: Price
     volume: Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
+    @model_validator(mode="after")
+    def validate_observation(self):
+        if not self.dt <= self.closed_dt <= self.available_dt:
+            raise ValueError("K线时间、收盘时间和可见时间顺序无效")
+        if not self.low <= min(self.open, self.close) <= max(self.open, self.close) <= self.high:
+            raise ValueError("K线区间须覆盖开收盘价格")
+        return self
 
     def as_bar(self) -> dict:
         row = self.model_dump()

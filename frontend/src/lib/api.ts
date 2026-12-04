@@ -253,6 +253,7 @@ export interface LevelSeries {
 export type TheoryPeriod = 'day' | 'week' | 'month' | 'minute'
 export interface TheoryRequest {
   section?: 'all' | 'summary' | 'chan' | 'elliott' | 'gann'
+  detail_only?: boolean
   period: TheoryPeriod
   minutes?: 1 | 5 | 15 | 30 | 60
   session_count?: number
@@ -404,7 +405,7 @@ export interface TheoryResult {
   section?: TheoryRequest['section']
   overview?: { f1_count: number; elliott_count: number; cross_status: string | null; adjacent_status: string | null; gann_anchor: { date: string; price: number } | null; gann_session: { samples?: number; hits?: number; baseline_hits?: number } }
   forecast?: TheoryForecast
-  provenance?: { input_bars_sha256: string; raw_daily_sha256: string; visible_sessions_sha256: string
+  provenance?: { algorithm_sha256?: string; input_bars_sha256: string; raw_daily_sha256: string; visible_sessions_sha256: string
     observed_rows: number; source_daily_rows: number; first_bar: string | null; last_bar: string | null }
   historical_preview?: { as_of: string; latest_bar: string; bars: TheoryResult['bars'] }
   daily_coverage?: { calendar_tail_unverified?: boolean; status: string; calendar_start: string | null; missing_count: number; missing_dates: string[]; nontrading_count?: number; nontrading_dates?: string[]; calendar_prefix_unverified?: boolean }
@@ -520,6 +521,7 @@ export interface TheoryResult {
     time_windows: { count: number; session_status?: string; calendar_date: string | null; session_date: string | null; bar_date: string | null }[]
     range_divisions: { ratio: number; price: number }[]
     price_time_square: { price: number }
+    scale_mode?: 'manual' | 'median_recent_swing'
     original_tools?: { profile_id: string; anniversaries: { basis: string; count: number; date: string }[]; divisions: { midpoint: number; absolute_half_high: number; levels: { ratio: string; from_low: number; from_high: number; absolute_high: number }[] } | null; anchor_events: { date: string; level: number; kind: string }[]; chart_landmarks: { profile_id: string; value: number; x: number; y: number; source: string }[]; hex_ring_ends: number[]; source_unverified: string[]; point_swing: { direction: string | null; reversal_points?: number; turns: { date: string; price: number; kind: string; confirmed_at: string }[] }; point_swing_scope: string; volume_observation?: { status: string; ratio: number | null; lookback: number }; angle_observations?: { ratio: string; price: number; position: string; events: { date: string; kind: string; price: number }[] }[]; historical_angles?: { profile_id: string; status: string; price: number }[] }
     confluence: { active: boolean }
     original_squares?: {

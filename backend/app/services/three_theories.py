@@ -55,11 +55,13 @@ from app.indicators.gann_original import original_analysis, reverse_swing_observ
 from app.services.theory_minute import read_minutes
 from app.services.shared_work import SharedWork
 from app.services.theory_checkpoints import daily_f1_checkpoint, cached_gann_swing
-from app.services.theory_structure_store import cached_structure
-from app.services.theory_price_basis import project_prices
+from app.services.theory_structure_store import cached_structure, code_version
+from app.repository import RawDailyUnavailable
+from app.services.theory_price_basis import TheoryInputError, project_prices
 from app.services.today_research import CLOSE_READY, VENUES, calendar_days, closed_through
 
 Period = Literal["day", "week", "month", "minute"]
+TheoryName = Literal["chan", "elliott", "gann"]
 OHLC = ("open", "high", "low", "close")
 PRICE_BASIS = "原始日 K（不复权）"
 MAX_DAILY_F1_BARS = 2520
@@ -192,19 +194,18 @@ def _read_bars(repo, symbol: str, start: date, end: date, nontrading=None) -> li
     asset = repo.resolve_asset_type(symbol)
     if asset not in ("stock", "etf", "index"):
         raise ValueError("三理论分析支持股票、ETF 与指数")
+    read_daily = getattr(repo, "get_theory_raw_daily", repo.get_backtest_raw_daily)
     try:
-        df = repo.get_backtest_raw_daily([symbol], start, end, asset_type=asset, include_volume=True)
-    except ValueError as exc:
-        if str(exc) in {"回测区间没有本地原始日 K，请先同步行情", "所选标的没有本地原始日 K，请先同步行情"}:
-            return []
-        raise
+        df = read_daily([symbol], start, end, asset_type=asset, include_volume=True)
+    except RawDailyUnavailable:
+        return []
     df = df.rename({f"raw_{name}": name for name in (*OHLC, "volume")})
     if df.is_empty():
         return []
     rows = df.select("date", *OHLC, "volume").filter((df["date"] >= start) & (df["date"] <= end)).sort("date")
     result = rows.to_dicts()
     if len(set(rows["date"])) != rows.height:
-        raise ValueError("本地日 K 含重复交易日，请先修复数据")
+        raise TheoryInputError("本地日 K 含重复交易日，请先修复数据")
     traded = []
     for row in result:
         # Historical zero-open/high rows are positive evidence; a zero volume
@@ -222,9 +223,9 @@ def _read_bars(repo, symbol: str, start: date, end: date, nontrading=None) -> li
             any(row[col] is None or not isfinite(row[col]) or row[col] <= 0 for col in OHLC)
             or not (row["low"] <= min(row["open"], row["close"]) <= max(row["open"], row["close"]) <= row["high"])
         ):
-            raise ValueError(f"{row['date']} 日 K 价格无效，请先修复数据")
+            raise TheoryInputError(f"{row['date']} 日 K 价格无效，请先修复数据")
         if row["volume"] is not None and (not isfinite(row["volume"]) or row["volume"] < 0):
-            raise ValueError(f"{row['date']} 日 K 成交量无效，请先修复数据")
+            raise TheoryInputError(f"{row['date']} 日 K 成交量无效，请先修复数据")
         traded.append(row)
     return traded
 
@@ -382,7 +383,7 @@ def _analyze_three_theories(
     bi_standard: BiStandard = "81",
     price_basis: Literal["raw", "qfq", "hfq"] = "raw",
     verify_intraday: bool = False,
-    minutes: int = 5, session_count: int = 10, *, prepared=None, screen_only=False,
+    minutes: int = 5, session_count: int = 10, *, prepared=None, screen_only=False, theory: TheoryName | None = None,
 ) -> dict:
     cutoff = closed_through(now)
     if as_of is not None and as_of > cutoff:
@@ -419,6 +420,7 @@ def _analyze_three_theories(
         rows = _aggregate(input_rows, period, end, sessions)[-420:]
     bars = [{**row, "date": row["date"].isoformat()} for row in rows]
     provenance = {
+        "algorithm_sha256": code_version(),
         "input_bars_sha256": sha256(json.dumps(bars, sort_keys=True, allow_nan=False).encode()).hexdigest(),
         "observed_rows": len(bars),
         "source_daily_rows": len(raw_history),
@@ -472,7 +474,7 @@ def _analyze_three_theories(
         value = _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit,
                                    bi_standard, price_basis, verify_intraday, raw_history,
                                    history, sessions, nontrading, rows, bars, daily_coverage, payload,
-                                   screen_only=screen_only)
+                                   screen_only=screen_only, theory=theory)
         return _screen_projection(value) if screen_only else value
 
     # Intraday verification reads additional source minutes; its evidence
@@ -481,7 +483,7 @@ def _analyze_three_theories(
     if verify_intraday:
         return calculate()
     calendar_version = None
-    if period == "day":
+    if period == "day" and theory in (None, "gann"):
         venue = VENUES[symbol.rsplit(".", 1)[-1]]
         # Include publication times, not just the list visible at the latest
         # cutoff: historical Gann target windows depend on earlier knowledge.
@@ -499,15 +501,15 @@ def _analyze_three_theories(
         if projected is not None:
             return deepcopy(projected)
         key = _content_digest((full_key,"screen-v1"))
+    elif theory is not None:
+        key = _content_digest((full_key, "detail-v1", theory))
     return deepcopy(_ANALYSIS_WORK.run(key, lambda: cached_structure(repo, key, calculate,
         full_digest=full_key if screen_only else None,
         projection=_screen_projection if screen_only else None) if period != "minute" else calculate(), ttl_s=300))
 
 
-def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_standard,
-                        price_basis, verify_intraday, raw_history, history, sessions,
-                        nontrading, rows, bars, daily_coverage, payload, *, screen_only=False):
-    bind_axis(bars, symbol)
+def _calculate_chan(repo, symbol, period, end, bi_standard, price_basis, history, sessions,
+                    nontrading, rows, bars, daily_coverage, screen_only):
     inputs = _chan_inputs(rows)
     chan_result = analyze_chan_profile(inputs, bi_standard)
     confirmed_segments = [segment for segment in find_xds(chan_result.bis[:-1]) if segment.complete]
@@ -547,55 +549,10 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
             "recursive_levels": [level.to_dict() for level in decompose_levels(confirmed_segments)[1:]],
         }
     # Price-structure calculations and the reference MACD are independent of volume.
-    payload["chan"] = {**chan, "bi_standard": bi_standard, "signal_mode": "笔级候选"}
-    def closed_suffix(chart):
-        if not chart or period == "minute":
-            return []
-        return [{**row,"date":row["date"].isoformat()} for row in history if row["date"].isoformat()>chart[-1]["date"]]
-    def cached_scenarios(chart, intraday=False):
-        suffix = closed_suffix(chart)
-        return _cached_chart(chart, "wave_scenarios",
-                             lambda: wave_scenarios(chart, intraday=intraday, post_bars=suffix),
-                             intraday, _content_digest(suffix))
+    return {**chan, "bi_standard": bi_standard, "signal_mode": "笔级候选"}
 
-    scenarios = cached_scenarios(bars, period == "minute")
-    payload["elliott"] = scenarios["recognition"]
-    active_counts={period:scenarios["active"]}
-    payload["elliott_grammar"] = _cached_chart(bars, "grammar", lambda: parse_wave_grammar(bars))
-    if period == "minute":
-        payload["gann"] = _gann(bars, None, None, unit, [], period)
-        payload["gann_timing_replay"] = gann_timing_replay(bars)
-        payload["forecast"] = build_forecast(payload,active_counts,None,[],gap=bool(daily_coverage["calendar_tail_unverified"] or (payload.get("minute_coverage") or {}).get("status") == "previous_complete_block"))
-        return payload
-    period_counts = {period: payload["elliott"]}
-    period_bars = {period: bars}
-    chart_states = {period: {**chan["tail_state"], "latest_bar": bars[-1]["date"]}}
-    for other, lookback in (("month", 9000), ("week", 3000), ("day", 1100)):
-        if other == period:
-            continue
-        boundary = end - timedelta(days=lookback)
-        if other == "month":
-            boundary = boundary.replace(day=1)
-        elif other == "week":
-            boundary -= timedelta(days=boundary.weekday())
-        complete, _ = _complete_input([row for row in history if row["date"] >= boundary], other, end, sessions, nontrading)
-        aggregate = _aggregate(complete, other, end, sessions)[-420:]
-        other_bars = [{**row, "date": row["date"].isoformat()} for row in aggregate]
-        bind_axis(other_bars, symbol)
-        other_scenarios=cached_scenarios(other_bars)
-        period_counts[other] = other_scenarios["recognition"]
-        active_counts[other]=other_scenarios["active"]
-        period_bars[other] = other_bars
-        other_inputs = _chan_inputs(aggregate)
-        chart_states[other] = {**_cached_chart(other_bars, "chan_tail",
-                                     lambda: tail_state(analyze_chan_profile(other_inputs, bi_standard)), bi_standard),
-                               "latest_bar": other_bars[-1]["date"] if other_bars else None}
-    payload["chan"]["chart_context"] = {"states": chart_states, "comparisons": [
-        {"higher": higher, "lower": lower,
-         **compare_chart_states(chart_states[higher], chart_states[lower])}
-        for higher, lower in (("month", "week"), ("week", "day"))]}
-    payload["elliott_top_down"] = top_down_analysis(period_counts)
-    forecast_context=top_down_analysis(active_counts)
+
+def _cross_period_wave(payload, period, symbol, end, price_basis, history, sessions, nontrading):
     if period != "day" and payload["elliott_grammar"]["candidates"]:
         daily_rows, axis_coverage = _complete_input(history, "day", end, sessions, nontrading)
         daily_axis = [{**row, "date": row["date"].isoformat()} for row in daily_rows]
@@ -611,6 +568,14 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
             bind_axis(weekly_axis, symbol)
             cross["adjacent_period"] = reconcile_month_through_weeks(candidates, daily_axis, weekly_axis)
         payload["elliott_cross_period"] = cross
+
+
+def _calculate_gann(payload, repo, symbol, period, now, anchor, side, unit, price_basis,
+                    verify_intraday, raw_history, sessions, bars, get_chart, screen_only):
+    if period == "minute":
+        payload["gann"] = _gann(bars, None, None, unit, [], period)
+        payload["gann_timing_replay"] = gann_timing_replay(bars)
+        return
     payload["gann"] = _gann(bars, anchor, side, unit, sessions, period)
     if not screen_only:
         payload["gann_timing_replay"] = gann_timing_replay(bars)
@@ -634,20 +599,97 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
             for indicator in payload["gann_trend_indicators"].values():
                 indicator["reverse_comparison"] = reverse_swing_observation(bars, indicator)
             # GN-T03: closed weekly chart retains an independent primary trend.
-            payload["gann_weekly_trend"] = cached_gann_swing(period_bars["week"], 1, (symbol, "week", price_basis, False))
+            payload["gann_weekly_trend"] = cached_gann_swing(get_chart("week")[1], 1, (symbol, "week", price_basis, False))
             payload["gann_calendar_replay"] = gann_calendar_replay(
                 bars,
                 lambda anchor, confirmed: visible_sessions(
                     symbol, anchor, datetime.combine(confirmed, CLOSE_READY, tzinfo=now.tzinfo),
                 ),
             )
-    suffix=closed_suffix(bars)
-    expected_suffix={d.isoformat() for d in sessions if bars[-1]["date"]<d.isoformat()<=end.isoformat()}
-    actual_suffix={row["date"] for row in suffix}
-    swing_states = None if period == "day" else {
-        name:cached_gann_swing(bars,days,(symbol,period,price_basis,False))
-        for name,days in (("minor",1),("main",3))}
-    payload["forecast"] = build_forecast(payload,active_counts,forecast_context,suffix,gap=bool(expected_suffix-actual_suffix or daily_coverage["calendar_tail_unverified"]),sessions=sessions,swing_states=swing_states)
+
+
+def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_standard,
+                        price_basis, verify_intraday, raw_history, history, sessions,
+                        nontrading, rows, bars, daily_coverage, payload, *, screen_only=False, theory=None):
+    bind_axis(bars, symbol)
+    want_chan = theory in (None, "chan")
+    want_elliott = theory in (None, "elliott")
+    want_gann = theory in (None, "gann")
+    charts = {period: (rows, bars)}
+    lookbacks = {"day": 1100, "week": 3000, "month": 9000}
+
+    def get_chart(other):
+        if other not in charts:
+            boundary = end - timedelta(days=lookbacks[other])
+            if other == "month":
+                boundary = boundary.replace(day=1)
+            elif other == "week":
+                boundary -= timedelta(days=boundary.weekday())
+            complete, _ = _complete_input(
+                [row for row in history if row["date"] >= boundary], other, end, sessions, nontrading,
+            )
+            aggregate = _aggregate(complete, other, end, sessions)[-420:]
+            other_bars = [{**row, "date": row["date"].isoformat()} for row in aggregate]
+            bind_axis(other_bars, symbol)
+            charts[other] = (aggregate, other_bars)
+        return charts[other]
+
+    def closed_suffix(chart):
+        if not chart or period == "minute":
+            return []
+        boundary = date.fromisoformat(chart[-1]["date"])
+        return [{**row, "date": row["date"].isoformat()} for row in history if row["date"] > boundary]
+
+    other_periods = tuple(other for other in ("month", "week", "day") if other != period) if period != "minute" else ()
+    if want_chan:
+        payload["chan"] = chan = _calculate_chan(repo, symbol, period, end, bi_standard, price_basis,
+            history, sessions, nontrading, rows, bars, daily_coverage, screen_only)
+        if other_periods:
+            chart_states = {period: {**chan["tail_state"], "latest_bar": bars[-1]["date"]}}
+            for other in other_periods:
+                aggregate, other_bars = get_chart(other)
+                chart_states[other] = {**_cached_chart(other_bars, "chan_tail", lambda:
+                    tail_state(analyze_chan_profile(_chan_inputs(aggregate), bi_standard)), bi_standard),
+                    "latest_bar": other_bars[-1]["date"] if other_bars else None}
+            chan["chart_context"] = {"states": chart_states, "comparisons": [
+                {"higher": higher, "lower": lower, **compare_chart_states(chart_states[higher], chart_states[lower])}
+                for higher, lower in (("month", "week"), ("week", "day"))]}
+
+    active_counts = {}
+    forecast_context = None
+    if want_elliott:
+        period_counts = {}
+        for target in (period, *other_periods):
+            _, chart = get_chart(target)
+            suffix = closed_suffix(chart)
+            intraday = period == "minute"
+            scenarios = _cached_chart(chart, "wave_scenarios",
+                lambda: wave_scenarios(chart, intraday=intraday, post_bars=suffix), intraday, _content_digest(suffix))
+            period_counts[target], active_counts[target] = scenarios["recognition"], scenarios["active"]
+        payload["elliott"] = period_counts[period]
+        payload["elliott_grammar"] = _cached_chart(bars, "grammar", lambda: parse_wave_grammar(bars))
+        if other_periods:
+            payload["elliott_top_down"] = top_down_analysis(period_counts)
+            forecast_context = top_down_analysis(active_counts)
+            _cross_period_wave(payload, period, symbol, end, price_basis, history, sessions, nontrading)
+
+    if want_gann:
+        _calculate_gann(payload, repo, symbol, period, now, anchor, side, unit, price_basis,
+                        verify_intraday, raw_history, sessions, bars, get_chart, screen_only)
+    suffix = closed_suffix(bars)
+    gap = daily_coverage["calendar_tail_unverified"]
+    if period == "minute":
+        gap |= (payload.get("minute_coverage") or {}).get("status") == "previous_complete_block"
+        sessions = ()
+    else:
+        latest = date.fromisoformat(bars[-1]["date"])
+        gap |= bool({d.isoformat() for d in sessions if latest < d <= end} - {row["date"] for row in suffix})
+    swing_states = None
+    if want_gann and period in ("week", "month"):
+        swing_states = {name: cached_gann_swing(bars, days, (symbol, period, price_basis, False))
+                        for name, days in (("minor", 1), ("main", 3))}
+    payload["forecast"] = build_forecast(payload, active_counts, forecast_context, suffix, gap=gap,
+                                         sessions=sessions, swing_states=swing_states, include_gann=want_gann)
     return payload
 
 
@@ -658,10 +700,11 @@ def analyze_three_theories(
     price_basis: Literal["raw", "qfq", "hfq"] = "raw",
     verify_intraday: bool = False,
     minutes: int = 5, session_count: int = 10,
+    *, theory: TheoryName | None = None,
 ) -> dict:
     with theory_scope():
         return _analyze_three_theories(repo, symbol, period, now, as_of, anchor, side, unit,
-                                      bi_standard, price_basis, verify_intraday, minutes, session_count)
+                                      bi_standard, price_basis, verify_intraday, minutes, session_count, theory=theory)
 
 
 def analyze_theory_periods(repo, symbol, periods, now, as_of=None, *,

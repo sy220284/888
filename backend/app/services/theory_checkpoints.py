@@ -2,12 +2,15 @@
 import json
 import logging
 import sqlite3
+from collections import OrderedDict
 from contextlib import closing
+from copy import deepcopy
 from functools import lru_cache
 from hashlib import sha256
 from importlib.metadata import version
 from inspect import getfile
 from pathlib import Path
+from threading import Lock
 from time import monotonic, time_ns
 
 from chan.xd import XD
@@ -16,8 +19,9 @@ from app.indicators import chan_f1, chan_compiled, chan_strokes
 logger = logging.getLogger(__name__)
 _MAX_ENTRY = 4 * 1024 * 1024
 _MAX_BYTES = 64 * 1024 * 1024
-_MAX_COUNT = 256
-_CACHE_RETRY_AT = 0.0
+_MAX_COUNT = 1024
+_CACHE_RETRY = OrderedDict()
+_RETRY_LOCK = Lock()
 
 
 @lru_cache(maxsize=1)
@@ -31,8 +35,10 @@ def _version():
 def _open(root):
     path = Path(root) / "research" / "theory-checkpoints.sqlite3"
     path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(path, timeout=0.10)
+    connection = sqlite3.connect(path, timeout=0.5)
     try:
+        if connection.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+            connection.execute("PRAGMA journal_mode=WAL").fetchone()
         connection.execute("CREATE TABLE IF NOT EXISTS checkpoints (key TEXT PRIMARY KEY, data TEXT NOT NULL, digest TEXT NOT NULL, touched INTEGER NOT NULL, size INTEGER NOT NULL)")
     except BaseException:
         connection.close()
@@ -40,17 +46,26 @@ def _open(root):
     return connection
 
 
-def _cache_unavailable(exc):
-    global _CACHE_RETRY_AT
+def _cache_unavailable(identity, exc):
     now = monotonic()
-    if now >= _CACHE_RETRY_AT:
-        logger.warning("F1 checkpoint cache temporarily unavailable; using uncached calculation (%s)", type(exc).__name__)
-    _CACHE_RETRY_AT = now + 30.0
+    with _RETRY_LOCK:
+        first = now >= _CACHE_RETRY.get(identity, 0.0)
+        _CACHE_RETRY[identity] = now + 5.0
+        _CACHE_RETRY.move_to_end(identity)
+        if len(_CACHE_RETRY) > _MAX_COUNT:
+            _CACHE_RETRY.popitem(last=False)
+    if first:
+        logger.warning("F1 checkpoint cache temporarily unavailable for %s (%s)", identity[1], type(exc).__name__)
 
 
 def daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard, *, period="day", final_segments=None):
     root = getattr(getattr(repo, "store", None), "data_dir", None)
-    if root is None or monotonic() < _CACHE_RETRY_AT:
+    if root is None:
+        return chan_f1.analyze_f1(inputs, standard, final_segments)
+    retry_key = (str(root), symbol)
+    with _RETRY_LOCK:
+        cooling_down = monotonic() < _CACHE_RETRY.get(retry_key, 0.0)
+    if cooling_down:
         return chan_f1.analyze_f1(inputs, standard, final_segments)
     try:
         identity = [_version(), symbol, price_basis, standard]
@@ -69,7 +84,7 @@ def daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard, *, period="
             else:
                 logger.warning("F1 checkpoint checksum mismatch; rebuilding %s", symbol)
     except (OSError, sqlite3.Error, ValueError) as exc:
-        _cache_unavailable(exc)
+        _cache_unavailable(retry_key, exc)
         return chan_f1.analyze_f1(inputs, standard, final_segments)
 
     # Keep analysis outside the cache exception handler and SQLite transaction.
@@ -89,16 +104,13 @@ def daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard, *, period="
                         if i >= _MAX_COUNT or total > _MAX_BYTES:
                             connection.execute("DELETE FROM checkpoints WHERE key=?", (old_key,))
         except (OSError, sqlite3.Error, ValueError) as exc:
-            _cache_unavailable(exc)
+            _cache_unavailable(retry_key, exc)
     return result
 
 
 
 # Small, process-wide Gann states. The swing routine verifies the actual
 # prefix (including outside-bar order) before reusing its state.
-from collections import OrderedDict
-from threading import Lock
-from copy import deepcopy
 _SWINGS = OrderedDict()
 _SWING_LOCK = Lock()
 

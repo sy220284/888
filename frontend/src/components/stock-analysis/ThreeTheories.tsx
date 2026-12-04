@@ -46,13 +46,13 @@ function ForecastRow({row}: {row:TheoryForecastCandidate}) {
     {row.scope==='continuation_proxy' && <p className="text-muted">仅方向延续参考</p>}
   </div>
 }
-function ForecastPanel({forecast,tab}:{forecast:TheoryForecast;tab:Tab}) {
+function ForecastPanel({forecast,tab,joint}:{forecast:TheoryForecast;tab:Tab;joint:boolean}) {
   if(forecast.status==='unavailable') return <p role="status" className="text-xs text-muted">观察日或连续行情缺失，暂不生成预测。</p>
   const status:Record<string,string>={unanimous:'三方方向一致（未校准）',partial_agreement:'部分方向一致',conflict:'方向有冲突',insufficient:'共同证据不足'}
   return <section className="space-y-2 rounded-md border border-border/60 p-3 text-xs" aria-label="当前走势条件研判">
-    <header className="flex flex-wrap items-center justify-between gap-1"><h3 className="font-medium text-sm">当前走势条件研判</h3><span className="text-muted">{status[forecast.agreement.status]??'待证'}</span></header>
+    <header className="flex flex-wrap items-center justify-between gap-1"><h3 className="font-medium text-sm">当前走势条件研判</h3>{joint && <span className="text-muted">{status[forecast.agreement.status]??'待证'}</span>}</header>
     <p className="text-muted">观察 {forecast.origin_date} · 现价 {formatPrice(forecast.origin_close)} · 历史形态与当前候选独立；规则得分未经概率校准。</p>
-    <dl className="grid grid-cols-3 gap-2">{(Object.keys(tabs) as Tab[]).map(key=><div key={key}><dt className="text-muted">{tabs[key]}</dt><dd>{forecast.selected[key]?forecast.selected[key]!.direction==='up'?'向上':'向下':'证据不足'}</dd></div>)}</dl>
+    {joint && <dl className="grid grid-cols-3 gap-2">{(Object.keys(tabs) as Tab[]).map(key=><div key={key}><dt className="text-muted">{tabs[key]}</dt><dd>{forecast.selected[key]?forecast.selected[key]!.direction==='up'?'向上':'向下':'证据不足'}</dd></div>)}</dl>}
     {forecast.selected[tab] ? <ForecastRow row={forecast.selected[tab]!}/> : <p className="text-muted">当前周期无符合条件的预测候选。</p>}
     {forecast[tab].length>1 && <details className="space-y-2"><summary>备选证据（{forecast[tab].length-1}）</summary>{forecast[tab].slice(1).map((row,i)=><ForecastRow key={row.method+row.anchor_date+i} row={row}/>)}</details>}
     {tab==='gann' && <>
@@ -138,6 +138,8 @@ const crossPeriodStatuses: Record<string, string> = {
   exact_direct_children: '直接子浪语法及日线端点吻合',
   exact_endpoints_leaf_geometry: '日线端点与子浪几何吻合，更细结构待证',
   partial_direct_children: '部分子浪已有证据，整组待确认',
+  budget_exhausted: '搜索预算耗尽，证据待补',
+  child_combination_budget_exhausted: '子浪配型搜索预算耗尽',
   unresolved: '直接子浪证据待确认',
 }
 
@@ -190,6 +192,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
       ...(cutoff && /^\d{4}-\d{2}-\d{2}$/.test(cutoff) ? { as_of: cutoff } : {}) }
   })
   const [scenario, setScenario] = useState(0)
+  const [joint, setJoint] = useState(false)
   const [anchorDraft, setAnchorDraft] = useState('')
   const [side, setSide] = useState<'low' | 'high'>('low')
   const [unitDraft, setUnitDraft] = useState('')
@@ -205,7 +208,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
     else url.searchParams.delete('as_of')
     window.history.replaceState(window.history.state, '', url)
   }, [symbol, tab, options.period, options.price_basis, options.as_of])
-  const request = { ...options, section: tab }
+  const request = { ...options, section: tab, detail_only: !joint }
   const result = useQuery({
     queryKey: QK.stockTheories(symbol, request),
     queryFn: ({ signal }) => api.stockTheories(symbol, request, signal),
@@ -365,22 +368,25 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
         {tab === 'chan' && <StrictChanEvidence key={symbol} symbol={symbol} />}
         {data && data.bars.length > 0 && <>
           <p className="text-xs text-muted">{data.price_basis} · 截至 {data.cutoff} · 最后 K 线 {data.latest_bar}</p>
-          <dl className="grid gap-2 rounded-md border border-border/60 p-3 text-xs sm:grid-cols-3" aria-label="同一行情的三理论证据">
-            <div><dt className="font-medium">缠论走势</dt><dd className="text-muted">
+          <button type="button" className={buttonClass} aria-pressed={joint} onClick={() => setJoint(value => !value)}>
+            {joint ? '返回单理论' : '计算联合研判'}
+          </button>
+          <dl className={`grid gap-2 rounded-md border border-border/60 p-3 text-xs${joint ? ' sm:grid-cols-3' : ''}`} aria-label={joint ? '同一行情的三理论证据' : '当前理论证据'}>
+            {(joint || tab === 'chan') && <div><dt className="font-medium">缠论走势</dt><dd className="text-muted">
               {currentMovements > 0 ? `${currentMovements} 段最低层走势按回放起点条件确认` : '完整走势待证'}
-            </dd></div>
-            <div><dt className="font-medium">波浪结构</dt><dd className="text-muted">
+            </dd></div>}
+            {(joint || tab === 'elliott') && <div><dt className="font-medium">波浪结构</dt><dd className="text-muted">
               {adjacentStatus === 'exact_month_week_day' ? adjacentStatuses.exact_month_week_day
                 : crossStatus ? crossPeriodStatuses[crossStatus]
                   : `${data.overview?.elliott_count ?? data.elliott_grammar?.candidates.length ?? data.elliott.length} 套候选数浪`}
-            </dd></div>
-            <div><dt className="font-medium">江恩窗口</dt><dd className="text-muted">
+            </dd></div>}
+            {(joint || tab === 'gann') && <div><dt className="font-medium">江恩窗口</dt><dd className="text-muted">
               {gannSession?.samples ? `交易日命中 ${gannSession.hits}/${gannSession.samples} · 对照 ${gannSession.baseline_hits}/${gannSession.samples}`
                 : gannAnchor ? `锚点 ${gannAnchor.date} · ${formatPrice(gannAnchor.price)}` : '窗口证据待补'}
-            </dd></div>
+            </dd></div>}
           </dl>
           {options.as_of && data.forecast && <p className="text-xs text-muted">历史截面条件复算，不计入前瞻观察。</p>}
-          {data.forecast && <ForecastPanel forecast={data.forecast} tab={tab}/>}
+          {data.forecast && <ForecastPanel forecast={data.forecast} tab={tab} joint={joint}/>}
           {!options.as_of && options.period !== 'minute' && (options.price_basis ?? 'raw') === 'raw'
             && candidate && draftSignature && data.provenance && !options.anchor && !options.verify_intraday && <>
             {observationDraft?.signature !== draftSignature && <button className={buttonClass} onClick={() => {
@@ -618,7 +624,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               })}
             </details>}
             {gann ? <>
-              <p>锚点 {gann.anchor.date} / {formatPrice(gann.anchor.price)} · 1×1 {formatPrice(gann.scale)} / 根 · 时价共振 {gann.confluence.active ? '进入窗口' : '未重合'}</p>
+              <p>锚点 {gann.anchor.date} / {formatPrice(gann.anchor.price)} · {gann.scale_mode === 'manual' ? '手动 1×1' : '速度扇基准'} {formatPrice(gann.scale)} / 根 · 时价共振 {gann.confluence.active ? '进入窗口' : '未重合'}</p>
               <p>时价方正参考价 {formatPrice(gann.price_time_square.price)} · 已走 {gann.elapsed_bars} 根</p>
               <div className="grid gap-4 xl:grid-cols-2">
                 <table className="w-full text-left text-xs">
@@ -653,7 +659,9 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
                 {gann.original_tools.divisions && <><p>区间中点 {formatPrice(gann.original_tools.divisions.midpoint)} · 极高折半 {formatPrice(gann.original_tools.divisions.absolute_half_high)}</p>
                   <div className="max-h-36 overflow-auto">{gann.original_tools.divisions.levels.map(row => <p key={row.ratio}>{row.ratio} · 低起 {formatPrice(row.from_low)} · 高回 {formatPrice(row.from_high)} · 极高分割 {formatPrice(row.absolute_high)}</p>)}</div></>}
                 <p>历史主图表格位（不与现代根式混用）</p>
-                {gann.original_tools.chart_landmarks.map(row => <p key={row.profile_id + row.value}>{row.source} · {row.value} → ({row.x}, {row.y})</p>)}
+                <details><summary>原图格位样例</summary>
+                  {gann.original_tools.chart_landmarks.map(row => <p key={row.profile_id + row.value}>{row.source} · {row.value} → ({row.x}, {row.y})</p>)}
+                </details>
                 <p>六角环末 {gann.original_tools.hex_ring_ends.join(' · ')}</p>
                 <p>适配版收盘价点数摆动 · {formatPrice(gann.original_tools.point_swing.reversal_points ?? null)} 点 · {moveNames[gann.original_tools.point_swing.direction ?? 'incomplete'] ?? '待确认'}</p>
                 {gann.original_tools.anchor_events.slice(-5).map((event, i) => <p key={i}>{event.date} · {event.level} · {({touch: '触价', gap_over: '跳空跨越', break_up: '收盘上破', break_down: '收盘下破', retest_held: '回试守位', retest_failed: '回试失效'} as Record<string, string>)[event.kind]}</p>)}

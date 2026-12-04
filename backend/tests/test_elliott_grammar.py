@@ -9,14 +9,23 @@ from app.indicators.elliott_grammar import geometry, validate_pattern, valid_chi
     ([100,120,110,133,121,151],True),
     ([200,180,190,156,170,150],True),
 ])
-def test_percent_wave3(prices,valid):
+def test_log_wave3_is_strict_at_ties_and_invariant_under_rescaling(prices, valid):
+    from fractions import Fraction
+
     assert (geometry("I",prices)["status"]!="invalid") is valid
+    for scale in (Fraction(1, 1000), Fraction(3, 7), Fraction(2700)):
+        assert geometry("I", [price * scale for price in prices]) == geometry("I", prices)
 
 
 def test_intrawave_extremes_are_hard_rules():
     p=[100,120,109,144,130,150]
     assert geometry("I",p,extrema=[(100,120),(100,120),(109,144),(130,144),(130,150)])["status"]=="invalid"
     assert geometry("I",p,extrema=[(100,120),(109,120),(109,144),(120,144),(130,150)])["status"]=="invalid"
+
+
+def test_unclassified_flat_cannot_be_certified_as_a_child():
+    assert geometry("F", [100, 120, 101, 115])["status"] == "review_only"
+    assert validate_pattern("F", [100, 120, 101, 115], ["Z", "Z", "I"], "I.4")["status"] == "review_only"
 
 
 @pytest.mark.parametrize("kind,prices,children,role,subtype",[

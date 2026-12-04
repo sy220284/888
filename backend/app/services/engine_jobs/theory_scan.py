@@ -24,9 +24,11 @@ def algorithm_digest():
     app = Path(__file__).resolve().parents[2]
     paths = sorted((app/"indicators").glob("*.py")) + sorted((app/"services").glob("theory*.py"))
     paths += [app/"services"/"three_theories.py", app/"services"/"today_research.py", Path(__file__), Path(__file__).with_name("theory_scan_models.py"), Path(__file__).with_name("theory_index.py")]
+    paths += [app / "repository.py", app / "services" / "daily_trade_status.py"]
     from tivelo_backtest.research import matrix, matrix_features
     from chan.xd import XD
     from tivelo_market_cn.presets import installed_calendar_presets
+    from tivelo_data.legacy import repository_files
     h = sha256()
     for preset in installed_calendar_presets():
         h.update(preset.version_id.encode()+b"\0")
@@ -38,7 +40,7 @@ def algorithm_digest():
                 raise
             installed = "unavailable"
         h.update(package.encode()+b"\0"+installed.encode()+b"\0")
-    for module in (matrix, matrix_features, XD, PortableSnapshotReader):
+    for module in (matrix, matrix_features, XD, PortableSnapshotReader, repository_files):
         path=Path(getfile(module))
         h.update(path.name.encode()+b"\0"+path.read_bytes()+b"\0")
     for p in paths:

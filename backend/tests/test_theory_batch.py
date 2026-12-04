@@ -46,6 +46,71 @@ def test_wave_geometry_reuses_translated_unchanged_interval():
     assert _geometry_cached.cache_info().hits==1
 
 
+def test_batch_isolates_an_invalid_security_in_the_analysis_phase(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services import three_theories as svc
+    from app.services.theory_price_basis import TheoryInputError
+
+    symbols = ("600000.SH", "000001.SZ")
+    now = datetime(2025, 1, 24, 16, tzinfo=ZoneInfo("Asia/Shanghai"))
+    repo = SimpleNamespace(resolve_asset_type=lambda symbol: "stock", get_backtest_raw_daily=lambda *a, **k: pl.DataFrame())
+    monkeypatch.setattr(svc, "_prepare_history", lambda *args: None)
+
+    def calculate(repo, symbol, *args, **kwargs):
+        if symbol == symbols[0]:
+            raise TheoryInputError("无效行情")
+        return {"symbol": symbol}
+
+    monkeypatch.setattr(svc, "_analyze_three_theories", calculate)
+    errors = {}
+    actual = list(analyze_market(repo, symbols, ("day",), now, on_error=errors.__setitem__))
+    assert errors == {symbols[0]: "无效行情"}
+    assert actual == [(symbols[1], "day", {"symbol": symbols[1]})]
+    with pytest.raises(TheoryInputError, match="无效行情"):
+        list(analyze_market(repo, symbols, ("day",), now))
+
+
+def test_repository_reuses_unchanged_theory_partitions_and_replaces_revisions(tmp_path, monkeypatch):
+    from app.repository import DataStore, KlineRepository
+
+    store = DataStore(tmp_path, defer_database=True)
+    repo = KlineRepository(store)
+    days = [date(2025, 1, day) for day in (2, 3, 6)]
+    symbol = "600000.SH"
+
+    def write(day, close, part="a"):
+        directory = tmp_path / "kline_daily" / f"date={day.isoformat()}"
+        directory.mkdir(exist_ok=True)
+        path = directory / f"{part}.parquet"
+        pl.DataFrame({"symbol": [symbol], "date": [day], "volume": [100.],
+            **{name: [close] for name in ("open", "high", "low", "close")}}).write_parquet(path)
+        return path
+
+    write(days[0], 10.)
+    write(days[1], 11.)
+    original = repo._scan_raw_daily_files
+    blocks = []
+
+    def observe(files, *args):
+        blocks.append(len(files))
+        return original(files, *args)
+
+    monkeypatch.setattr(repo, "_scan_raw_daily_files", observe)
+    assert repo.get_theory_raw_daily([symbol], days[0], days[1]).height == 2
+    latest = write(days[2], 12.)
+    assert repo.get_theory_raw_daily([symbol], days[0], days[2]).sort("date")["raw_close"].to_list() == [10., 11., 12.]
+    assert blocks == [2, 1]
+    write(days[1], 9.)
+    latest.unlink()
+    revised = repo.get_theory_raw_daily([symbol], days[0], days[2]).sort("date")
+    assert revised["raw_close"].to_list() == [10., 9.]
+    assert blocks == [2, 1, 1]
+    assert revised.equals(repo.get_backtest_raw_daily([symbol], days[0], days[2], include_volume=True).sort("date"))
+    assert repo.get_theory_raw_daily([symbol], days[1], days[2])["raw_close"].to_list() == [9.]
+    store.close()
+
+
 def test_batch_matches_cold_individual_and_one_bulk_read():
     symbols=["600000.SH","000001.SZ"]
     now=datetime(2025,1,24,16,tzinfo=ZoneInfo("Asia/Shanghai"))

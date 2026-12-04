@@ -106,6 +106,11 @@ def flat_b_deep_enough(start, a, b):
     return _flat_b_depth_ok(abs(q - p), abs(r - q))
 
 
+def swing_price_pair(start, end):
+    """Numerator and denominator of exp(abs(log(end/start)))."""
+    return (start, end) if start > end else (end, start)
+
+
 def geometry(kind, prices, times=None, extrema=None):
     """Reuse immutable geometry subproblems across overlapping wave searches.
 
@@ -164,7 +169,12 @@ def _geometry_cached(kind, prices, times=None, extrema=None):
     if kind in ("I","L","E"):
         if lo[1]<=q[0] or lo[3]<=q[2] or q[3]<=q[1]:
             return invalid("EW-R01:retracement_or_wave3_endpoint")
-        if lengths[2]*p[0]<=lengths[0]*p[2] and lengths[2]*p[4]<=lengths[4]*p[2]:
+        # Log is strictly increasing. Compare the exact price ratios to avoid
+        # rounding away a tie or a genuine difference in the hard rule.
+        high1, low1 = swing_price_pair(p[0], p[1])
+        high3, low3 = swing_price_pair(p[2], p[3])
+        high5, low5 = swing_price_pair(p[4], p[5])
+        if high3 * low1 <= high1 * low3 and high3 * low5 <= high5 * low3:
             return invalid("EW-R01:wave3_not_strictly_longer")
         if kind=="I":
             if lo[3]<=hi[0]:
@@ -210,7 +220,7 @@ def _geometry_cached(kind, prices, times=None, extrema=None):
         elif b>a and q[0]<q[3]<q[1]:
             subtype="running"
         else:
-            subtype="unresolved"
+            subtype, status = "unresolved", "review_only"
         if (q[2]>=q[0] and lo[1]<q[0]):
             status="review_only"
     elif kind=="T":
@@ -384,7 +394,10 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         if any(key==identity for key,_ in best):
             return
         best.append((identity,candidate))
-        best.sort(key=lambda pair:rank(pair[1]))
+        # Keep stronger structural proof first, with a deterministic tie break.
+        # Guideline scores order the displayed results after search is complete.
+        best.sort(key=lambda pair: (pair[1]["status"] != "recursive_pass",
+                                    pair[1]["status"] == "review_only", pair[0]))
         if len(best)>beam_width:
             best.pop()
             beam_pruned=True

@@ -6,7 +6,7 @@ from itertools import pairwise, product
 from math import log
 from datetime import datetime
 
-from app.indicators.elliott_grammar import flat_b_deep_enough, geometry
+from app.indicators.elliott_grammar import flat_b_deep_enough, geometry, swing_price_pair
 from app.indicators.elliott_active import active_projection
 from app.indicators.elliott_guidelines import guideline_score, project_channels
 from app.indicators.wavecycle_targets import calculate
@@ -150,7 +150,10 @@ def _targets(points: Sequence[Pivot], shape: Shape) -> list[dict]:
 def _extension(points: Sequence[Pivot]) -> int | None:
     # Port of SmarterSystems/ElliottWavesEngine WaveMath.DetectExtension (MIT).
     # This is an amplitude guideline; the child wave still needs structural evidence.
-    lengths = {i: abs(log(points[i].price) - log(points[i - 1].price)) for i in (1, 3, 5)}
+    lengths = {}
+    for i in (1, 3, 5):
+        high, low = swing_price_pair(points[i - 1].price, points[i].price)
+        lengths[i] = log(high) - log(low)
     leg = max(lengths, key=lengths.__getitem__)
     return leg if lengths[leg] >= 1.618 * max(v for i, v in lengths.items() if i != leg) else None
 
@@ -261,8 +264,9 @@ def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], b
         diagonal = {"1": "领先倾斜三角", "A": "领先倾斜三角",
                     "5": "终结倾斜三角", "C": "终结倾斜三角"}.get(label)
         child, shape, visible, bounded = _child_path(left, right, fine_by_radius[radius], count, diagonal, bars)
+        status = "细分符合" if shape else "细分搜索预算耗尽" if bounded else "细分待确认"
         row = {"leg": label, "expected": count, "visible": visible, "search_bounded": bounded,
-               "status": "细分符合" if shape else "细分待确认", "points": [], "children": []}
+               "status": status, "points": [], "children": []}
         if shape:
             children = _subdivision(shape.name, child, shape.labels, bars, radius // 2, fine_by_radius)
             if shape.name == "领先倾斜三角" and not all(item["status"] == "细分符合" for item in children):

@@ -377,3 +377,28 @@ def test_section_projection_preserves_provenance_and_selected_detail(monkeypatch
             assert part[key] == (data[key] if key == section else [] if key == "elliott" else None)
         print(f"section {section}: {len(response.content)} bytes / full {len(full.content)} bytes")
     assert client.get(path, params={**params, "section": "unknown"}).status_code == 422
+
+
+@pytest.mark.parametrize("section", ["chan", "elliott", "gann"])
+def test_focused_analysis_only_runs_the_requested_theory(monkeypatch, section):
+    from app.services import three_theories as svc
+
+    repo = Repo()
+    full = svc.analyze_three_theories(repo, "600000.SH", "day", NOW)
+    calls = set()
+    for theory, name in {"chan": "analyze_chan_profile", "elliott": "parse_wave_grammar", "gann": "_gann"}.items():
+        original = getattr(svc, name)
+
+        def record(*args, implementation=original, label=theory, **kwargs):
+            calls.add(label)
+            return implementation(*args, **kwargs)
+
+        monkeypatch.setattr(svc, name, record)
+    svc._CHART_WORK.clear()
+    svc._ANALYSIS_WORK.clear()
+    detail = svc.analyze_three_theories(repo, "600000.SH", "day", NOW, theory=section)
+    assert calls == {section}
+    assert detail[section] == full[section]
+    assert detail["provenance"] == full["provenance"]
+    assert detail["forecast"]["selected"][section] == full["forecast"]["selected"][section]
+    assert all(value is None for key, value in detail["forecast"]["selected"].items() if key != section)

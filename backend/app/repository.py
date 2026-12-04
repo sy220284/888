@@ -44,6 +44,11 @@ from app.startup_diagnostics import startup_phase
 
 logger = logging.getLogger(__name__)
 
+
+class RawDailyUnavailable(ValueError):
+    """The requested raw daily range has no local rows."""
+
+
 # GH #480: 后台 warmup 因世代漂移被丢弃时的有界重建上限。compute 窗口长达
 # 数十秒, 启动期与 quote 实时刷新的 commit 撞车后若不重建, 历史缓存长期
 # 为空, K 线接口逐请求现算指标。仅 warmup 线程用, 同步/懒加载路径单次。
@@ -349,6 +354,8 @@ class KlineRepository:
         # 自选/详情定向补齐的最新行。只供展示回退，不能混入全市场当日策略快照。
         self._prepared_daily_lock = threading.Lock()
         self._prepared_daily: OrderedDict = OrderedDict()
+        self._theory_daily_lock = threading.Lock()
+        self._theory_daily_windows: OrderedDict = OrderedDict()
 
         # ---- Polars 缓存 ----
         self._enriched_cache: pl.DataFrame | None = None       # 最新一天 (~5500行)
@@ -1712,34 +1719,75 @@ class KlineRepository:
     def get_backtest_raw_daily(self, symbols, start: date, end: date, *,
                                asset_type: str = "stock", include_volume: bool = False) -> pl.DataFrame:
         """Read original prices from the date partitions, never from enriched prices."""
+        return self._read_raw_daily_window(symbols, start, end, asset_type, include_volume)
+
+    def get_theory_raw_daily(self, symbols, start: date, end: date, *,
+                             asset_type: str = "stock", include_volume: bool = True) -> pl.DataFrame:
+        """Reuse unchanged date partitions across closed-theory observation windows."""
+        return self._read_raw_daily_window(symbols, start, end, asset_type, include_volume, reuse=True)
+
+    @staticmethod
+    def _scan_raw_daily_files(files, symbols, fields):
+        query = pl.scan_parquet(
+            sorted(files), glob=False, hive_partitioning=True, extra_columns="ignore",
+            schema={"symbol": pl.String, "date": pl.Date, **dict.fromkeys(fields, pl.Float64)},
+            cast_options=pl.ScanCastOptions(float_cast="upcast", integer_cast="allow-float"),
+        )
+        if symbols:
+            query = query.filter(pl.col("symbol").is_in(symbols))
+        return guarded_collect(query.select("symbol", pl.col("date").cast(pl.Date),
+            *(pl.col(name).cast(pl.Float64).alias(f"raw_{name}") for name in fields)))
+
+    def _read_raw_daily_window(self, symbols, start, end, asset_type, include_volume, *, reuse=False):
         from tivelo_contracts.errors import TiveloError
         from tivelo_data.legacy.repository_files import date_partition_files
 
         table = self.store.data_dir / daily_dirname(asset_type)
         fields = ("open", "high", "low", "close") + (("volume",) if include_volume else ())
+        cache_key = (table, tuple(sorted(symbols)), fields) if reuse else None
         try:
             files = date_partition_files(table, start, end)
             if not files:
-                raise ValueError("回测区间没有本地原始日 K，请先同步行情")
-            query = pl.scan_parquet(
-                sorted(files), glob=False, hive_partitioning=True, extra_columns="ignore",
-                schema={"symbol": pl.String, "date": pl.Date,
-                        **dict.fromkeys(fields, pl.Float64)},
-                cast_options=pl.ScanCastOptions(float_cast="upcast", integer_cast="allow-float"),
-            )
-            if symbols:
-                query = query.filter(pl.col("symbol").is_in(symbols))
-            prices = guarded_collect(query.select(
-                "symbol", pl.col("date").cast(pl.Date),
-                *(pl.col(name).cast(pl.Float64).alias(f"raw_{name}")
-                  for name in fields),
-            ))
+                raise RawDailyUnavailable("回测区间没有本地原始日 K，请先同步行情")
+            prior = None
+            if reuse:
+                with self._theory_daily_lock:
+                    prior = self._theory_daily_windows.get(cache_key)
+                    if prior is not None:
+                        self._theory_daily_windows.move_to_end(cache_key)
+            if prior is None:
+                prices = self._scan_raw_daily_files(files, symbols, fields)
+            else:
+                existing, previous, _ = prior
+                if existing == files:
+                    return previous.clone()
+                # An entire partition is the unit of replacement. Re-read all
+                # of its files when one part is revised, added or removed.
+                changed = {p.parent for p in existing.keys() | files.keys() if existing.get(p) != files.get(p)}
+                dates = [date.fromisoformat(p.name[5:]) for p in changed]
+                prices = previous.filter(~pl.col("date").is_in(dates))
+                changed_files = [path for path in files if path.parent in changed]
+                if changed_files:
+                    replacement = self._scan_raw_daily_files(changed_files, symbols, fields)
+                    prices = pl.concat([prices, replacement])
             if files != date_partition_files(table, start, end):
                 raise ValueError("回测期间原始日 K 已更新，请重新运行")
         except (TiveloError, OSError, pl.exceptions.PolarsError) as exc:
             raise ValueError("无法读取完整的原始日 K，请检查行情同步状态") from exc
         if prices.is_empty():
-            raise ValueError("所选标的没有本地原始日 K，请先同步行情")
+            raise RawDailyUnavailable("所选标的没有本地原始日 K，请先同步行情")
+        if reuse:
+            size = prices.estimated_size() + 256 * len(files)
+            budget = 64 * 1024**2
+            if size <= budget:
+                with self._theory_daily_lock:
+                    if self._theory_daily_windows.get(cache_key) is prior:
+                        self._theory_daily_windows[cache_key] = files, prices.clone(), size
+                        self._theory_daily_windows.move_to_end(cache_key)
+                        total = sum(entry[2] for entry in self._theory_daily_windows.values())
+                        while total > budget:
+                            _, evicted = self._theory_daily_windows.popitem(last=False)
+                            total -= evicted[2]
         return prices
 
     def get_daily_nontrading_evidence(self, symbol: str, start: date, end: date):

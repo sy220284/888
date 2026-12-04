@@ -10,6 +10,10 @@ from app.indicators.pipeline import _apply_adj_factor
 OHLC = ("open", "high", "low", "close")
 
 
+class TheoryInputError(ValueError):
+    """Invalid or missing evidence attributable to one security."""
+
+
 def project_prices(rows, events, symbol, cutoff, mode):
     if mode not in ("qfq", "hfq"):
         raise ValueError("复权口径无效")
@@ -17,13 +21,13 @@ def project_prices(rows, events, symbol, cutoff, mode):
     for item in events:
         day, factor = item["trade_date"], item["ex_factor"]
         if day is None:
-            raise ValueError("复权事件缺少生效日期")
+            raise TheoryInputError("复权事件缺少生效日期")
         if day > cutoff:
             continue
         if factor is None or not isfinite(factor) or factor <= 0:
-            raise ValueError("复权事件因子必须为有限正数")
+            raise TheoryInputError("复权事件因子必须为有限正数")
         if day in unique and unique[day] != factor:
-            raise ValueError("同日复权事件冲突，请先修复档案")
+            raise TheoryInputError("同日复权事件冲突，请先修复档案")
         unique[day] = factor
     records = [{"symbol": symbol, "trade_date": day, "ex_factor": factor}
                for day,factor in sorted(unique.items())]
@@ -33,10 +37,10 @@ def project_prices(rows, events, symbol, cutoff, mode):
     if not rows:
         return rows, meta
     if not records:
-        raise ValueError("该标的在分析截止日之前没有复权因子记录，请先同步或选择不复权")
+        raise TheoryInputError("该标的在分析截止日之前没有复权因子记录，请先同步或选择不复权")
     total = prod(unique.values())
     if not isfinite(total) or total <= 0:
-        raise ValueError("累计复权因子超出数值范围")
+        raise TheoryInputError("累计复权因子超出数值范围")
     # Reuse 888's existing projection; all events are already validated and cut off.
     frame = pl.DataFrame([{**row, "symbol": symbol} for row in rows])
     adjusted = _apply_adj_factor(frame, pl.DataFrame(records))
@@ -44,5 +48,5 @@ def project_prices(rows, events, symbol, cutoff, mode):
         adjusted = adjusted.with_columns([pl.col(key) * total for key in OHLC])
     result = adjusted.select("date", *OHLC, "volume").to_dicts()
     if any(not isfinite(row[key]) or row[key] <= 0 for row in result for key in OHLC):
-        raise ValueError("复权价格超出有效范围")
+        raise TheoryInputError("复权价格超出有效范围")
     return result, meta

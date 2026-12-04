@@ -104,7 +104,6 @@ def packed_theory_axes(charts):
 
 class PriceAxis:
     def __init__(self, bars, cache=None, market=None):
-        self.bars = bars
         self.cache = cache
         self.market = market
         self.high = market.high[:, 0] if market is not None else np.asarray([b["high"] for b in bars], dtype=np.float64)

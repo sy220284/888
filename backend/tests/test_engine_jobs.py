@@ -1610,7 +1610,8 @@ def test_theory_field_direction_requires_exact_observation_and_visible_evidence(
     assert direction_value(payload,"chan",cutoff) is None
 
 
-def test_theory_native_field_drives_delayed_next_open_backtest(make_manager,seed):
+@pytest.mark.parametrize(("decision_day", "fill_day", "limit_blocked"), [(2, 3, False), (3, 6, False), (3, 6, True)])
+def test_theory_native_field_drives_delayed_next_open_backtest(make_manager,seed,decision_day,fill_day,limit_blocked):
     """A synthetic known Gann reversal becomes a real controlled-strategy operand."""
     from datetime import datetime,date,timezone,timedelta
     from tivelo_contracts.base import canonical_bytes
@@ -1626,6 +1627,17 @@ def test_theory_native_field_drives_delayed_next_open_backtest(make_manager,seed
     bar_source=next(x for x in prepared["datasets"] if x["request"]["record_type"]=="bar")
     path=manager.store.path("inputs/"+bar_source["path"])
     originals=[json.loads(line) for line in path.read_text().splitlines() if line]
+    if decision_day == 3 and not limit_blocked:
+        for row in originals:
+            if row["trading_date"] == "2025-01-06":
+                row.update(dict.fromkeys(("open", "high", "low", "close"), "10.30"))
+        opening_source = next(x for x in prepared["datasets"] if x["request"]["record_type"] == "opening_observation")
+        opening_path = manager.store.path("inputs/" + opening_source["path"])
+        openings = [json.loads(line) for line in opening_path.read_text().splitlines() if line]
+        for row in openings:
+            if row["trading_date"] == "2025-01-06":
+                row["raw_open"] = "10.30"
+        opening_path.write_text("\n".join(json.dumps(row) for row in openings), encoding="utf-8")
     # A contiguous prehistory: first up, then down, then a confirmed minor
     # upward swing before Jan 2. Jan 3 is the first executable following open.
     previous=[]
@@ -1650,7 +1662,7 @@ def test_theory_native_field_drives_delayed_next_open_backtest(make_manager,seed
     request=JobRequest.model_validate({"idempotency_key":"theory-fill-scan","nodes":[{
         "node_id":"theory","snapshot":"theory-fill-snapshot",
         "theory":{"instruments":[{"instrument_id":"A","symbol":"600000.SH"}],
-                  "cutoffs":["2025-01-02","2025-01-03","2025-01-06"],
+                  "cutoffs":[f"2025-01-{decision_day:02d}","2025-01-06"],
                   "periods":["day"],"price_basis":"raw"}}]})
     scan_job=manager.submit(request)["job_id"]
     state=drain(manager,scan_job,maximum=64)
@@ -1674,6 +1686,7 @@ def test_theory_native_field_drives_delayed_next_open_backtest(make_manager,seed
     versions=[{"dataset_id":v.contents.dataset_id,"version_id":v.version_id} for v in bundle.datasets]
     versions.append(field["dataset"])
     run=prepared["run"]
+    run["start"] = f"2025-01-{decision_day:02d}"
     run["price_view"]={"provider_id":"tivelo.raw","mode":"raw"}
     run["extension_fields"]=[field["field_reference"]]
     run["execution"]={"timeframe":"1d","decision_delay_seconds":2100}
@@ -1690,5 +1703,11 @@ def test_theory_native_field_drives_delayed_next_open_backtest(make_manager,seed
     output=manager.store.path(state["nodes"]["daily.execute"]["artifact"]["path"])
     lock,result,_=read_result(output)
     assert lock.contents.spec.execution.decision_delay_seconds==2100
+    accepted = next(order for order in result.orders if order.status == "accepted")
+    assert accepted.decision_at.day == decision_day and accepted.eligible_at.day == fill_day
     buys=[entry for entry in result.ledger if entry.kind=="buy"]
-    assert len(buys)==1 and buys[0].instrument_id=="A" and buys[0].at.day==3
+    if limit_blocked:
+        assert not buys
+        assert any(order.event_at.day == fill_day and order.reason == "limit_up" for order in result.orders)
+    else:
+        assert len(buys)==1 and buys[0].instrument_id=="A" and buys[0].at.day==fill_day
