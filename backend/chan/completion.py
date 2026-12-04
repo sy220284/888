@@ -157,7 +157,8 @@ def confirmed_partition(prefix):
             tuple(tuple(tuple(span) for span in trace) for trace in traces))
 
 
-def confirm_level_up(units, as_of, next_level):
+# VENDORED-LOCAL-CHANGE: retain exact center formation units with a completed movement.
+def confirm_level_up(units, as_of, next_level, *, center_formations=None):
     """已确认次级类型按实际到达前缀升一级, 返回ConfirmedMoveType列表。
 
     units: 同标的/价格坐标、同级、时间及端点价格连续的已完成单元,
@@ -173,15 +174,18 @@ def confirm_level_up(units, as_of, next_level):
     初次确认时间取完成证据到达时刻, 即使晚于所有组成单元。复杂度
     为O(n²)最坏时间, 输入应是走势类型序列, 不是逐笔原始行情。
     精确冻结前缀可复用分区; 修订输入改变缓存键, 不混淆身份。
+    center_formations 可接收每个完成项各中枢的首三单元身份, 顺序和 centers 一致。
     """
     visible, time_kind = _visible_units(units, as_of, next_level)
     frozen, records = {}, {}
+    formations = {}
     for stop in range(1, len(visible)+1):
         if stop < len(visible) and visible[stop-1].confirmed_dt == visible[stop].confirmed_dt:
             continue  # 同一到达时刻整批处理, 不按任意列表位置制造确认时刻。
         prefix = visible[:stop]
         current = {}
-        for move in confirmed_partition(tuple(prefix))[0]:
+        moves, traces = confirmed_partition(tuple(prefix))
+        for move, spans in zip(moves, traces):
             if not move.complete:
                 continue  # 无中枢残段和未完成尾部均不作次级完成证据。
             first, last = prefix[move.seg_start], prefix[move.seg_end]
@@ -198,6 +202,13 @@ def confirm_level_up(units, as_of, next_level):
                     unit_ids, tuple(u.move_id for u in prefix), body[-1])
             elif frozen[identity] != body:
                 raise ValueError('递归已完成项修订, 不能冻结为确认走势')
+            if center_formations is not None:
+                formation = tuple(tuple(u.move_id for u in prefix[start:formed + 1])
+                                  for start, formed, _ in spans)
+                if formations.setdefault(identity, formation) != formation:
+                    raise ValueError('递归已完成中枢组成修订, 不能冻结为确认走势')
         if any(identity not in current for identity in frozen):
             raise ValueError('递归已完成项撤销, 不能冻结为确认走势')
+    if center_formations is not None:
+        center_formations.update(formations)
     return sorted(records.values(), key=lambda item: _time(item.start_dt, time_kind))

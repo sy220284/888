@@ -29,10 +29,13 @@ def reconcile_upper_centers(levels):
                 if flattened != event["unit_ids"] or (center["zd"], center["zg"]) != (event["zd"], event["zg"]):
                     continue
                 proof.update(status="center_proven_awaiting_movement", matched_center_id=center["center_id"],
-                             confirmed_dt=max(event["confirmed_dt"], center["confirmed_dt"]))
+                             formation_unit_ids=ids, confirmed_dt=max(event["confirmed_dt"], center["confirmed_dt"]))
                 for movement in upper.get("movements", []):
-                    if (movement["level"] == event["level"] and set(ids).issubset(movement["unit_ids"])
-                            and (center["zd"], center["zg"]) in [tuple(x) for x in movement["centers"]]):
+                    if movement["level"] != event["level"]:
+                        continue
+                    formations = movement.get("center_formation_unit_ids")
+                    if formations and any(formation == ids and tuple(price_range) == (center["zd"], center["zg"])
+                                          for formation, price_range in zip(formations, movement["centers"], strict=True)):
                         proof.update(status="closed_with_confirmed_movement", movement_id=movement["move_id"],
                                      confirmed_dt=max(proof["confirmed_dt"], movement["confirmed_dt"]))
                         break
@@ -46,12 +49,21 @@ def point_genealogy(chain):
     if chain is None:
         return None
     nodes, links = [], []
+    centers = {}
     for point in chain["first_points"]:
         nodes.append({"id": point["point_id"], "kind": point["kind"], "level": point["level"],
                       "confirmed_dt": point["confirmed_dt"], "price": point["price"],
                       "source_movement_ids": [point["trend_id"], *point["reference_ids"], *point["leave_ids"]],
                       "center_id": point["center"]["center_id"], "scope": "conditional_macd_first_point"})
     known = {n["id"] for n in nodes}
+    for context in chain["contexts"]:
+        anchor = context["first_point"]["point_id"]
+        for field in ("previous_center", "causal_center"):
+            center = context[field]
+            if center is not None:
+                center_id = center["center_id"]
+                centers.setdefault(center_id, center)
+                links.append({"from": anchor, "to": center_id, "relation": field})
     for key in ("second_points", "third_points"):
         for point in chain[key]:
             context = point["context_id"]
@@ -63,4 +75,7 @@ def point_genealogy(chain):
                           "scope": "conditional_on_point_context"})
             if context in known:
                 links.append({"from": context, "to": identity, "relation": "confirmed_context"})
-    return {"nodes": nodes, "links": links}
+            if (center_id := point.get("center_id")) in centers:
+                relation = "first_departure_and_retest" if key == "third_points" else "combined_second_third"
+                links.append({"from": center_id, "to": identity, "relation": relation})
+    return {"nodes": nodes, "links": links, "centers": list(centers.values())}

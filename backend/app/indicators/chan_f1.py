@@ -174,6 +174,7 @@ def analyze_movement_levels(base, inputs, max_levels=8):
     macd = MacdEvidence({None: observed}, as_of)
     levels = []
     units = base
+    formations = {}
     lower_levels = []
     for i in range(1, max_levels + 1):
         if not units:
@@ -183,6 +184,9 @@ def analyze_movement_levels(base, inputs, max_levels=8):
                "next_level_scan": None, "next_level_lineage": None, "next_level_exit_evidence": None,
                "next_level_points": None, "next_level_center_transitions": [],
                "automatic_chains": [], "consolidation_macd": []}
+        for movement in row["movements"]:
+            if movement["move_id"] in formations:
+                movement["center_formation_unit_ids"] = [list(ids) for ids in formations[movement["move_id"]]]
         levels.append(row)
         if len(units) < 3 or i == max_levels:
             break
@@ -201,7 +205,8 @@ def analyze_movement_levels(base, inputs, max_levels=8):
             units, observed, as_of, next_level,
         ).to_dict()
         lower_levels.append((level, units))
-        completed = confirm_level_up(units, as_of, next_level)
+        formations = {}
+        completed = confirm_level_up(units, as_of, next_level, center_formations=formations)
         row["consolidation_macd"] = consolidation_macd(units, completed, macd)
         row["point_genealogy"] = point_genealogy(row["next_level_points"])
         units = completed

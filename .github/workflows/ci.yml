@@ -120,6 +120,9 @@ jobs:
         working-directory: backend
         run: uv run --frozen pytest tests/test_engine_jobs.py -k 'native_theory_scan or theory_field_direction or theory_native_field_drives' -q
 
+      - name: 三理论截面连续性与结果复查
+        run: uv run --frozen pytest tests/test_elliott_invalidation_archive.py tests/test_theory_scan_partial.py tests/test_theory_review_closure.py -q
+
   frontend:
     runs-on: ubuntu-latest
     defaults:

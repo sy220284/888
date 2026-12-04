@@ -2,7 +2,7 @@
 from datetime import date
 from itertools import pairwise
 
-from app.indicators.elliott import pivot_events
+from app.indicators.elliott import endpoint_pivot_query, pivot_events
 from app.indicators.elliott_degree import (
     combination_degree_accounting,
     degree_index_for,
@@ -274,9 +274,7 @@ def reconcile_candidates(candidates,period,daily_bars,budget=24000):
 
 
 def _shared_search(bars, budget):
-    events = list(pivot_events(bars, 1))
-    event_coordinates = {(bars[p.index]['date'], p.price): p for p in events}
-    event_indices = [p.index for p in events]
+    fine_query = endpoint_pivot_query(bars, list(pivot_events(bars, 1)))
     scales = {}
     cache = {}
 
@@ -291,8 +289,7 @@ def _shared_search(bars, budget):
                 nonlocal query_budget
                 parsed=parse_wave_grammar(
                     bars,endpoint_query=(a,b),families=kinds,final=final,
-                    pivot_limit=45,budget=min(query_budget,budget.remaining),confirmed_lattice=(),confirmed_events=events,
-                    event_coordinates=event_coordinates,event_indices=event_indices,
+                    pivot_limit=45,budget=min(query_budget,budget.remaining),**fine_query,
                     **({"interior_events":lattice,"lattice_radius":radius} if radius>1 else {}),
                 )
                 spent=parsed["partitions_examined"]+parsed["combinations_examined"]

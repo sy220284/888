@@ -286,6 +286,19 @@ export interface WaveSubdivision {
 export interface GannGridResult {
   origin_price?: string; price_per_cell?: string; covered_high?: string; capacity?: number
   profile_id: string; status: string; x?: number; y?: number; value?: number; price?: string
+  adjacent_cells?: { value: number; x: number; y: number; price: string }[]
+}
+
+export interface ChanCenterClosure {
+  event_id: string
+  status: 'unresolved' | 'center_proven_awaiting_movement' | 'closed_with_confirmed_movement'
+  confirmed_dt: string
+  formation_unit_ids?: string[]
+}
+
+export interface ChanPointGenealogy {
+  nodes: { id: string; kind: string; confirmed_dt: string; price: number }[]
+  links: { from: string; to: string; relation: string }[]
 }
 
 export interface ChanMacdEvidence {
@@ -497,7 +510,7 @@ export interface TheoryResult {
     }
     f1?: { observed_bars?: number; first_observed_at?: string; last_observed_at?: string; origin_limit?: string; status: string; origin: string; confirmation_basis: string; source_version: string;
       segments: { id: string; confirmed_dt: string }[];
-      levels: { level: string; movements: { move_id: string; kind: string; start_dt: string; end_dt: string; confirmed_dt: string; centers: [number, number][] }[]; automatic_chains?: { divergence_id: string; nested: { depth: number; complete: boolean; levels: { level: string; status: string }[] } | null; completion: { depth: number; complete: boolean } }[]; next_level_scan: { results: { kind: string; status: string; reason: string; macd_evidence?: ChanMacdEvidence | null }[] } | null; consolidation_macd?: StrictChanResult["consolidation_macd"]; next_level_center_transitions?: ChanCenterTransition[]; next_level_lineage?: { centers: unknown[]; events: unknown[] } | null; next_level_exit_evidence?: ChanExitEvidence | null; next_level_points?: { first_points: { kind: string; dt: string; price: number }[]; second_points: { kind: string; dt: string; price: number }[]; third_points: { kind: string; dt: string; price: number }[]; formations: unknown[] } | null }[] }
+      levels: { level: string; movements: { move_id: string; kind: string; start_dt: string; end_dt: string; confirmed_dt: string; centers: [number, number][] }[]; automatic_chains?: { divergence_id: string; nested: { depth: number; complete: boolean; levels: { level: string; status: string }[] } | null; completion: { depth: number; complete: boolean } }[]; next_level_scan: { results: { kind: string; status: string; reason: string; macd_evidence?: ChanMacdEvidence | null }[] } | null; consolidation_macd?: StrictChanResult["consolidation_macd"]; next_level_center_transitions?: ChanCenterTransition[]; upper_center_closures?: ChanCenterClosure[]; point_genealogy?: ChanPointGenealogy | null; next_level_lineage?: { centers: unknown[]; events: unknown[] } | null; next_level_exit_evidence?: ChanExitEvidence | null; next_level_points?: { first_points: { kind: string; dt: string; price: number }[]; second_points: { kind: string; dt: string; price: number }[]; third_points: { kind: string; dt: string; price: number }[]; formations: unknown[] } | null }[] }
     fractal_formation?: { status: string; range: { kind: string; low: number; high: number; confirmed_dt: string } | null; state: { phase: string; end_dt: string | null } | null } | null
     tail_state?: { status: string; state: [number, number] | null }
     chart_context?: { states: Record<string, { status: string; state: [number, number] | null; latest_bar: string | null }>; comparisons: { higher: string; lower: string; status: string; stages: Record<string, { stage: string; severity: number | null }> | null }[] }

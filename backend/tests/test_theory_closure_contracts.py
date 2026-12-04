@@ -108,6 +108,12 @@ def test_gann_grid_http_roundtrip_and_rejected_ambiguous_request():
     assert (point["x"], point["y"], point["value"]) == (1, -1, 7)
     value = client.post(url, json={**payload, "x": 1, "y": -1}).json()
     assert value["price"] == "6.5"
+    band = client.post(url, json={**payload, "price": "6.51"}).json()
+    assert band["status"] == "between_cells"
+    assert band["adjacent_cells"] == [{"value": 7, "x": 1, "y": -1, "price": "6.5"},
+                                      {"value": 8, "x": 0, "y": -1, "price": "6.75"}]
+    for price in ("4.99", "95.01"):
+        assert client.post(url, json={**payload, "price": price}).json()["status"] == "out_of_domain"
     assert client.post(url, json={**payload, "price": "6.5", "x": 1, "y": -1}).status_code == 422
     assert client.post(url, json={**payload, "price_per_cell": "0", "price": "6.5"}).status_code == 422
     assert client.post(url, json={**payload, "price": "1e-1000000"}).status_code == 422

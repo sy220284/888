@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 
 from app.indicators.chan_strict import StrictChanRequest, analyze_strict_chan
 from app.indicators.chan_strokes import BiStandard
-from app.indicators.gann_original import calibrated_chart_cell, calibrated_chart_price, fit_chart_grid
+from app.indicators.gann_original import calibrated_chart_cell, calibrated_chart_price, fit_chart_grid, format_grid_price
 from app.indicators.levels import compute_levels, summarize_levels
 from app.market_time import cn_now, cn_today
 from app.services import stock_reports, theory_screener
@@ -256,13 +256,8 @@ def gann_grid(req: GannGridRequest):
         raise HTTPException(422, str(exc)) from exc
     if price is None:
         return {"profile_id": req.profile, "status": "out_of_domain"}
-    # Price input is decimal and the grid number an integer: exact finite decimal.
-    from decimal import Decimal, localcontext
-    with localcontext() as ctx:
-        ctx.prec = 80
-        value = format(Decimal(price.numerator) / Decimal(price.denominator), "f")
     return {"profile_id": req.profile, "status": "exact_calibrated_price",
-            "x": req.x, "y": req.y, "price": value, **calibration,
+            "x": req.x, "y": req.y, "price": format_grid_price(price), **calibration,
             "scope": "explicit_price_grid_adapter"}
 
 

@@ -186,7 +186,7 @@ def execute_theory_scan(store,locked,directory,observer):
             for symbol,period,payload in analyze_market(repo,tuple(mapping),spec.periods,
                     datetime.combine(cutoff,CLOSE_READY,CN_TZ),cutoff,
                     bi_standard=spec.bi_standard,price_basis=spec.price_basis,cancelled=observer.cancelled,
-                    on_error_record=record_failure):
+                    on_error_record=record_failure, wave_observations=True):
                 yielded.add((symbol,period))
                 instrument=mapping[symbol]
                 if observer.cancelled(): raise JobError("CANCELLED","三理论研究已取消")
@@ -203,10 +203,11 @@ def execute_theory_scan(store,locked,directory,observer):
                     eligible.append(count)
                 payload["strategy_input_evidence"]={"eligible":not reasons,"reasons":sorted(reasons)}
                 history_key=(instrument.instrument_id,period)
-                wave = observe_wave_lifecycle(payload, wave_history.get(history_key))
+                observations = payload.pop("_wave_observations", ())
+                wave = observe_wave_lifecycle(payload, wave_history.get(history_key), observation_bars=observations)
                 wave_history[history_key] = wave
                 payload["elliott_lifecycle"] = {k: v for k, v in wave.items()
-                                                  if k not in ("tracking", "last_bar")}
+                                                  if k not in ("tracking", "last_bar", "observation_prices")}
                 path=f"evidence/{count:06d}.json"
                 write(path,payload)
                 summary=theory_response_section(payload,"summary")

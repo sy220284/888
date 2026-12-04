@@ -94,3 +94,22 @@ def test_no_claim_of_first_crossing_after_chart_gap_or_revised_scale():
         later = production_observe({**case("2025-01-09", []), "bars": bars}, first)
         assert later["events"][0]["status"] == "invalidation_coverage_unverified"
         assert later["invalidated"] == []
+
+
+def test_weekly_scenario_can_be_refuted_before_next_weekly_bar_closes():
+    chart = [bar("2025-01-03", 101, 115)]
+    daily = [bar("2025-01-06", 102, 110), bar("2025-01-07", 101, 112)]
+    first = production_observe({**case("2025-01-07", [item("推动")]), "bars": chart}, observation_bars=daily)
+    later = production_observe({**case("2025-01-09", []), "bars": chart}, first,
+                               observation_bars=[*daily, bar("2025-01-08", 99, 110), bar("2025-01-09", 104, 112)])
+    (proof,) = later["invalidated"]
+    assert (proof["invalidated_at"], proof["known_at"]) == ("2025-01-08", "2025-01-09")
+
+
+def test_unchanged_last_daily_bar_does_not_hide_an_earlier_revision():
+    daily = [bar("2025-01-06", 102, 110), bar("2025-01-07", 101, 112)]
+    first = production_observe(case("2025-01-07", [item("推动")]), observation_bars=daily)
+    later = production_observe(case("2025-01-09", []), first, observation_bars=[
+        bar("2025-01-06", 103, 110), daily[-1], bar("2025-01-08", 99, 110)])
+    assert later["invalidated"] == []
+    assert later["events"][0]["status"] == "invalidation_coverage_unverified"

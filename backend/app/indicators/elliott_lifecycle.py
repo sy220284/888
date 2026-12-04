@@ -9,7 +9,7 @@ def _identity(candidate):
     return sha256(json.dumps(shape, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
-def observe_wave_lifecycle(payload, previous=None):
+def observe_wave_lifecycle(payload, previous=None, *, observation_bars=None):
     forecast = payload.get("forecast") or {}
     cutoff = payload["cutoff"]
     if previous is not None and previous["cutoff"] >= cutoff:
@@ -28,12 +28,21 @@ def observe_wave_lifecycle(payload, previous=None):
                                  "known_at": item["evidence_known_at"]}
     before = {row["scenario_id"]: row for row in previous["scenarios"]} if previous else {}
     tracked = dict(previous.get("tracking", {})) if previous else {}
-    bars = payload.get("bars") or []
+    bars = (payload.get("bars") or ()) if observation_bars is None else observation_bars
     axis = {str(row["date"]): row for row in bars if str(row["date"])[:10] <= str(cutoff)[:10]}
     stamp = {str(row["date"]): [row[k] for k in ("low", "high", "close")] for row in axis.values()}
     preceding = previous.get("last_bar") if previous else None
     comparable = preceding is not None and stamp.get(preceding[0]) == preceding[1]
-    subsequent = [row for key, row in sorted(axis.items()) if comparable and key > preceding[0]]
+    if comparable and previous.get("observation_prices"):
+        # A matching last close alone can hide a revision to an earlier
+        # high or low, or a newly backfilled bar. Compare the common prefix.
+        earliest = max(min(stamp), min(previous["observation_prices"]))
+        overlap = {day: values for day, values in stamp.items() if earliest <= day <= preceding[0]}
+        comparable = overlap == {day: values for day, values in previous["observation_prices"].items()
+                                 if earliest <= day <= preceding[0]}
+    subsequent = [row for key, row in sorted(axis.items())
+                  if comparable and key > preceding[0] and
+                  (observation_bars is None or key[:10] > previous["cutoff"][:10])]
 
     seen = dict(previous.get("first_observations", {})) if previous else {}
     events = []
@@ -103,9 +112,10 @@ def observe_wave_lifecycle(payload, previous=None):
         else:
             tracked.pop(key, None)
     last = max(stamp, default=None)
-    return {"version": "wave-observation-ledger-v2", "cutoff": cutoff,
+    return {"version": "wave-observation-ledger-v3", "cutoff": cutoff,
             "previous_cutoff": previous["cutoff"] if previous else None,
             "scope": "observed_scenarios_and_verified_interval_breaches",
             "scenarios": list(current.values()), "events": events, "first_observations": seen,
             "invalidated": archived, "tracking": tracked,
+            "observation_prices": stamp or (previous or {}).get("observation_prices", {}),
             "last_bar": [last, stamp[last]] if last is not None else preceding}

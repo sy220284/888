@@ -632,10 +632,19 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
                 </details>}
                 {level.automatic_chains?.map(chain => <p key={chain.divergence_id}>自动区间套 · {chain.nested?.levels.map(item => `${chanLevelName(item.level)} ${chanNestedStatusName(item.status)}`).join(" / ") || "证据不足"} · 完成级联 {chain.completion.complete ? "通过" : "待证"}（窗口起点条件，MACD 辅助）</p>)}
                 {!!level.consolidation_macd?.length && <p>单中枢盘整 MACD · {level.consolidation_macd.filter(row => row.status === 'area_weaker').length} 项面积减弱 / {level.consolidation_macd.length} 项独立观察</p>}
-                <ChanCenterTransitions rows={level.next_level_center_transitions} />
+                <ChanCenterTransitions rows={level.next_level_center_transitions} closures={level.upper_center_closures} />
                 {level.next_level_lineage && <p>上级中枢谱系 · {level.next_level_lineage.centers.length} 个快照 · {level.next_level_lineage.events.length} 个演化事件</p>}
                 <ChanCenterExitEvidence evidence={level.next_level_exit_evidence} />
                 {level.next_level_points && <div><p>条件点位（MACD 辅助一类锚点）</p>{[...level.next_level_points.first_points, ...level.next_level_points.second_points, ...level.next_level_points.third_points].map((point, i) => <p key={i}>{chanPointKindName(point.kind)} · {point.dt.slice(0, 10)} · {formatPrice(point.price)}</p>)}</div>}
+                {level.point_genealogy?.links.some(link => link.relation === 'confirmed_context') && <details>
+                  <summary>买卖点谱系</summary>
+                  {level.point_genealogy.links.filter(link => link.relation === 'confirmed_context').map(link => {
+                    const anchor = level.point_genealogy?.nodes.find(point => point.id === link.from)
+                    const point = level.point_genealogy?.nodes.find(item => item.id === link.to)
+                    if (!anchor || !point) return null
+                    return <p key={link.to}>{chanPointKindName(anchor.kind)} · {anchor.confirmed_dt.slice(0, 10)} → {chanPointKindName(point.kind)} · {point.confirmed_dt.slice(0, 10)} 确认 · {formatPrice(point.price)}</p>
+                  })}
+                </details>}
               </details>)}
             </details>}
             {chan.fractal_formation?.range && <p className="text-xs">分型区间构造 · {chan.fractal_formation.range.kind === "bottom" ? "底部" : "顶部"} {formatPrice(chan.fractal_formation.range.low)}—{formatPrice(chan.fractal_formation.range.high)} · {chan.fractal_formation.state?.phase ? chanFractalPhaseName(chan.fractal_formation.state.phase) : '阶段待证'} · 冻结 {chan.fractal_formation.range.confirmed_dt}</p>}

@@ -72,9 +72,9 @@ def test_connector_never_claims_label_is_proof():
     record = {"points": [{"date": str(i), "price": p, "label": label, "confirmed_at": str(i+1)}
                          for i,(p,label) in enumerate([(10,"W"),(5,"X"),(20,"Y")])]}
     limited = SearchBudget(0)
-    assert _connector_evidence(record, [], limited, {})[0]["status"] == "budget_exhausted"
+    assert _connector_evidence(record, [], limited, {}, {})[0]["status"] == "budget_exhausted"
     bars = [{"date":str(i),"low":p,"high":p,"close":p} for i,p in enumerate([10,5,20,18])]
-    assert _connector_evidence(record,bars,SearchBudget(10),{})[0]["status"] == "unverified"
+    assert _connector_evidence(record,bars,SearchBudget(10),{}, {})[0]["status"] == "unverified"
 
 
 def test_gann_three_day_confirmation_is_not_rolling_breakout():

@@ -5,9 +5,9 @@ simulation. No price is silently converted to a chart cell or trading order.
 """
 from calendar import monthrange
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from fractions import Fraction
-from math import isfinite
+from math import ceil, floor, isfinite
 
 from app.indicators.gann import add_count_days
 
@@ -77,23 +77,27 @@ def chart_value(profile: str, x: int, y: int) -> int | None:
     return None
 
 
+def _chart_capacity(profile):
+    return len(_SPIRAL) if profile == "m402-spiral-v1" else COLUMN_PROFILES.get(profile, 0) ** 2
+
+
+def format_grid_price(value: Fraction) -> str:
+    with localcontext() as ctx:
+        ctx.prec = 100
+        return format(Decimal(value.numerator) / Decimal(value.denominator), "f")
+
+
 def fit_chart_grid(profile: str, low: str, high: str, price_tick: str) -> dict:
     """Cover the declared range with the smallest positive tick-aligned step."""
-    from decimal import localcontext
-    from math import ceil, floor
     lower, upper, tick = Fraction(low), Fraction(high), Fraction(price_tick)
-    capacity = len(_SPIRAL) if profile == "m402-spiral-v1" else COLUMN_PROFILES.get(profile, 0) ** 2
+    capacity = _chart_capacity(profile)
     if capacity < 2 or tick <= 0 or lower < 0 or upper <= lower:
         raise ValueError("须提供有效原图、递增的非负价格区间及正报价单位")
     origin = floor(lower / tick) * tick
     step = max(1, ceil((upper - origin) / (tick * (capacity - 1)))) * tick
-    def decimal(value):
-        with localcontext() as ctx:
-            ctx.prec = 100
-            return format(Decimal(value.numerator) / Decimal(value.denominator), "f")
     return {"profile_id": profile, "status": "range_fitted", "scope": "tick_aligned_range_adapter",
-            "origin_price": decimal(origin), "price_per_cell": decimal(step),
-            "covered_high": decimal(origin + (capacity - 1) * step), "capacity": capacity,
+            "origin_price": format_grid_price(origin), "price_per_cell": format_grid_price(step),
+            "covered_high": format_grid_price(origin + (capacity - 1) * step), "capacity": capacity,
             "price_tick": price_tick, "range_low": low, "range_high": high}
 
 
@@ -108,8 +112,20 @@ def calibrated_chart_cell(profile: str, price: str, *, origin_price: str, price_
     offset = (Fraction(price) - origin) / step
     flags = {"scope": "explicit_price_grid_adapter", "origin_price": origin_price,
              "price_per_cell": price_per_cell}
+    capacity = _chart_capacity(profile)
+    if not capacity:
+        return {"profile_id": profile, "status": "source_unverified", **flags}
+    if offset < 0 or offset > capacity - 1:
+        if offset.denominator == 1:
+            return {**chart_cell(profile, offset.numerator + 1), **flags}
+        return {"profile_id": profile, "status": "out_of_domain", **flags}
     if offset.denominator != 1:
-        return {"profile_id": profile, "status": "between_cells", **flags}
+        adjacent = []
+        for i in (floor(offset), ceil(offset)):
+            cell = chart_cell(profile, i + 1)
+            adjacent.append({**{key: cell[key] for key in ("value", "x", "y")},
+                             "price": format_grid_price(origin + step * i)})
+        return {"profile_id": profile, "status": "between_cells", "adjacent_cells": adjacent, **flags}
     return {**chart_cell(profile, offset.numerator + 1), **flags}
 
 

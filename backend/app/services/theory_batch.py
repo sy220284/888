@@ -97,7 +97,7 @@ class TheoryBatchError(Exception):
 
 def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw", bi_standard="81",
                    chunk_size=CHUNK_SIZE, cancelled=None, on_error=None, on_error_record=None,
-                   screen_only=False):
+                   screen_only=False, wave_observations=False):
     def report(symbol, exc, *, period=None):
         if on_error is None and on_error_record is None:
             raise exc
@@ -163,6 +163,17 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
             for symbol in members:
                 if symbol not in histories:
                     continue
+                prepared = histories[symbol]
+                observation_axis = ()
+                if wave_observations:
+                    sessions, status, _, _, history, *_ = prepared
+                    # Research tracks crossings on actual trading days, even
+                    # while the requested weekly or monthly candle stays open.
+                    daily, _ = svc._complete_input(history, "day", end, sessions, status)
+                    eligible_days = set(sessions)
+                    observation_axis = tuple({"date": row["date"].isoformat(),
+                                              **{k: row[k] for k in ("low", "high", "close")}}
+                                             for row in daily[-420:] if row["date"] in eligible_days)
                 with theory_scope():
                     for period in periods:
                         if cancelled and cancelled():
@@ -170,11 +181,14 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
                         try:
                             payload = svc._analyze_three_theories(
                                 chunk, symbol, period, now, as_of, bi_standard=bi_standard,
-                                price_basis=price_basis, prepared=histories[symbol], screen_only=screen_only,
+                                price_basis=price_basis, prepared=prepared, screen_only=screen_only,
                             )
                         except MemoryError:
                             raise
                         except Exception as exc:
                             report(symbol, exc, period=period)
                             continue
+                        if wave_observations:
+                            axis = () if payload["daily_coverage"]["calendar_tail_unverified"] else observation_axis
+                            payload = {**payload, "_wave_observations": axis}
                         yield symbol, period, payload

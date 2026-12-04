@@ -28,7 +28,7 @@ export function GannGridResearch() {
 
   return <details className="space-y-2">
     <summary>价格与原图格位互查 · 研究适配</summary>
-    <p className="text-muted">先声明第 1 格的价格和每格步长。落在两格之间或原图范围之外时，保留原结果，不自动贴格。</p>
+    <p className="text-muted">可按价格区间标定，或直接填写第 1 格的价格和每格步长。</p>
     <form className="grid grid-cols-1 gap-2 sm:grid-cols-2" onSubmit={event => void submit(event)}>
       <label>原图 <select name="profile" className="border border-border bg-background">
         <option value="m402-spiral-v1">M p.402 中心螺旋</option>
@@ -53,7 +53,8 @@ export function GannGridResearch() {
       <button type="submit" disabled={pending} className="justify-self-start rounded border border-border px-2 py-1">查询格位</button>
     </form>
     {error && <p role="alert">{error}</p>}
-    {result && <p role="status">{result.status === 'range_fitted' ? `起始价 ${result.origin_price}，每格 ${result.price_per_cell}，覆盖至 ${result.covered_high}（区间适配）` : result.status === 'between_cells' ? '价格落在两格之间' :
+    {result && <p role="status">{result.status === 'range_fitted' ? `起始价 ${result.origin_price}，每格 ${result.price_per_cell}，覆盖至 ${result.covered_high}（区间适配）` : result.status === 'between_cells' ?
+      ['价格落在两格之间', ...(result.adjacent_cells ?? []).map(cell => `第 ${cell.value} 格 (${cell.x}, ${cell.y}) · ${cell.price}`)].join('，') :
       result.status === 'out_of_domain' ? '超出原图范围' :
       result.price != null ? `格位 (${result.x}, ${result.y}) 对应价格 ${result.price}` :
       `第 ${result.value} 格 · 坐标 (${result.x}, ${result.y})`}</p>}

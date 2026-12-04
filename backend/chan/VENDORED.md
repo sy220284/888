@@ -8,12 +8,13 @@ an external pip dependency.
 - License: **MIT** — see `LICENSE` in this directory (verbatim upstream copy,
   Copyright (c) 2026 lushi78778).
 - Vendored on: 2026-12-04
-- Local modifications: **none**. Every `.py` file is byte-identical to the
-  installed 1.2.6 wheel. If a local change ever becomes necessary, mark it
-  inline with a `# VENDORED-LOCAL-CHANGE:` comment and list it here.
+- Local modifications: `completion.py` can return the exact ordered center
+  formation units alongside confirmed movements. The existing partition rule
+  and default response are preserved. Local changes use inline
+  `# VENDORED-LOCAL-CHANGE:` comments.
 - Version identity: `chan.__version__` remains `"1.2.6"`; runtime version
-  fingerprints (theory checkpoints / algorithm digest) read the vendored
-  package, so digests are unchanged from the installed-package era.
+  fingerprints (theory checkpoints / algorithm digest) include the local
+  theory changes through their source hashes.
 - Upgrading: replace the `.py` files wholesale with the new upstream release,
   bump this note, and re-run the full theory test suite (the local adapters
   use some upstream private helpers such as `chan.bi._touch_ma5`).

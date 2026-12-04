@@ -1535,6 +1535,8 @@ def test_native_theory_scan_uses_snapshot_and_verified_export(make_manager,capsy
         evidence=json.loads(z.read("output/evidence/000000.json"))
         assert evidence["symbol"]=="600000.SH"
         assert evidence["bars"][-1]["date"]=="2025-01-06"
+        assert "_wave_observations" not in evidence
+        assert evidence["elliott_lifecycle"]["version"] == "wave-observation-ledger-v3"
         import io
         import polars as pl
         indexed=pl.read_parquet(io.BytesIO(z.read("output/structures.parquet")))

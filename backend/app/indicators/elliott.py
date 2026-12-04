@@ -35,6 +35,16 @@ def confirmed_pivots(bars: Sequence[dict], radius: int) -> list[Pivot]:
     return consolidate_pivots(pivot_events(bars, radius))
 
 
+def endpoint_pivot_query(bars, events):
+    """Reuse raw events and exact endpoint lookups for queries on this chart."""
+    def date_label(value):
+        return value.isoformat() if hasattr(value, "isoformat") else value
+
+    return {"confirmed_lattice": (), "confirmed_events": events,
+            "event_coordinates": {(date_label(bars[p.index]["date"]), p.price): p for p in events},
+            "event_indices": [p.index for p in events]}
+
+
 def consolidate_pivots(events: Iterator[Pivot]) -> list[Pivot]:
     result: list[Pivot] = []
     for pivot in events:
@@ -428,7 +438,7 @@ def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], b
     return evidence
 
 
-def _connector_evidence(record, bars, budget, cache):
+def _connector_evidence(record, bars, budget, cache, fine_query):
     points = record["points"]
     indexes = [i for i, point in enumerate(points) if point["label"] in ("X", "XX")]
     rows = []
@@ -443,7 +453,8 @@ def _connector_evidence(record, bars, budget, cache):
                      "family": None, "confirmed_at": None}
             if limit:
                 kinds = tuple(k for k in ("Z", "F", "T", "MZ", "CMB") if allowed_parent(k, role))
-                result = parse_wave_grammar(bars, budget=limit, endpoint_query=(left, right), families=kinds, final=False)
+                result = parse_wave_grammar(bars, budget=limit, endpoint_query=(left, right), families=kinds,
+                                            final=False, **fine_query)
                 budget.record(result["partitions_examined"] + result["combinations_examined"], result["budget_exhausted"])
                 tree = next((row for row in result["candidates"] if row["status"] == "recursive_pass"), None)
                 if tree is not None:
@@ -470,7 +481,9 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
 
     rsi = momentum_series([bar['close'] for bar in bars])
     scenarios = []
-    fine_by_radius = {radius: confirmed_pivots(bars, radius) for radius in (1, 2, 4, 8)}
+    fine_events = list(pivot_events(bars, 1))
+    fine_by_radius = {1: consolidate_pivots(iter(fine_events)),
+                      **{radius: confirmed_pivots(bars, radius) for radius in (2, 4, 8)}}
     for radius in (2, 4, 8, 16):
         pivots = fine_by_radius[radius] if radius in fine_by_radius else confirmed_pivots(bars, radius)
         for end in range(max(3, len(pivots) - 10), len(pivots) + 1):
@@ -601,9 +614,12 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
             record["classic_channels"] = classic_channel_evidence(record["points"], bars, indexes)
     # Existing primary subdivision runs first. These optional legs may use
     # its remaining budget, never evict its evidence on another candidate.
+    fine_query = None
     for record in candidates:
         if any(p["label"] == "X" for p in record["points"]):
-            record["connector_evidence"] = _connector_evidence(record, bars, budget, connector_cache)
+            if fine_query is None:
+                fine_query = endpoint_pivot_query(bars, fine_events)
+            record["connector_evidence"] = _connector_evidence(record, bars, budget, connector_cache, fine_query)
     # Framework 5.3 governance: personality needs bar volumes, which only
     # this layer owns; the governance module itself stays data-free.
     personalities = {}
