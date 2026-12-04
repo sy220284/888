@@ -386,7 +386,9 @@ interface TheoryCrossPeriodLeg {
   endpoint_status?: string | null
   search_bounded?: boolean
   chosen: GrammarWave | null
-  finer_proof?: { status: string; reason: string; confirmed_at: string; endpoints: TheorySourceEndpoint[] }
+  wave_path?: string
+  wave_path_basis?: string
+  finer_proof?: { status: string; reason: string; confirmed_at: string; endpoints: TheorySourceEndpoint[]; leg_wave_paths?: (string | null)[] }
 }
 
 interface TheoryCrossPeriod {
@@ -524,7 +526,7 @@ export interface TheoryResult {
   elliott_grammar?: { profile: string; partial_candidate_count?: number; search_bounded: boolean; partitions_examined: number; combinations_examined?: number; beam_width?: number; beam_pruned?: boolean; budget_exhausted?: boolean; distinct_intervals?: number; covered_ranges?: { end: string; completed_starts: string[]; partial_start: string | null }[]; primary: GrammarWave | null; root_role: string; candidates: GrammarWave[]; candidate_count: number; review_candidates?: GrammarWave[]; review_candidate_count?: number } | null
   elliott_cross_period?: TheoryCrossPeriod | null
   elliott_top_down?: {
-    counts: { period: TheoryPeriod; candidate_index: number | null; pattern: string | null; direction: string | null; status: string; points: TheoryPoint[] }[]
+    counts: { period: TheoryPeriod; candidate_index: number | null; pattern: string | null; direction: string | null; status: string; points: TheoryPoint[]; wave_path?: string; wave_path_basis?: string }[]
     links: { parent: TheoryPeriod; child: TheoryPeriod; verdict: string; reason: string; survivors: number; context: { parent_leg: string; direction: string; expected_class: string; window_low: number; window_high: number; earliest_start: string } }[]
     scope: string
   } | null

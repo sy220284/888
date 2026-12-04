@@ -15,6 +15,7 @@ import {
   gannAnchorEventKindName, gannAngleEventKindName, gannAnglePositionName, gannIntradayStatusName,
   gannSquareKindName, gannWindowStatusName,
   guidelineComponentName, guidelineStatusName, moveKindName, periodName, throwOverStatusName, waveDegreeName,
+  wavePathBasisName,
 } from '@/lib/theoryLabels'
 import type { PlotSeries } from '@/lib/lightweight-model'
 import { QK } from '@/lib/queryKeys'
@@ -108,6 +109,8 @@ function CrossPeriodEvidence({ evidence }: { evidence: NonNullable<TheoryResult[
       {adjacent.endpoints.map((point, i) => <p key={i}>月线 {point.period_date} · 周线 {point.date ?? '待证'} · 实际极值日 {point.source_date ?? '待证'} · {formatPrice(point.price)}</p>)}
       {adjacent.legs.map((leg, i) => leg.finer_proof && <div key={i}>
         <p>{leg.start.date}—{leg.end.date} · {crossPeriodReasonName(leg.finer_proof.reason) ?? crossPeriodStatusName(leg.finer_proof.status)}</p>
+        {leg.wave_path && <p>周线子浪浪位路径 {leg.wave_path} · {wavePathBasisName(leg.wave_path_basis ?? 'reconciled')}</p>}
+        {!!leg.finer_proof.leg_wave_paths?.some(path => path) && <p>日线子浪浪位路径 {leg.finer_proof.leg_wave_paths.filter(path => path).join(' · ')}</p>}
         {leg.chosen && <GrammarTree node={leg.chosen} />}
       </div>)}
     </details>}
@@ -127,6 +130,7 @@ function CrossPeriodEvidence({ evidence }: { evidence: NonNullable<TheoryResult[
     )}
     {evidence.legs.map(leg => <div key={leg.start.date}>
       <p>{leg.start.date}—{leg.end.date} · {leg.recursive_count} 个递归候选 · {leg.leaf_count ?? 0} 个最细几何候选{leg.scaled_count ? ` · ${leg.scaled_count} 个多尺度候选` : ""}{leg.endpoint_status && crossPeriodReasonName(leg.endpoint_status) && ` · ${crossPeriodReasonName(leg.endpoint_status)}`}{leg.search_bounded && ' · 搜索范围受限'}</p>
+      {leg.wave_path && <p>子浪浪位路径 {leg.wave_path} · {wavePathBasisName(leg.wave_path_basis ?? 'reconciled')}</p>}
       {leg.chosen && <GrammarTree node={leg.chosen} />}
     </div>)}
   </details>
@@ -497,6 +501,7 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
               <p className="text-muted">按父浪方向、浪型类别和价格窗口复核细级候选；不把周期对应关系当作已确认的精确子浪。</p>
               {data.elliott_top_down.counts.map(row => <div key={row.period} className="space-y-1">
                 <p>{periods[row.period]} · {row.pattern ?? '证据不足'} · {row.direction ? directionName(row.direction) : '—'} · {row.status}</p>
+                {row.wave_path && <p>浪位路径 {row.wave_path}{row.wave_path_basis && ` · ${wavePathBasisName(row.wave_path_basis)}`}</p>}
                 {row.period === options.period && row.candidate_index != null && <button type="button" className={buttonClass} onClick={() => setScenario(row.candidate_index!)}>查看联立候选</button>}
               </div>)}
               {data.elliott_top_down.links.map(link => <p key={link.child}>{periods[link.parent]} {link.context.parent_leg} 浪 → {periods[link.child]} · {({ consistent: '一致', tension: '存在冲突', contradiction: '方向或时间不符' } as Record<string, string>)[link.verdict]} · {link.reason} · {link.survivors} 个候选</p>)}

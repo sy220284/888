@@ -151,6 +151,15 @@ export function throwOverStatusName(status: string): string {
   return throwOverStatusNames[status] ?? status
 }
 
+// 层级浪位路径（如 III-[3]）的依据：跨周期对账的精确子浪覆盖，或联立
+// 分析的父腿语境定位。两者强度不同，展示时必须区分。
+const wavePathBasisNames: Record<string, string> = {
+  reconciled: '对账确认', parent_context: '父腿语境',
+}
+export function wavePathBasisName(basis: string): string {
+  return wavePathBasisNames[basis] ?? basis
+}
+
 // 连接浪（X 浪）细分证明状态。
 const connectorProofStatusNames: Record<string, string> = {
   unverified: '细分待证', geometry_only: '仅几何吻合', recursive_pass: '递归语法通过', budget_exhausted: '预算耗尽，待证',

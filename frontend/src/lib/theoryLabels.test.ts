@@ -4,7 +4,7 @@ import {
   chanPointName, coverageName, directionName, elliottDegreeName, elliottFamilyName, elliottGrammarStatusName,
   elliottSubtypeName, extensionRelationName, forecastMethodName, gannAngleEventKindName, gannAnglePositionName,
   gannIntradayStatusName, gannSquareKindName, gannWindowStatusName, periodName, priceBasisName,
-  throwOverStatusName, waveDegreeName,
+  throwOverStatusName, waveDegreeName, wavePathBasisName,
 } from './theoryLabels'
 
 describe('theoryLabels 共享与波浪文案', () => {
@@ -58,6 +58,12 @@ describe('theoryLabels 共享与波浪文案', () => {
     expect(throwOverStatusName('throw_over_open')).toContain('过冲')
     expect(extensionRelationName('wave5_equality_with_wave1')).toBe('第 5 浪与第 1 浪等长')
     expect(extensionRelationName('wave5_0.618_of_wave1')).toContain('0.618')
+  })
+
+  it('浪位路径依据区分对账确认与父腿语境', () => {
+    expect(wavePathBasisName('reconciled')).toBe('对账确认')
+    expect(wavePathBasisName('parent_context')).toBe('父腿语境')
+    expect(wavePathBasisName('unknown_basis')).toBe('unknown_basis')
   })
 })
 
