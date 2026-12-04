@@ -1634,7 +1634,7 @@ def test_theory_native_field_drives_delayed_next_open_backtest(make_manager,seed
     operand=field["formula_operand"]
     program={"format_version":"1.1","missing_fields":"skip_signal",
              "field_operands":[operand],"entry":operand["alias"]+" == 1",
-             "exit":operand["alias"]+" == -1","score":"1",
+             "exit":operand["alias"]+" == -1","score":operand["alias"],
              "max_positions":1,"weight_per_position":"0.5"}
     (strategy/"program.json").write_text(json.dumps(program),encoding="utf-8")
     definition=seal_definition(strategy,definition_id="test.theory.direction",version="1",
