@@ -95,8 +95,9 @@ def test_elliott_duration_uses_future_only_for_evaluation():
     future = [{"high":p,"low":p-1} for p in (1,2,3,6,4,3,2,1)]
     metric = Counter()
     item = {"direction":"up","duration_reference":{"min_remaining_bars":3,"max_remaining_bars":5}}
-    evaluate_wave_duration(item,future[:5],metric)
-    evaluate_wave_duration(item,future,metric)
+    history = [{"high":p,"low":p-1} for p in (1,1)]
+    evaluate_wave_duration(item,future[:5],metric,history=history)
+    evaluate_wave_duration(item,future,metric,history=history)
     assert metric == {"window_outcome_unavailable":1,"window_eligible":1,"window_reference":1,"window_hit":1,"window_baseline_hit":0}
 
 
