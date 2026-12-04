@@ -8,6 +8,7 @@ from math import exp, log
 from datetime import datetime
 
 from app.indicators.theory_search_budget import SearchBudget
+from app.indicators.elliott_paths import reachable_paths
 from app.indicators.elliott_grammar import allowed_parent, flat_b_deep_enough, geometry, geometry_inputs, geometry_prepared, parse_wave_grammar, projected_wave5_respects_wave3, swing_price_pair
 from app.indicators.elliott_active import active_projection, fibonacci_time_windows, projection_axis
 from app.indicators.elliott_degree import describe_degree
@@ -438,37 +439,16 @@ def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, dia
     if budget is None:
         budget = SearchBudget(60_000)
     interval = [pivot for pivot in fine if start.index < pivot.index < end.index]
-    # Search the full set of extrema. Build edges only when the skipped
-    # extrema lie inside the leg's price range; impossible paths are pruned
-    # before enumeration, without discarding eligible interior pivots.
     nodes = [start, *interval, end]
-    terminal = len(nodes) - 1
-    edges: list[list[int]] = [[] for _ in nodes]
-    for i, left in enumerate(nodes[:-1]):
-        low = high = left.price
-        for j in range(i + 1, len(nodes)):
-            if not budget.charge():
-                return None, None, len(interval) + 1, True
-            right = nodes[j]
-            if (left.high != right.high and
-                min(left.price, right.price) <= low <= high <= max(left.price, right.price)):
-                edges[i].append(j)
-            low, high = min(low, right.price), max(high, right.price)
-    # Reachability by exact remaining leg count prevents exploring dead ends.
-    reachable = [{terminal}]
-    for _ in range(count):
-        reachable.append({i for i, targets in enumerate(edges) if any(j in reachable[-1] for j in targets)})
-
-    def paths(i, remaining, path):
-        if remaining == 0:
-            if i == terminal:
-                yield tuple(nodes[j] for j in path)
-            return
-        for j in edges[i]:
-            if j in reachable[remaining - 1]:
-                yield from paths(j, remaining - 1, (*path, j))
-
-    for path in paths(0, count, (0,)):
+    # Keep the logical budget of the exhaustive reference, including rejected
+    # edges. The DP can skip impossible edges without changing which scenario
+    # gets a finite search budget or how exhaustion is reported.
+    edge_cost = len(nodes) * (len(nodes) - 1) // 2
+    if edge_cost > budget.remaining:
+        budget.record(budget.remaining, exhausted=True)
+        return None, None, len(interval) + 1, True
+    budget.record(edge_cost)
+    for path in reachable_paths(nodes, count):
         if not budget.charge():
             return None, None, len(interval) + 1, True
         shape = _child_pattern(path, count, diagonal, bars)

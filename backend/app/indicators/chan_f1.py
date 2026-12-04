@@ -93,6 +93,7 @@ def freeze_f1(batches: Iterable, level="L1", *, state=None):
         boundary = sum(len(move.unit_ids) for move in frozen)
         moves, traces = _level_up_traced(segments, start=boundary)
         current = []
+        evidence_ids = tuple(_segment_id(s) for s in segments)
         for move, spans in zip(moves, traces, strict=True):
             if not move.complete:
                 break
@@ -105,7 +106,7 @@ def freeze_f1(batches: Iterable, level="L1", *, state=None):
             current.append(ConfirmedMoveType(
                 identity, level, move.kind, move.direction, move.start_dt, move.end_dt,
                 group[0].start_value, group[-1].end_value, move.low, move.high, observed,
-                tuple(_segment_id(s) for s in group), tuple(_segment_id(s) for s in segments),
+                evidence_ids[move.seg_start:move.seg_end + 1], evidence_ids,
                 tuple(move.centers),
             ))
         frozen.extend(current)

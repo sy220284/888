@@ -4,7 +4,6 @@ import logging
 import sqlite3
 from collections import OrderedDict
 from contextlib import closing
-from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 from threading import Lock
@@ -160,7 +159,10 @@ def cached_gann_swing(bars, reversal, identity, orders=None):
     from app.indicators.gann import gann_swing_indicator
     key = (*identity, reversal)
     with _SWING_LOCK:
-        checkpoint = deepcopy(_SWINGS.get(key, {}))
+        # The engine reads the signature, copies the result before mutation,
+        # and replaces both entries on return. Only the outer map is mutable
+        # here; avoid copying the entire history twice under a global lock.
+        checkpoint = dict(_SWINGS.get(key, {}))
     result = gann_swing_indicator(bars, reversal, orders, checkpoint=checkpoint)
     with _SWING_LOCK:
         _SWINGS[key] = checkpoint
