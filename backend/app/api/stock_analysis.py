@@ -26,7 +26,7 @@ from app.indicators.chan_strokes import BiStandard
 from app.indicators.gann_original import calibrated_chart_cell, calibrated_chart_price, fit_chart_grid, format_grid_price
 from app.indicators.levels import compute_levels, summarize_levels
 from app.market_time import cn_now, cn_today
-from app.services import stock_reports, theory_screener
+from app.services import stock_reports, theory_overview, theory_screener
 from app.services.ndjson_heartbeat import with_heartbeat
 from app.services.stock_analyzer import analyze_stock_stream
 from app.services.three_theories import Period, analyze_three_theories, theory_response_section
@@ -202,6 +202,22 @@ def get_theories(
         raise HTTPException(503, str(exc), headers={"Retry-After": "1"}) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+class TheoryOverviewBatchRequest(BaseModel):
+    symbols: list[Annotated[str, Field(pattern=r"^[0-9]{6}\.(SH|SZ|BJ)$")]] = Field(
+        ..., min_length=1, max_length=theory_overview.MAX_SYMBOLS)
+
+
+@router.post("/theories/overview-batch")
+def get_theories_overview_batch(request: Request, req: TheoryOverviewBatchRequest):
+    """批量三理论概览：只读选股扫描同路的 screen 投影存证，不触发重算。
+
+    逐只返回方向（up/down/null）与 evidence_status（ok/insufficient/error）；
+    无存证或单只失败只影响该只，不整单作废。
+    """
+    symbols = list(dict.fromkeys(req.symbols))
+    return theory_overview.overview_batch(request.app.state.repo, symbols, cn_now())
 
 
 @router.post("/theories/chan-strict")

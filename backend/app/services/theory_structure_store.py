@@ -128,6 +128,35 @@ def _write(root, key, raw):
                 size -= n
 
 
+def read_structure(repo, input_digest, *, full_digest=None, projection=None):
+    """只读存证：命中返回已存结果（或其投影），未命中/读取失败返回 None。
+
+    与 cached_structure 的读取分支同口径，但绝不触发 calculate，也不写回；
+    供批量概览等只许消费存证、不许重算的入口使用。
+    """
+    root = getattr(getattr(repo, "store", None), "data_dir", None)
+    if root is None:
+        return None
+    root = Path(root).resolve()
+    try:
+        value = _read(root, _key(input_digest))
+        if value is not None:
+            _record_hit(root, _key(input_digest))
+            workload.record("theory.structure", "cache_hit")
+            return value
+        if full_digest is not None:
+            original_key = _key(full_digest)
+            original = _read(root, original_key)
+            if original is not None:
+                _record_hit(root, original_key)
+                workload.record("theory.structure", "cache_hit")
+                return projection(original)
+    except (OSError, sqlite3.Error, ValueError, zlib.error) as exc:
+        workload.record("theory.structure", "failed")
+        logger.warning("三理论结构缓存只读失败 %s: %s", input_digest[:12], exc)
+    return None
+
+
 def cached_structure(repo, input_digest, calculate, *, full_digest=None, projection=None):
     root = getattr(getattr(repo,"store",None),"data_dir",None)
     if root is None:

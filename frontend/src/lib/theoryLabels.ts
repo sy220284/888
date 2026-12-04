@@ -110,6 +110,35 @@ export function waveDegreeName(degree: { name: string; name_zh?: string } | null
   return degree.name_zh ?? elliottDegreeName(degree.name)
 }
 
+// 浪级记号模板，与后端 elliott_degree.DEGREES 的 (推动, 调整) 模板逐项镜像：
+// [大超级循环 ((I))/((A))] [超级循环 (I)/(A)] [循环 I/A] [基本 [1]/[A]] [中型 (1)/(A)]
+// [小型 1/A] [细 i/a] [微 (i)/(a)] [次微 [i]/[a]]。
+// 图表标记不支持分级字体时，靠记号本身（括号层级、罗马数字、大小写）区分浪级。
+const waveDegreeStyles: [string, string][] = [
+  ['((I))', '((A))'], ['(I)', '(A)'], ['I', 'A'], ['[1]', '[A]'], ['(1)', '(A)'],
+  ['1', 'A'], ['i', 'a'], ['(i)', '(a)'], ['[i]', '[a]'],
+]
+const waveRomanNumerals = ['I', 'II', 'III', 'IV', 'V']
+
+/** 把后端原始浪序（1–5 / A–E）按浪级记号体系改写；0、W/X/Y 等角色记号与未知浪级原样返回。 */
+export function waveDegreeLabel(index: number | null | undefined, label: string): string {
+  if (index == null || index < 0 || index >= waveDegreeStyles.length) return label
+  const [motive, corrective] = waveDegreeStyles[index]
+  if (/^[1-5]$/.test(label)) {
+    const base = motive.match(/[a-zA-Z0-9]/)?.[0]
+    if (!base) return label
+    const token = base === 'I' ? waveRomanNumerals[Number(label) - 1]
+      : base === 'i' ? waveRomanNumerals[Number(label) - 1].toLowerCase() : label
+    return motive.replace(base, token)
+  }
+  if (/^[A-E]$/.test(label)) {
+    const base = corrective.match(/[a-zA-Z0-9]/)?.[0]
+    if (!base) return label
+    return corrective.replace(base, base === 'a' ? label.toLowerCase() : label)
+  }
+  return label
+}
+
 // 软指引评分分量名。
 const guidelineComponentNames: Record<string, string> = {
   fib: '斐波那契', time: '时间比例', alternation: '交替', channel: '通道', volume: '成交量', momentum: '动量背离',
@@ -301,7 +330,7 @@ export function chanDiseaseStageName(stage: string): string {
 
 // 中枢演化类型。
 const chanCenterKindNames: Record<string, string> = {
-  extended: '中枢延伸', expanded_up: '波动重叠构造上级中枢', reorganized: '九段重组构造上级中枢',
+  formed: '中枢形成', extended: '中枢延伸', expanded_up: '波动重叠构造上级中枢', reorganized: '九段重组构造上级中枢',
 }
 export function chanCenterKindName(kind: string): string {
   return chanCenterKindNames[kind] ?? kind

@@ -289,6 +289,15 @@ export interface GannGridResult {
   adjacent_cells?: { value: number; x: number; y: number; price: string }[]
 }
 
+export interface ChanCenterSnapshot {
+  center_id: string; level: string; version: number; zd: number; zg: number; gg: number; dd: number
+  start_dt: string; end_dt: string; unit_ids: string[]; confirmed_dt: string
+}
+export interface ChanCenterEvent {
+  event_id: string; kind: string; center_id: string; level: string; version: number
+  prev_center_id: string | null; relation: string | null; confirmed_dt: string
+  source_center_ids: string[]; basis: string | null
+}
 export interface ChanCenterClosure {
   event_id: string
   status: 'unresolved' | 'center_proven_awaiting_movement' | 'closed_with_confirmed_movement'
@@ -466,6 +475,17 @@ export interface TheoryForecast {
   selected: Record<'chan' | 'elliott' | 'gann', TheoryForecastCandidate | null>
   agreement: { directions: Partial<Record<'chan' | 'elliott' | 'gann', 'up' | 'down'>>; status: string }
 }
+/** 批量概览（今日研究台徽标）：方向为后端 forecast 既有枚举 up/down，无存证为 null。 */
+export interface TheoryOverviewItem {
+  symbol: string
+  chan_direction: 'up' | 'down' | null
+  elliott_direction: 'up' | 'down' | null
+  gann_direction: 'up' | 'down' | null
+  evidence_status: 'ok' | 'insufficient' | 'error'
+  as_of: string | null
+  latest_bar: string | null
+  error?: string
+}
 export interface TheoryResult {
   section?: TheoryRequest['section']
   overview?: { f1_count: number; elliott_count: number; cross_status: string | null; adjacent_status: string | null; gann_anchor: { date: string; price: number } | null; gann_session: { samples?: number; hits?: number; baseline_hits?: number } }
@@ -510,7 +530,7 @@ export interface TheoryResult {
     }
     f1?: { observed_bars?: number; first_observed_at?: string; last_observed_at?: string; origin_limit?: string; status: string; origin: string; confirmation_basis: string; source_version: string;
       segments: { id: string; confirmed_dt: string }[];
-      levels: { level: string; movements: { move_id: string; kind: string; start_dt: string; end_dt: string; confirmed_dt: string; centers: [number, number][] }[]; automatic_chains?: { divergence_id: string; nested: { depth: number; complete: boolean; levels: { level: string; status: string }[] } | null; completion: { depth: number; complete: boolean } }[]; next_level_scan: { results: { kind: string; status: string; reason: string; macd_evidence?: ChanMacdEvidence | null }[] } | null; consolidation_macd?: StrictChanResult["consolidation_macd"]; next_level_center_transitions?: ChanCenterTransition[]; upper_center_closures?: ChanCenterClosure[]; point_genealogy?: ChanPointGenealogy | null; next_level_lineage?: { centers: unknown[]; events: unknown[] } | null; next_level_exit_evidence?: ChanExitEvidence | null; next_level_points?: { first_points: { kind: string; dt: string; price: number }[]; second_points: { kind: string; dt: string; price: number }[]; third_points: { kind: string; dt: string; price: number }[]; formations: unknown[] } | null }[] }
+      levels: { level: string; movements: { move_id: string; kind: string; start_dt: string; end_dt: string; confirmed_dt: string; centers: [number, number][] }[]; automatic_chains?: { divergence_id: string; nested: { depth: number; complete: boolean; levels: { level: string; status: string }[] } | null; completion: { depth: number; complete: boolean } }[]; next_level_scan: { results: { kind: string; status: string; reason: string; macd_evidence?: ChanMacdEvidence | null }[] } | null; consolidation_macd?: StrictChanResult["consolidation_macd"]; next_level_center_transitions?: ChanCenterTransition[]; upper_center_closures?: ChanCenterClosure[]; point_genealogy?: ChanPointGenealogy | null; next_level_lineage?: { centers: ChanCenterSnapshot[]; events: ChanCenterEvent[] } | null; next_level_exit_evidence?: ChanExitEvidence | null; next_level_points?: { first_points: { kind: string; dt: string; price: number }[]; second_points: { kind: string; dt: string; price: number }[]; third_points: { kind: string; dt: string; price: number }[]; formations: unknown[] } | null }[] }
     fractal_formation?: { status: string; range: { kind: string; low: number; high: number; confirmed_dt: string } | null; state: { phase: string; end_dt: string | null } | null } | null
     tail_state?: { status: string; state: [number, number] | null }
     chart_context?: { states: Record<string, { status: string; state: [number, number] | null; latest_bar: string | null }>; comparisons: { higher: string; lower: string; status: string; stages: Record<string, { stage: string; severity: number | null }> | null }[] }
@@ -532,7 +552,7 @@ export interface TheoryResult {
     wave_degree?: { index: number; name: string; name_zh?: string; basis: string; anchor_period: string; nesting: number } | null
     extension_targets?: { price: number; ratio: number; relation: string }[]
     triangle_volume?: { volume_decline?: { status: string; legs: Record<string, number | null> }; scope?: string }
-    classic_channels?: { kind: string; known_at: string; target_wave: string; status: string; endpoint_date?: string; line_at_endpoint?: number; endpoint_distance?: number; throw_over?: { status: string } | null }[]
+    classic_channels?: { kind: string; known_at: string; target_wave: string; status: string; endpoint_date?: string; line_at_endpoint?: number; endpoint_distance?: number; throw_over?: { status: string; frozen_at?: string; basis?: string; events?: { event: 'touch' | 'beyond' | 'reentry'; index: number; date: string; line: number; extreme?: number; close?: number; status?: string }[] } | null }[]
     channels?: { kind: string; origin: string; slope: number; baseline: number; parallel: number; target_date: string | null; target_low: number | null; target_high: number | null }[]
   }[]
   elliott_search_budget?: ElliottSearchLane & { stages: Record<string, ElliottSearchLane> }
@@ -5220,6 +5240,10 @@ export const api = {
     }
     return request<TheoryResult>(`/api/stock-analysis/theories?${query}`, { signal, quiet: true })
   },
+  stockTheoriesOverviewBatch: (symbols: string[]) =>
+    request<{ items: TheoryOverviewItem[] }>('/api/stock-analysis/theories/overview-batch', {
+      method: 'POST', body: JSON.stringify({ symbols }), quiet: true,
+    }),
   stockAnalysisLevels: (symbol: string, days = 120) =>
     request<StockLevels>(`/api/stock-analysis/levels?symbol=${encodeURIComponent(symbol)}&days=${days}`),
 

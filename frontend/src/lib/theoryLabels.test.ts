@@ -4,7 +4,7 @@ import {
   chanPointName, coverageName, directionName, elliottDegreeName, elliottFamilyName, elliottGrammarStatusName,
   elliottSubtypeName, extensionRelationName, forecastMethodName, gannAngleEventKindName, gannAnglePositionName,
   gannIntradayStatusName, gannSquareKindName, gannWindowStatusName, periodName, priceBasisName,
-  doubleRetracementStatusName, throwOverStatusName, waveDegreeName, wavePathBasisName,
+  doubleRetracementStatusName, throwOverStatusName, waveDegreeLabel, waveDegreeName, wavePathBasisName,
 } from './theoryLabels'
 
 describe('theoryLabels 共享与波浪文案', () => {
@@ -112,5 +112,30 @@ describe('theoryLabels 江恩文案', () => {
     expect(gannIntradayStatusName('intrabar_order_unknown')).toBe('同根顺序未定')
     expect(gannAnglePositionName('above')).toBe('线之上')
     expect(gannAngleEventKindName('break_down')).toBe('收盘下破')
+  })
+})
+
+describe('theoryLabels 浪级记号', () => {
+  it('按后端 DEGREES 模板改写浪序记号，括号与罗马数字即浪级', () => {
+    expect(waveDegreeLabel(0, '3')).toBe('((III))')
+    expect(waveDegreeLabel(1, '3')).toBe('(III)')
+    expect(waveDegreeLabel(2, '3')).toBe('III')
+    expect(waveDegreeLabel(3, '3')).toBe('[3]')
+    expect(waveDegreeLabel(4, '3')).toBe('(3)')
+    expect(waveDegreeLabel(5, '3')).toBe('3')
+    expect(waveDegreeLabel(6, '3')).toBe('iii')
+    expect(waveDegreeLabel(7, '3')).toBe('(iii)')
+    expect(waveDegreeLabel(8, '3')).toBe('[iii]')
+    expect(waveDegreeLabel(3, 'B')).toBe('[B]')
+    expect(waveDegreeLabel(6, 'B')).toBe('b')
+    expect(waveDegreeLabel(2, 'B')).toBe('B')
+  })
+
+  it('原点、组合浪角色与未知浪级原样返回', () => {
+    expect(waveDegreeLabel(3, '0')).toBe('0')
+    expect(waveDegreeLabel(3, 'W')).toBe('W')
+    expect(waveDegreeLabel(3, 'X')).toBe('X')
+    expect(waveDegreeLabel(null, '3')).toBe('3')
+    expect(waveDegreeLabel(99, '3')).toBe('3')
   })
 })

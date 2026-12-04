@@ -3,8 +3,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { PageHeader } from '@/components/PageHeader'
 import { openStockPreview } from '@/extensions/stockPreview'
-import { api, type ResearchCandidate, type ResearchObservationInput } from '@/lib/api'
+import { api, type ResearchCandidate, type ResearchObservationInput, type TheoryOverviewItem } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
+import { directionName } from '@/lib/theoryLabels'
 
 const button = 'rounded-btn border border-border px-3 py-1.5 text-sm hover:bg-elevated disabled:opacity-50'
 const panel = 'rounded-lg border border-border bg-surface p-4'
@@ -12,6 +13,36 @@ const formatPrice = (value: number | null) => value == null ? '—' : value.toFi
 const formatPct = (value: number | null) => value == null ? '—' : `${value > 0 ? '+' : ''}${value.toFixed(2)}%`
 const labels = { pending: '待收盘', missing: '验证日缺数据', hit: '已触发', miss: '未触发', unrecorded: '首次验证未留档' }
 const label = { above: '收盘 ≥', below: '收盘 ≤' }
+
+const theoryBadgeDefs = [
+  { key: 'chan', short: '缠', name: '缠论' },
+  { key: 'elliott', short: '浪', name: '波浪理论' },
+  { key: 'gann', short: '江', name: '江恩理论' },
+] as const
+
+// 迷你徽标：方向只能来自批量概览接口；无存证/证据不足一律「—」，不编造方向。
+// 箭头 + 状态点双编码，完整文案在 title/aria 中（方向词走 theoryLabels 单一映射）。
+function TheoryBadges({ symbol, item }: { symbol: string; item: TheoryOverviewItem | undefined }) {
+  return (
+    <span className="inline-flex items-center gap-1">
+      {theoryBadgeDefs.map(({ key, short, name }) => {
+        const direction = item?.evidence_status === 'ok' ? item[`${key}_direction`] : null
+        const arrow = direction === 'up' ? '↑' : direction === 'down' ? '↓' : '—'
+        const text = direction ? directionName(direction) : '证据不足'
+        const tone = direction === 'up' ? 'bg-sky-400/15 text-sky-300' : direction === 'down' ? 'bg-zinc-400/15 text-zinc-300' : 'text-muted'
+        const dot = direction === 'up' ? 'bg-sky-400' : direction === 'down' ? 'bg-zinc-400' : 'bg-zinc-500'
+        return (
+          <Link key={key} to={`/stock-analysis?symbol=${encodeURIComponent(symbol)}&view=theories&theory=${key}`}
+            title={`${name}：${text}`} aria-label={`${symbol} ${name}：${text}`}
+            className={`inline-flex items-center gap-1 rounded px-1 py-0.5 text-[11px] leading-4 hover:underline ${tone}`}>
+            <span aria-hidden className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} />
+            {short}{arrow}
+          </Link>
+        )
+      })}
+    </span>
+  )
+}
 
 export default function TodayResearch() {
   const query = useQuery({ queryKey: QK.todayResearch, queryFn: api.todayResearch, refetchInterval: 60_000 })
@@ -29,6 +60,15 @@ export default function TodayResearch() {
     onSuccess: () => { setRemoving(null); setAnswer('观察已移除'); void refresh() },
   })
   const data = query.data
+  // 徽标数据：当前列表一次性批量取（上限与后端接口一致），失败只降级徽标。
+  const badgeSymbols = (data?.candidates ?? []).map(item => item.symbol).slice(0, 50)
+  const overview = useQuery({
+    queryKey: QK.theoryOverviewBatch(badgeSymbols),
+    queryFn: () => api.stockTheoriesOverviewBatch(badgeSymbols),
+    enabled: badgeSymbols.length > 0,
+    retry: false,
+  })
+  const overviewBySymbol = new Map((overview.data?.items ?? []).map(item => [item.symbol, item]))
   return (
     <div className="mx-auto max-w-6xl space-y-4">
       <PageHeader title="今日研究台" subtitle="盘后事实 · 自选证据 · 下一交易日验证"
@@ -69,6 +109,7 @@ export default function TodayResearch() {
                 {item.note && <p className="break-words text-xs text-secondary">{item.note}</p>}
               </div>
               <span className="text-xs tabular-nums text-secondary">{item.close == null ? '当日缺数' : `收盘 ${formatPrice(item.close)} · ${formatPct(item.change_pct)}`}</span>
+              <TheoryBadges symbol={item.symbol} item={overviewBySymbol.get(item.symbol)} />
               <button className={button} disabled={item.close == null || create.isPending} aria-label={`观察条件 ${item.symbol}`} onClick={() => {
                 if (!data.as_of) return
                 create.reset(); setAnswer(''); setForm({ candidate: item, day: data.as_of })

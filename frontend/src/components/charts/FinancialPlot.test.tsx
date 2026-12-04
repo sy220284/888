@@ -245,6 +245,21 @@ it('only uses the price pane for date selection and alerts, including an invisib
   expect(native.series[0].coordinateToPrice).not.toHaveBeenCalled()
 })
 
+it('reports point selections with time and primary-pane price without disturbing onSelect', async () => {
+  const onSelect = vi.fn(), onPointSelect = vi.fn()
+  await act(async () => root.render(<FinancialPlot scope="ETF" series={[
+    { id: 'timeline', type: 'Line', pane: 0, visible: false, data: [{ time: data[0].time }] }, ...model,
+  ]} height={400} paneHeights={[300]} onSelect={onSelect} onPointSelect={onPointSelect} />))
+  native.handlers.click({ paneIndex: 1, time: data[0].time, point: { x: 10, y: 10 } })
+  expect(onSelect).not.toHaveBeenCalled(); expect(onPointSelect).not.toHaveBeenCalled()
+  native.handlers.click({ paneIndex: 0, time: data[0].time, point: { x: 10, y: 10 } })
+  expect(onSelect).toHaveBeenCalledWith('2026-11-04')
+  expect(onPointSelect).toHaveBeenCalledWith({ time: '2026-11-04', price: 12.5 })
+  expect(native.series[0].coordinateToPrice).not.toHaveBeenCalled()
+  native.handlers.click({ paneIndex: 0, time: data[1].time })
+  expect(onPointSelect).toHaveBeenLastCalledWith({ time: '2026-11-05', price: null })
+})
+
 it('daily hover uses the previous close for 至今, preserves indicator panes and resets on symbol changes', async () => {
   const rows = [10, 12, 15].map((close, i) => ({ date: `2026-11-0${i + 3}`, open: close, high: close + 1, low: close - 1, close, volume: 100, rsi_6: 52 }))
   const render = async (symbol: string) => act(async () => root.render(<LightweightDaily symbol={symbol} data={rows} activeIndicators={['vol', 'rsi']} />))

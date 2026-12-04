@@ -1,31 +1,36 @@
 import { GannGridResearch } from './GannGridResearch'
+import { GannSquareOfNine } from './GannSquareOfNine'
 import { ChanCenterTransitions } from './ChanCenterTransitions'
+import { CenterEvolutionTimeline, ChanF1Timeline } from './ChanF1Timeline'
+import { GrammarTreeGraph, ThrowOverTimeline } from './ElliottGraphics'
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { SeriesMarker, Time, UTCTimestamp } from 'lightweight-charts'
 import { FinancialPlot } from '@/components/charts/FinancialPlot'
-import { api, type TheoryPeriod, type TheoryResult, type TheoryRequest, type WaveSubdivision, type GrammarWave, type TheoryForecast, type TheoryForecastCandidate } from '@/lib/api'
+import { api, type TheoryPeriod, type TheoryResult, type TheoryRequest, type WaveSubdivision, type TheoryForecast, type TheoryForecastCandidate } from '@/lib/api'
 import {
   adjacentStatusName, chanBollStateName, chanDiseaseStageName, chanF1OriginLimitName, chanF1StatusName,
   chanFractalPhaseName, chanFxPowerName, chanGapStatusName, chanLevelName, chanMaBreakName,
-  chanMaPointKindName, chanMaWarningStatusName, chanNestedStatusName, chanPointKindName, chanPointName,
+  chanMaPointKindName, chanMaWarningStatusName, chanPointKindName, chanPointName,
   classicChannelKindName, classicChannelStatusName, connectorProofStatusName,
-  crossPeriodReasonName, crossPeriodStatusName, directionName, elliottCompoundName, elliottFamilyName,
-  elliottGrammarStatusName, elliottSubtypeName, extensionRelationName, forecastMethodName,
+  crossPeriodReasonName, crossPeriodStatusName, directionName, elliottFamilyName,
+  extensionRelationName, forecastMethodName,
   gannAnchorEventKindName, gannAngleEventKindName, gannAnglePositionName, gannIntradayStatusName,
   gannSquareKindName, gannWindowStatusName,
-  guidelineComponentName, guidelineStatusName, moveKindName, periodName, throwOverStatusName, waveDegreeName,
+  guidelineComponentName, guidelineStatusName, moveKindName, periodName, throwOverStatusName, waveDegreeLabel, waveDegreeName,
   wavePathBasisName,
 } from '@/lib/theoryLabels'
 import type { PlotSeries } from '@/lib/lightweight-model'
 import type { PlotDrawing } from '@/lib/custom-chart-indicators'
 import { QK } from '@/lib/queryKeys'
 import { StrictChanEvidence } from './StrictChanEvidence'
-import { ChanCenterExitEvidence } from './ChanCenterExitEvidence'
 import { ResearchBadge, TheoryStatus } from './TheoryStatus'
 
 type Tab = 'chan' | 'elliott' | 'gann'
 type Point = { date: string; price: number }
+
+// 图上点选命中的理论元素（就近匹配结果），在检查器顶部呈现。
+type PickedElement = { title: string; lines: string[]; matchedBars: number; priceKnown: boolean; note?: string }
 
 const tabs = { chan: '缠论', elliott: '波浪理论', gann: '江恩理论' }
 const periods = { day: '日线', week: '周线', month: '月线', minute: '分钟' }
@@ -90,15 +95,7 @@ function WaveTree({ rows }: { rows: WaveSubdivision[] }) {
   </ul>
 }
 
-function GrammarTree({ node }: { node: GrammarWave }) {
-  const subtype = node.subtype ? elliottSubtypeName(node.family, node.subtype) : null
-  return <details className="ml-1 border-l border-border pl-2 text-xs">
-    <summary className="cursor-pointer">{elliottCompoundName(node.structure_id ?? "") ?? elliottFamilyName(node.family)} · {subtype ?? '未分型'} · {elliottGrammarStatusName(node.status)}{node.score != null ? ` · 排序 ${(node.score*100).toFixed(1)}` : ""} · {node.endpoints[0]?.date}—{node.endpoints.at(-1)?.date}</summary>
-    <p className="text-muted">证据就绪 {node.confirmed_at}{node.lattice_radius ? ` · 搜索半径 ${node.lattice_radius}` : ""}{node.status !== 'review_only' && node.compatible_parent_roles.length > 0 ? ` · 可用父位 ${node.compatible_parent_roles.join(' / ')}` : ""}</p>
-    <p>{node.endpoints.map(p => `${p.date} ${formatPrice(p.price)}`).join(' → ')}</p>
-    {node.children.map((child, i) => <div key={i}>{node.child_roles?.[i] && <span className="text-muted">{node.child_roles[i]}</span>}<GrammarTree node={child} /></div>)}
-  </details>
-}
+
 function CrossPeriodEvidence({ evidence }: { evidence: NonNullable<TheoryResult['elliott_cross_period']> }) {
   const reason = crossPeriodReasonName(evidence.reason)
   const adjacent = evidence.adjacent_period
@@ -113,7 +110,7 @@ function CrossPeriodEvidence({ evidence }: { evidence: NonNullable<TheoryResult[
         <p>{leg.start.date}—{leg.end.date} · {crossPeriodReasonName(leg.finer_proof.reason) ?? crossPeriodStatusName(leg.finer_proof.status)}</p>
         {leg.wave_path && <p>周线子浪浪位路径 {leg.wave_path} · {wavePathBasisName(leg.wave_path_basis ?? 'reconciled')}</p>}
         {!!leg.finer_proof.leg_wave_paths?.some(path => path) && <p>日线子浪浪位路径 {leg.finer_proof.leg_wave_paths.filter(path => path).join(' · ')}</p>}
-        {leg.chosen && <GrammarTree node={leg.chosen} />}
+        {leg.chosen && <GrammarTreeGraph node={leg.chosen} />}
       </div>)}
     </details>}
     <p>{evidence.period === 'month' ? '月线直接核对日线' : '周线直接核对日线'}</p>
@@ -133,7 +130,7 @@ function CrossPeriodEvidence({ evidence }: { evidence: NonNullable<TheoryResult[
     {evidence.legs.map(leg => <div key={leg.start.date}>
       <p>{leg.start.date}—{leg.end.date} · {leg.recursive_count} 个递归候选 · {leg.leaf_count ?? 0} 个最细几何候选{leg.scaled_count ? ` · ${leg.scaled_count} 个多尺度候选` : ""}{leg.endpoint_status && crossPeriodReasonName(leg.endpoint_status) && ` · ${crossPeriodReasonName(leg.endpoint_status)}`}{leg.search_bounded && ' · 搜索范围受限'}</p>
       {leg.wave_path && <p>子浪浪位路径 {leg.wave_path} · {wavePathBasisName(leg.wave_path_basis ?? 'reconciled')}</p>}
-      {leg.chosen && <GrammarTree node={leg.chosen} />}
+      {leg.chosen && <GrammarTreeGraph node={leg.chosen} />}
     </div>)}
   </details>
 }
@@ -168,6 +165,7 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
   const [unitDraft, setUnitDraft] = useState('')
   const [anchorPicking, setAnchorPicking] = useState(false)
   const [insp, setInsp] = useState<'evidence' | 'research' | 'provenance'>('evidence')
+  const [picked, setPicked] = useState<PickedElement | null>(null)
   useEffect(() => {
     const url = new URL(window.location.href)
     if (locked || url.pathname !== '/stock-analysis') return
@@ -179,6 +177,8 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
     else url.searchParams.delete('as_of')
     window.history.replaceState(window.history.state, '', url)
   }, [locked, symbol, tab, options.period, options.price_basis, options.as_of])
+  // 切换标的/页签/情景/周期后旧点选不再对应当前图面，清掉避免误读。
+  useEffect(() => { setPicked(null) }, [symbol, tab, scenario, options.period, options.as_of, options.price_basis])
   const request = { ...options, section: tab, detail_only: !joint,
     ...(screenPreview && !reconstructed ? { screen_task: screenPreview.taskId } : {}) }
   const result = useQuery({
@@ -266,7 +266,8 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
         if (i !== scenario && item.points.length > 1) series.push(line(`wave-alt-${i}`, item.points, '#71717a', 2, intraday))
       })
       for (const point of wave.points) markers.push({
-        time: chartTime(point.date, intraday), color: '#a78bfa', text: point.label, position: 'aboveBar', shape: 'circle',
+        // 标记不支持分级字体：用浪级记号本身（括号/罗马/大小写）区分浪级，与后端 wave_label 模板一致。
+        time: chartTime(point.date, intraday), color: '#a78bfa', text: waveDegreeLabel(wave.wave_degree?.index, point.label), position: 'aboveBar', shape: 'circle',
       })
     }
     if (tab === 'gann' && data && gann) {
@@ -321,7 +322,7 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
     {!!data?.elliott_grammar?.review_candidates?.length && <details className="space-y-2">
       <summary className="cursor-pointer font-medium">波浪特殊浪型 · 研究待核 {data.elliott_grammar.review_candidate_count ?? data.elliott_grammar.review_candidates.length} <ResearchBadge /></summary>
       <p className="text-muted">子型待定和顺势平台等形态仅供人工核查，不计入普通候选或跨周期确认。</p>
-      {data.elliott_grammar.review_candidates.map((node, i) => <GrammarTree node={node} key={i} />)}
+      {data.elliott_grammar.review_candidates.map((node, i) => <GrammarTreeGraph node={node} key={i} />)}
     </details>}
     {data?.gann_timing_replay && <details className="space-y-2 rounded-md border border-border/60 p-3">
       <summary className="cursor-pointer font-medium">江恩时间窗样本外对照 <ResearchBadge /></summary>
@@ -399,6 +400,99 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
       : <p className="text-xs text-muted">未启用日内顺序核验，或当前截面无顺序证据。</p>}
     </>}
   </div>
+
+  // 图上点选联动：图表只回传时间与价格读数，这里按时间就近匹配当前页签的理论元素
+  // （拐点/笔端/锚点容差 2 根 K 线；中枢按时间落入区间匹配，价格读数在带内优先），
+  // 命中与否及匹配方式都在检查器顶部如实呈现。江恩选锚进行中时不启用，避免与选锚冲突。
+  const pickElement = ({ time, price }: { time: string; price: number | null }) => {
+    if (!data || anchorPicking) return
+    const intraday = data.period === 'minute'
+    const cut = intraday ? 16 : 10
+    const keyOf = (value: string) => value.slice(0, cut)
+    const barIndex = new Map(data.bars.map((bar, i) => [keyOf(bar.date), i] as const))
+    const clicked = barIndex.get(keyOf(time))
+    if (clicked == null) { setPicked(null); return }
+    const distanceOf = (date: string) => {
+      const idx = barIndex.get(keyOf(date))
+      return idx == null ? null : Math.abs(idx - clicked)
+    }
+    const candidates: { rank: number; element: PickedElement }[] = []
+    if (tab === 'elliott' && wave) {
+      const count = data.elliott_top_down?.counts.find(c => c.period === options.period)
+      for (const point of wave.points) {
+        const d = distanceOf(point.date)
+        if (d == null || d > 2) continue
+        candidates.push({ rank: d, element: {
+          title: `波浪拐点 ${waveDegreeLabel(wave.wave_degree?.index, point.label)}`,
+          lines: [
+            `${point.date} · 价格 ${formatPrice(point.price)} · ${point.confirmed_at} 确认`,
+            `所属情景 ${wave.pattern}`,
+            count?.wave_path
+              ? `浪位路径 ${count.wave_path} · 本点为 ${point.label} 浪终点（${wavePathBasisName(count.wave_path_basis ?? 'reconciled')}）`
+              : '无父结构，仅显示本级浪序',
+          ],
+          matchedBars: d, priceKnown: price != null,
+        } })
+      }
+    }
+    if (tab === 'chan' && chan) {
+      for (const b of chan.bis) {
+        for (const [role, coord, fallback, value] of [
+          ['笔起点', b.start_coordinate, b.start_dt, b.start],
+          ['笔终点', b.end_coordinate, b.end_dt, b.end],
+        ] as const) {
+          const date = coord ? coord.date : fallback
+          if (!date) continue
+          const d = distanceOf(date)
+          if (d == null || d > 2) continue
+          candidates.push({ rank: d, element: {
+            title: `缠论${role}`,
+            lines: [
+              `${date.slice(0, cut)} · 价格 ${formatPrice(value)}`,
+              `所属笔 ${b.start_dt.slice(0, cut)}—${b.end_dt.slice(0, cut)} · ${formatPrice(b.start)} → ${formatPrice(b.end)}`,
+            ],
+            matchedBars: d, priceKnown: price != null,
+          } })
+        }
+      }
+      for (const [source, zones] of [['笔中枢', chan.bi_zss], ['段中枢', chan.xd_zss]] as const) {
+        for (const z of zones) {
+          const start = barIndex.get(keyOf(z.start_dt)), end = barIndex.get(keyOf(z.end_dt))
+          if (start == null || end == null || clicked < start || clicked > end) continue
+          const inBand = price == null || (price >= z.zd && price <= z.zg)
+          const exit = chan.f1?.levels.flatMap(level => level.next_level_exit_evidence?.events ?? [])
+            .find(event => event.zd === z.zd && event.zg === z.zg)
+          candidates.push({ rank: inBand ? 0.5 : 1.5, element: {
+            title: `缠论${source}`,
+            lines: [
+              `${z.start_dt.slice(0, cut)}—${z.end_dt.slice(0, cut)} · ZG ${formatPrice(z.zg)} · ZD ${formatPrice(z.zd)}`,
+              ...(exit ? [`离开证据 ${exit.direction === 'up' ? '向上' : '向下'}离开 ${formatPrice(exit.leave_price)} · ${exit.leave_confirmed_at.slice(0, cut)} 确认`] : []),
+              '演化谱系与退出证据全量见下方级别递归的中枢演化时间线',
+            ],
+            matchedBars: 0, priceKnown: price != null,
+            ...(inBand || price == null ? {} : { note: '时间落入中枢区间，价格读数不在 ZG—ZD 带内' }),
+          } })
+        }
+      }
+    }
+    if (tab === 'gann' && gann) {
+      const d = distanceOf(gann.anchor.date)
+      if (d != null && d <= 2) candidates.push({ rank: d, element: {
+        title: '江恩锚点',
+        lines: [
+          `${gann.anchor.date} · 价格 ${formatPrice(gann.anchor.price)}`,
+          `定标 ${formatPrice(gann.scale)} / 根 · ${gann.scale_mode === 'manual' ? '手动图表单位' : '工程摆动速度投影'} · 已走 ${gann.elapsed_bars} 根`,
+          `时价共振 ${gann.confluence.active ? '进入窗口' : '未重合'}`,
+        ],
+        matchedBars: d, priceKnown: price != null,
+      } })
+    }
+    candidates.sort((a, b) => a.rank - b.rank)
+    setPicked(candidates[0]?.element ?? null)
+  }
+  const pickedNote = picked ? picked.note ?? (picked.matchedBars === 0
+    ? picked.priceKnown ? '图上精确命中（时间一致，价格读数可用）' : '按时间精确命中（本次点击无价格读数）'
+    : `按时间就近匹配 · 相差 ${picked.matchedBars} 根 K 线${picked.priceKnown ? '' : '（无价格读数）'}`) : ''
 
   return (
     <section aria-label="三理论分析" className="overflow-hidden rounded-card border border-border/60 bg-surface/40">
@@ -567,8 +661,17 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
           <div className="grid items-start gap-3 xl:grid-cols-[minmax(0,1fr)_320px]">
             <FinancialPlot scope={`${symbol}-${options.period}-${options.minutes ?? 5}-${options.session_count ?? 10}-${options.price_basis ?? "raw"}-${data.cutoff}-theories`} series={chart.series}
               markers={chart.markers} paneDrawings={chart.drawings} intraday={data.period === "minute"} height={390} paneHeights={[390]} mainTimeAxis visibleBars={105}
-              onSelect={data.period !== 'minute' && anchorPicking && tab === 'gann' ? time => { setAnchorDraft(time); setAnchorPicking(false) } : undefined} />
+              onSelect={data.period !== 'minute' && anchorPicking && tab === 'gann' ? time => { setAnchorDraft(time); setAnchorPicking(false) } : undefined}
+              onPointSelect={anchorPicking ? undefined : pickElement} />
             <aside className="space-y-2 rounded-md border border-border/60 p-3" aria-label="检查器">
+              {picked && <div className="space-y-1 rounded-md border border-sky-400/40 bg-sky-400/5 p-2 text-xs" aria-label="图上点选详情">
+                <p className="flex items-center justify-between gap-2">
+                  <span className="font-medium">{picked.title}</span>
+                  <button type="button" className={buttonClass} onClick={() => setPicked(null)}>关闭</button>
+                </p>
+                {picked.lines.map((lineText, i) => <p key={i} className={i ? 'text-muted' : ''}>{lineText}</p>)}
+                <p className="text-muted">{pickedNote}</p>
+              </div>}
               <div className="flex gap-2" aria-label="检查器页签">
                 {([['evidence', '证据'], ['research', '研究'], ['provenance', '溯源']] as const).map(([key, name]) => (
                   <button key={key} type="button" aria-pressed={insp === key}
@@ -614,9 +717,9 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
               <summary className="cursor-pointer font-medium">自动完整走势与级别递归</summary>
               <p className="text-muted">已完成线段 {chan.f1.segments.length}{chan.f1.observed_bars ? ` · 回放 ${chan.f1.observed_bars} 根` : ""} · {chanF1StatusName(chan.f1.status)}</p>
               {chan.f1.first_observed_at && <p>回放 {chan.f1.first_observed_at.slice(0, 10)}—{chan.f1.last_observed_at?.slice(0, 10) ?? data.latest_bar}{chan.f1.origin_limit && ` · ${chanF1OriginLimitName(chan.f1.origin_limit)}`}</p>}
+              <ChanF1Timeline levels={chan.f1.levels} />
               {chan.f1.levels.map(level => <details key={level.level} open>
                 <summary>{chanLevelName(level.level)} · 完整走势 {level.movements.length}</summary>
-                {level.movements.map(move => <p key={move.move_id}>{moveKindName(move.kind)} · {move.start_dt.slice(0,10)}—{move.end_dt.slice(0,10)} · 确认 {move.confirmed_dt.slice(0,10)} · 中枢 {move.centers.map(c => c.map(formatPrice).join('—')).join(' / ')}</p>)}
                 {level.next_level_scan && <p>上一级结构与 MACD 力度支持 {level.next_level_scan.results.filter(r => r.status === 'confirmed').length} 项</p>}
                 {level.next_level_scan?.results.some(row => row.macd_evidence) && <details>
                   <summary>上一级 MACD 证据</summary>
@@ -630,11 +733,9 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
                     {row.macd_evidence.known_at && ` · ${row.macd_evidence.known_at}`}
                   </p>] : [])}
                 </details>}
-                {level.automatic_chains?.map(chain => <p key={chain.divergence_id}>自动区间套 · {chain.nested?.levels.map(item => `${chanLevelName(item.level)} ${chanNestedStatusName(item.status)}`).join(" / ") || "证据不足"} · 完成级联 {chain.completion.complete ? "通过" : "待证"}（窗口起点条件，MACD 辅助）</p>)}
                 {!!level.consolidation_macd?.length && <p>单中枢盘整 MACD · {level.consolidation_macd.filter(row => row.status === 'area_weaker').length} 项面积减弱 / {level.consolidation_macd.length} 项独立观察</p>}
                 <ChanCenterTransitions rows={level.next_level_center_transitions} closures={level.upper_center_closures} />
-                {level.next_level_lineage && <p>上级中枢谱系 · {level.next_level_lineage.centers.length} 个快照 · {level.next_level_lineage.events.length} 个演化事件</p>}
-                <ChanCenterExitEvidence evidence={level.next_level_exit_evidence} />
+                <CenterEvolutionTimeline lineage={level.next_level_lineage} exitEvidence={level.next_level_exit_evidence} />
                 {level.next_level_points && <div><p>条件点位（MACD 辅助一类锚点）</p>{[...level.next_level_points.first_points, ...level.next_level_points.second_points, ...level.next_level_points.third_points].map((point, i) => <p key={i}>{chanPointKindName(point.kind)} · {point.dt.slice(0, 10)} · {formatPrice(point.price)}</p>)}</div>}
                 {level.point_genealogy?.links.some(link => link.relation === 'confirmed_context') && <details>
                   <summary>买卖点谱系</summary>
@@ -684,7 +785,7 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
                   {row.partial_start && ` · 预算截断于起点 ${row.partial_start}`}
                 </p>)}
               </details>}
-              {data.elliott_grammar.candidates.map((node, i) => <GrammarTree node={node} key={i} />)}
+              {data.elliott_grammar.candidates.map((node, i) => <GrammarTreeGraph node={node} key={i} />)}
 
             </details>}
             {data.elliott_top_down && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>
@@ -717,11 +818,14 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
               {wave.triangle_volume?.volume_decline && <p>三角量能 · {guidelineStatusName(wave.triangle_volume.volume_decline.status)} · {Object.entries(wave.triangle_volume.volume_decline.legs).map(([leg, v]) => `${leg} ${v ?? "缺失"}`).join(" / ")}</p>}
               {wave.fib_zones?.map((zone,i) => <p key={i}>同数浪斐波那契聚集区 {formatPrice(zone.low)}—{formatPrice(zone.high)} · {zone.contributions.length} 个价位</p>)}
               {wave.connector_evidence?.map(row => <p key={row.role}>{row.role} 连接浪 · {connectorProofStatusName(row.status)} · {row.start}—{row.end}</p>)}
-              {wave.classic_channels?.map(row => <p key={row.kind}>经典通道（弗罗斯特/普莱切特） · {classicChannelKindName(row.kind)} · 浪 {row.target_wave} {classicChannelStatusName(row.status)}{row.throw_over && row.throw_over.status !== 'no_touch' ? ` · 过冲 ${throwOverStatusName(row.throw_over.status)}` : ''} · {row.known_at} 冻结</p>)}
+              {wave.classic_channels?.map(row => <div key={row.kind} className="space-y-1">
+                <p>经典通道（弗罗斯特/普莱切特） · {classicChannelKindName(row.kind)} · 浪 {row.target_wave} {classicChannelStatusName(row.status)}{row.throw_over && row.throw_over.status !== 'no_touch' ? ` · 过冲 ${throwOverStatusName(row.throw_over.status)}` : ''} · {row.known_at} 冻结</p>
+                <ThrowOverTimeline channel={row} />
+              </div>)}
               {wave.channels?.map(channel => <p key={channel.kind}>{channel.kind === 'base' ? '0–2 工程基准通道' : '2–4 工程加速通道'} · 每{data.period === "minute" ? "自然分钟" : "自然日"}斜率 {formatPrice(channel.slope)}{channel.target_date && ` · ${channel.target_date} 投影区间 ${formatPrice(channel.target_low)}—${formatPrice(channel.target_high)}`}</p>)}
               {wave.targets.length > 0 && <p>投影目标 {wave.targets.map(item => `${item.ratio} → ${formatPrice(item.price)}`).join(' · ')}</p>}
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
-                {wave.points.map(point => <span key={point.date}>{point.label} · {point.date} · {formatPrice(point.price)} · {point.confirmed_at} 确认</span>)}
+                {wave.points.map(point => <span key={point.date}>{waveDegreeLabel(wave.wave_degree?.index, point.label)} · {point.date} · {formatPrice(point.price)} · {point.confirmed_at} 确认</span>)}
               </div>
             </> : <p className="text-muted">当前样本没有通过规则的候选浪型。</p>}
           </div>}
@@ -743,7 +847,7 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
                 max="1000000" step="any" placeholder="自动" value={unitDraft} onChange={e => setUnitDraft(e.target.value)} /></label>
               <button className={buttonClass} type="submit">应用</button>
             </form>}
-{!locked && options.period === "day" && <label className={labelClass}><input type="checkbox" checked={options.verify_intraday ?? false} onChange={e => setOptions(old => ({...old, verify_intraday:e.target.checked}))}/>用原始分钟 K 核验双极值顺序</label>} (前端：三理论工作台三段布局——结论条四卡常驻（缠论/波浪/江恩/联合）+多周期嵌套条+主图右侧检查器（证据/研究/溯源页签）；研究层（留后对照/HiLo/角度检验/ATR标定/波浪研究待核）移入研究页签并带研究徽标，溯源与搜索预算移入溯源页签，辅助规则与细分校验移入证据页签；回放模式加横幅)
+{!locked && options.period === "day" && <label className={labelClass}><input type="checkbox" checked={options.verify_intraday ?? false} onChange={e => setOptions(old => ({...old, verify_intraday:e.target.checked}))}/>用原始分钟 K 核验双极值顺序</label>}
             {data.gann_weekly_trend && <p className="text-xs">已收盘周线主趋势 · {data.gann_weekly_trend.direction ? directionName(data.gann_weekly_trend.direction) : "待确认"} · 结构突破 {data.gann_weekly_trend.structural_break_direction ? directionName(data.gann_weekly_trend.structural_break_direction) : "未确认"}</p>}
             {data.gann?.original_tools?.volume_observation && <p className="text-xs">当前量 / 前 {data.gann.original_tools.volume_observation.lookback} 根均量 · {data.gann.original_tools.volume_observation.ratio?.toFixed(2) ?? "数据不足"} 倍</p>}
             {data.gann?.original_tools?.angle_observations && <details className="space-y-1 text-xs"><summary>投影线触位与突破</summary>{data.gann.original_tools.angle_observations.map(ray => <p key={ray.ratio}>{ray.ratio} · {gannAnglePositionName(ray.position)} · {ray.events.map(event => `${event.date} ${gannAngleEventKindName(event.kind)}`).join("；") || "暂无已观测事件"}</p>)}</details>}
@@ -768,11 +872,14 @@ export function ThreeTheories({ symbol, screenPreview }: { symbol: string; scree
               {gann.time_count_modes && <p className="text-xs text-muted">普通时间窗口不计锚点当日；原版方正的自然日轴另有含首日口径。</p>}
               <p>时价方正参考价 {formatPrice(gann.price_time_square.price)} · 已走 {gann.elapsed_bars} 根</p>
               <div className="grid gap-4 xl:grid-cols-2">
-                <table className="w-full text-left text-xs">
-                  <caption className="mb-1 text-left text-sm font-medium">现代根式九方投影</caption>
-                  <thead><tr><th>角度</th><th>下方</th><th>上方</th></tr></thead>
-                  <tbody>{gann.square_of_nine.map(row => <tr key={row.angle}><td>{row.angle}°</td><td>{formatPrice(row.lower)}</td><td>{formatPrice(row.upper)}</td></tr>)}</tbody>
-                </table>
+                <div className="space-y-2">
+                  <p className="text-sm font-medium">现代根式九方投影</p>
+                  <GannSquareOfNine anchorPrice={gann.anchor.price} />
+                  <table className="w-full text-left text-xs">
+                    <thead><tr><th>角度</th><th>下方</th><th>上方</th></tr></thead>
+                    <tbody>{gann.square_of_nine.map(row => <tr key={row.angle}><td>{row.angle}°</td><td>{formatPrice(row.lower)}</td><td>{formatPrice(row.upper)}</td></tr>)}</tbody>
+                  </table>
+                </div>
                 <table className="w-full text-left text-xs">
                   <caption className="mb-1 text-left text-sm font-medium">时间窗口</caption>
                   <thead><tr><th>步长</th><th>自然日</th><th>交易日</th><th>第 N 根</th></tr></thead>

@@ -40,6 +40,9 @@ interface Props {
   /** 十字线价格与像素比例(仅主价格 pane)，供价位命中判断使用 */
   onCrosshairMove?: (point: { time: string; price: number; pixelsPerPrice: number } | null) => void
   onSelect?: (time: string) => void
+  /** 元素点选通道（与 onSelect 并行，互不影响）：回传点击时间与主价格 pane 读数价格（读不到为 null），
+   * 供上层按时间就近匹配理论元素（拐点/中枢/锚点）。 */
+  onPointSelect?: (point: { time: string; price: number | null }) => void
   onPriceDoubleClick?: (price: number, currentPrice: number) => void
   currentPrice?: number
   pricePrecision?: number
@@ -135,7 +138,17 @@ export function FinancialPlot(props: Props) {
       })
     }
     const select = (event: MouseEventParams<Time>) => {
-      if (event.paneIndex === 0 && event.time != null) propsRef.current.onSelect?.(timeKey(event.time))
+      if (event.paneIndex !== 0 || event.time == null) return
+      const time = timeKey(event.time)
+      propsRef.current.onSelect?.(time)
+      const reportPoint = propsRef.current.onPointSelect
+      if (reportPoint) {
+        // 价格读数与双击取价同一路径：主价格系列（跳过不可见时间轴系列）。
+        const primarySpec = propsRef.current.series.find(s => s.pane === 0 && s.visible !== false && s.priceScaleId !== 'left')
+        const primary = primarySpec && seriesRef.current.get(primarySpec.id)
+        const price = event.point && primary ? primary.api.coordinateToPrice(event.point.y) : null
+        reportPoint({ time, price: price != null && Number.isFinite(price) ? price : null })
+      }
     }
     const doubleClick = (event: MouseEventParams<Time>) => {
       if (event.paneIndex !== 0 || !event.point || event.point.x > chart.timeScale().width()) return

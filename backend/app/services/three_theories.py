@@ -62,10 +62,14 @@ from app.services.theory_minute import read_minutes
 from app.services.theory_rulebook import rulebook_provenance
 from app.services.shared_work import SharedWork
 from app.services.theory_checkpoints import daily_f1_checkpoint, cached_gann_swing
-from app.services.theory_structure_store import cached_structure, code_version
+from app.services.theory_structure_store import cached_structure, code_version, read_structure
 from app.repository import RawDailyUnavailable
 from app.services.theory_price_basis import TheoryInputError, project_prices
 from app.services.today_research import CLOSE_READY, VENUES, calendar_days, closed_through
+
+class TheoryEvidenceUnavailable(LookupError):
+    """cache_only 路径下没有可用存证投影；调用方应降级为证据不足，不得重算。"""
+
 
 Period = Literal["day", "week", "month", "minute"]
 TheoryName = Literal["chan", "elliott", "gann"]
@@ -423,10 +427,13 @@ def _analyze_three_theories(
     price_basis: Literal["raw", "qfq", "hfq"] = "raw",
     verify_intraday: bool = False,
     minutes: int = 5, session_count: int = 10, *, prepared=None, screen_only=False, theory: TheoryName | None = None,
+    cache_only: bool = False,
 ) -> dict:
     cutoff = closed_through(now)
     if as_of is not None and as_of > cutoff:
         raise ValueError("分析日期必须在已收盘日期范围内")
+    if cache_only and not screen_only:
+        raise ValueError("cache_only 只允许与 screen_only 投影路径组合使用")
     end = as_of or cutoff
     if period == "minute" and anchor is not None:
         raise ValueError("分钟周期使用已确认拐点自动选锚")
@@ -498,6 +505,8 @@ def _analyze_three_theories(
     if coverage is not None:
         payload["minute_coverage"] = coverage
     if not rows:
+        if cache_only:
+            raise TheoryEvidenceUnavailable("当前周期没有可用的存证投影")
         preview_input = [row for row in history if row["date"] >= start]
         preview = None if daily_coverage["calendar_tail_unverified"] else _last_complete_preview(
             preview_input, period, end, sessions, nontrading, daily_coverage)
@@ -526,6 +535,8 @@ def _analyze_three_theories(
     # cannot be keyed by daily input alone. Other analysis inputs have all
     # been frozen and hashed before admitting shared computation.
     if verify_intraday:
+        if cache_only:
+            raise TheoryEvidenceUnavailable("盘中核验结果不进入存证投影")
         return calculate()
     calendar_version = None
     if period == "day" and theory in (None, "gann"):
@@ -543,6 +554,13 @@ def _analyze_three_theories(
         if projected is not None:
             return deepcopy(projected)
         key = _content_digest((full_key,"screen-v1"))
+        if cache_only:
+            # 只消费持久存证：screen 键本身，或全量结果的 screen 投影。
+            # 两处都未命中即证据不足，绝不进入 _ANALYSIS_WORK.run 触发计算。
+            stored = read_structure(repo, key, full_digest=full_key, projection=_screen_projection)
+            if stored is not None:
+                return deepcopy(stored)
+            raise TheoryEvidenceUnavailable("没有可用的三理论存证投影")
     elif theory is not None:
         key = _content_digest((full_key, "detail-v1", theory))
     return deepcopy(_ANALYSIS_WORK.run(key, lambda: cached_structure(repo, key, calculate,
@@ -774,6 +792,20 @@ def analyze_three_theories(
     with theory_scope():
         return _analyze_three_theories(repo, symbol, period, now, as_of, anchor, side, unit,
                                       bi_standard, price_basis, verify_intraday, minutes, session_count, theory=theory)
+
+
+def cached_screen_projection(repo, symbol: str, period: Period, now: datetime, as_of: date | None = None,
+                             *, bi_standard: BiStandard = "81",
+                             price_basis: Literal["raw", "qfq", "hfq"] = "raw") -> dict:
+    """只读存证的 screen 投影（与选股扫描同一轻量投影/缓存路径）。
+
+    命中内存缓存或持久结构存证时返回投影；未命中抛
+    TheoryEvidenceUnavailable，由调用方降级为证据不足，绝不触发计算。
+    """
+    with theory_scope():
+        return _analyze_three_theories(repo, symbol, period, now, as_of,
+                                       bi_standard=bi_standard, price_basis=price_basis,
+                                       screen_only=True, cache_only=True)
 
 
 def analyze_theory_periods(repo, symbol, periods, now, as_of=None, *,

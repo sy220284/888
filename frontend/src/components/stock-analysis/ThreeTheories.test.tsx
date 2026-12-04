@@ -7,11 +7,12 @@ import type { TheoryRequest, TheoryResult } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { ThreeTheories } from './ThreeTheories'
 
-const { fetchTheories, plot } = vi.hoisted(() => ({ fetchTheories: vi.fn(), plot: vi.fn() }))
+const { fetchTheories, plot, plotProps } = vi.hoisted(() => ({ fetchTheories: vi.fn(), plot: vi.fn(), plotProps: vi.fn() }))
 vi.mock('@/lib/api', () => ({ api: { stockTheories: fetchTheories } }))
 vi.mock('@/components/charts/FinancialPlot', () => ({
-  FinancialPlot: (props: { series: { id: string }[] }) => {
+  FinancialPlot: (props: { series: { id: string }[]; onPointSelect?: (point: { time: string; price: number | null }) => void }) => {
     plot(props.series.map(series => series.id))
+    plotProps(props)
     return <div />
   },
 }))
@@ -187,6 +188,45 @@ it('exposes the original-course decomposition, extension and square evidence', a
   }
 })
 
+
+it('links chart point selection to wave pivot and center details in the inspector', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  const withChan: TheoryResult = {
+    ...response,
+    chan: {
+      fxs: [], bis: [], xds: [], bi_zss: [{ start_dt: date, end_dt: date, zg: 11, zd: 9.5 }], xd_zss: [],
+      buy_points: [], sell_points: [], trend_bc: [], pan_bc: [],
+    },
+  }
+  fetchTheories.mockResolvedValue(withChan)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const lastPlotProps = () => plotProps.mock.calls.at(-1)![0] as { onPointSelect?: (point: { time: string; price: number | null }) => void }
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}>
+      <ThreeTheories symbol="600000.SH" />
+    </QueryClientProvider>))
+    await vi.waitFor(() => expect(host.textContent).toContain('笔中枢 1'))
+    await act(async () => lastPlotProps().onPointSelect!({ time: date, price: 10 }))
+    expect(host.textContent).toContain('缠论笔中枢')
+    expect(host.textContent).toContain('ZG 11 · ZD 9.5')
+    expect(host.textContent).toContain('图上精确命中')
+    const button = [...host.querySelectorAll('button')].find(el => el.textContent === '波浪理论')!
+    await act(async () => button.click())
+    await vi.waitFor(() => expect(host.textContent).toContain('锯齿 C 浪候选'))
+    await act(async () => lastPlotProps().onPointSelect!({ time: date, price: 9 }))
+    expect(host.textContent).toContain('波浪拐点 B')
+    expect(host.textContent).toContain('所属情景 锯齿 C 浪候选')
+    expect(host.textContent).not.toContain('缠论笔中枢')
+    await act(async () => lastPlotProps().onPointSelect!({ time: '2026-11-19', price: 9 }))
+    expect(host.textContent).not.toContain('波浪拐点 B')
+  } finally {
+    await act(async () => root.unmount())
+    client.clear()
+    host.remove()
+  }
+})
 
 it('shows independent current forecast and alternative evidence',async()=>{
   const row={source:'elliott' as const,method:'active_3',direction:'up' as const,anchor_date:date,evidence_known_at:date,
