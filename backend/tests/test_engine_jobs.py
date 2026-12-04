@@ -1545,6 +1545,26 @@ def test_native_theory_scan_uses_snapshot_and_verified_export(make_manager,capsy
     from app.services.engine_jobs.theory_fields import TheoryFieldRequest, publish_theory_field
     from tivelo_data import DataEngine
     from tivelo_contracts.extension_fields import ExtensionQuery
+    from app.services.engine_jobs import theory_fields as field_service
+    from app.services.engine_jobs.theory_scan_models import TheoryScanArchive, STRATEGY_EVIDENCE_VERSION
+    from tivelo_contracts.base import fingerprint
+    from types import SimpleNamespace
+    manifest_path=manager.store.path(report.execution.path,"manifest.json")
+    manifest_bytes=manifest_path.read_bytes()
+    archive=TheoryScanArchive.model_validate_json(manifest_bytes)
+    assert archive.contents.strategy_evidence_version==STRATEGY_EVIDENCE_VERSION
+    legacy_contents=archive.contents.model_copy(update={"strategy_evidence_version":None})
+    legacy=TheoryScanArchive(archive_id=fingerprint(legacy_contents),contents=legacy_contents)
+    with monkeypatch.context() as patch:
+        patch.setattr(field_service,"read_published_report",lambda *args,**kwargs:
+                      SimpleNamespace(execution=SimpleNamespace(kind="theory_scan",
+                          path=report.execution.path,identity=legacy.archive_id)))
+        try:
+            manifest_path.write_text(legacy.model_dump_json())
+            with pytest.raises(JobError,match="请重新运行三理论研究"):
+                publish_theory_field(manager.store,job_id,"theory",TheoryFieldRequest(period="day",theory="chan"))
+        finally:
+            manifest_path.write_bytes(manifest_bytes)
     import httpx
     from app.tsp_cli.__main__ import dispatch, parser
     app=FastAPI()

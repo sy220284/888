@@ -1047,7 +1047,7 @@ test('verified theory report publishes a strategy field with the delayed daily e
   })
   await render(<Report report={{...report('theory','research.report'),
     execution:{kind:'theory_scan',identity:'verified-report',path:'output'},
-    summary:{kind:'theory_scan',knowledge:'historical_versions',rows:[
+    summary:{kind:'theory_scan',knowledge:'historical_versions',strategy_evidence_version:'theory-point-in-time-v2',rows:[
       {period:'day',asset:'etf',symbol:'510300.SH',strategy_evidence_eligible:true},
       {period:'day',asset:'index',symbol:'000001.SH',strategy_evidence_eligible:true},
     ]},
@@ -1057,4 +1057,16 @@ test('verified theory report publishes a strategy field with the delayed daily e
   expect(publish).toHaveBeenCalledWith('theory','research',{period:'day',theory:'chan',asset:'etf'})
   expect(host.textContent).toContain('"decision_delay_seconds": 2100')
   expect(host.textContent).toContain('1 个因证据不足保留为空')
+})
+
+test('legacy theory reports stay readable but cannot publish obsolete timing evidence', async () => {
+  await render(<Report report={{...report('theory','research.report'),
+    execution:{kind:'theory_scan',identity:'old-report',path:'output'},
+    summary:{kind:'theory_scan',knowledge:'historical_versions',rows:[
+      {period:'day',asset:'stock',symbol:'600000.SH',strategy_evidence_eligible:true},
+    ]},
+  }} />)
+  expect(host.textContent).toContain('600000.SH')
+  expect(host.textContent).toContain('重新运行研究后才能发布策略字段')
+  expect(host.textContent).not.toContain('发布到数据引擎')
 })

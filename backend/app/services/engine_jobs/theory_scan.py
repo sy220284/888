@@ -17,7 +17,7 @@ from app.market_time import CN_TZ
 from app.services.fs_utils import atomic_write_text
 from app.services.today_research import CLOSE_READY, calendar_days
 from .storage import JobError
-from .theory_scan_models import TheoryScanArchive, TheoryScanContents
+from .theory_scan_models import STRATEGY_EVIDENCE_VERSION, TheoryScanArchive, TheoryScanContents
 
 
 def algorithm_digest():
@@ -214,6 +214,8 @@ def execute_theory_scan(store,locked,directory,observer):
                 coverage=payload["daily_coverage"]
                 if coverage["calendar_prefix_unverified"] or coverage["calendar_tail_unverified"] or coverage["status"]=="unverified":
                     reasons.add("calendar_coverage_unverified")
+                if coverage["quarantined_closed_day_count"]:
+                    reasons.add("bar_on_calendar_closed_day")
                 if spec.knowledge!="historical_versions":
                     reasons.add("latest_reconstruction")
                 if not reasons:
@@ -238,8 +240,10 @@ def execute_theory_scan(store,locked,directory,observer):
         raise JobError("RESOURCE_LIMIT","三理论结构索引超过大小限制")
     files.append(ArchiveFile(path=INDEX_PATH,sha256=sha256(index_raw).hexdigest(),size_bytes=len(index_raw),row_count=count))
     write("summary.json",{"kind":"theory_scan","index_version":INDEX_VERSION,"knowledge":spec.knowledge,"known_at":spec.known_at.isoformat() if spec.known_at else None,
-                          "snapshot_id":locked.snapshot_id,"observations":count,"rows":rows})
+                          "snapshot_id":locked.snapshot_id,"observations":count,"rows":rows,
+                          "strategy_evidence_version":STRATEGY_EVIDENCE_VERSION})
     contents=TheoryScanContents(snapshot_id=locked.snapshot_id,bundle_id=locked.bundle_id,algorithm_sha256=locked.theory_code_sha256,
-                                 request=spec,files=tuple(sorted(files,key=lambda f:f.path)),observations=count,index_version=INDEX_VERSION,strategy_eligible_rows=tuple(eligible))
+                                 request=spec,files=tuple(sorted(files,key=lambda f:f.path)),observations=count,index_version=INDEX_VERSION,
+                                 strategy_eligible_rows=tuple(eligible),strategy_evidence_version=STRATEGY_EVIDENCE_VERSION)
     manifest=TheoryScanArchive(archive_id=fingerprint(contents),contents=contents)
     publish_document(store,directory/"manifest.json",manifest,observer)

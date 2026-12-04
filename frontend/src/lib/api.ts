@@ -408,7 +408,7 @@ export interface TheoryResult {
   provenance?: { algorithm_sha256?: string; input_bars_sha256: string; raw_daily_sha256: string; visible_sessions_sha256: string
     observed_rows: number; source_daily_rows: number; first_bar: string | null; last_bar: string | null }
   historical_preview?: { as_of: string; latest_bar: string; bars: TheoryResult['bars'] }
-  daily_coverage?: { calendar_tail_unverified?: boolean; status: string; calendar_start: string | null; missing_count: number; missing_dates: string[]; nontrading_count?: number; nontrading_dates?: string[]; calendar_prefix_unverified?: boolean }
+  daily_coverage?: { calendar_tail_unverified?: boolean; status: string; calendar_start: string | null; missing_count: number; missing_dates: string[]; nontrading_count?: number; nontrading_dates?: string[]; calendar_prefix_unverified?: boolean; quarantined_closed_day_count?: number; quarantined_closed_dates?: string[] }
   minute_coverage?: { requested: number; complete: number; used: number; status?: string; effective_date?: string | null; reason?: string; period_minutes: number; rows: { date: string; status: string; source_minutes: number; closing_auction_folded?: boolean }[] }
   symbol: string
   period: TheoryPeriod
@@ -4177,7 +4177,7 @@ export const api = {
   cancelTheoryScreen: (taskId:string) => request<{cancel_requested:boolean}>(`/api/screener/theory-screen/${encodeURIComponent(taskId)}/cancel`,{method:'POST'}),
   theoryScreenResult: (taskId:string) => request<{
     task_id:string; as_of:string|null; total:number|null; done:boolean; complete:boolean; error:string|null;
-    rows:{symbol:string;period:string;latest_bar:string|null;coverage:string;calendar_prefix_unverified:boolean;f1_count:number;elliott_count:number;cross_status:string|null;chan:number|null;elliott:number|null;gann:number|null}[];
+    rows:{symbol:string;period:string;latest_bar:string|null;coverage:string;calendar_prefix_unverified:boolean;quarantined_closed_day_count?:number;f1_count:number;elliott_count:number;cross_status:string|null;chan:number|null;elliott:number|null;gann:number|null}[];
     errors:Record<string,string>;absent:string[]
   }>(`/api/screener/theory-screen/${encodeURIComponent(taskId)}`),
   screenerRunPreset: (strategy_id: string, pool?: string[], asOf?: string, extColumns?: string, assetType: 'stock' | 'etf' = 'stock', timeframe: '1d' | '1m' = '1d', ensure = false) =>

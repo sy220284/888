@@ -5,8 +5,9 @@ NexusHero 21173af separates current context and completed structural counts.
 Keep hard Elliott constraints, active-leg boundaries and uncalibrated guideline
 scores distinct. No invented probabilities or automatic target escalation.
 """
-from itertools import pairwise
 from math import ceil, isfinite
+
+from app.indicators.elliott_grammar import projected_wave5_respects_wave3
 
 
 def active_projection(record, bars, post_bars=()):
@@ -23,7 +24,7 @@ def active_projection(record, bars, post_bars=()):
         return None
     direction=orientation if leg!="4" else -orientation
     if leg!="C":
-        if not p[2]>p[0] or (leg in ("4","5") and not p[3]>p[1]) or (leg=="5" and not p[4]>p[1]):
+        if not p[2]>p[0] or (leg in ("4","5") and not p[3]>p[1]) or (leg=="5" and not p[4]>max(p[1],p[2])):
             return None
         # Wave 2 must stay above origin; wave 4 may not overlap wave 1
         # in the ordinary impulse template. Inspect real OHLC, not just pivots.
@@ -31,7 +32,7 @@ def active_projection(record, bars, post_bars=()):
             return row["low"] if orientation==1 else -row["high"]
         if any(oriented_low(row)<=p[0] for row in bars[positions[1]+1:positions[2]+1]):
             return None
-        if leg=="5" and any(oriented_low(row)<=p[1] for row in bars[positions[3]+1:positions[4]+1]):
+        if leg=="5" and any(oriented_low(row)<=max(p[1],p[2]) for row in bars[positions[3]+1:positions[4]+1]):
             return None
     # Active-leg origin is a scenario replacement boundary; the enclosing
     # impulse may remain valid if the current count is subsequently relabelled.
@@ -52,9 +53,7 @@ def active_projection(record, bars, post_bars=()):
             continue
         if leg=="4" and orientation*target<=p[1]:
             continue
-        # If wave 3 is shorter than wave 1, wave 5 cannot be longer than
-        # wave 3 (otherwise wave 3 would be the shortest motive leg).
-        if leg=="5" and p[3]-p[2]<p[1]-p[0] and orientation*target-p[4]>p[3]-p[2]:
+        if leg=="5" and not projected_wave5_respects_wave3([*prices,target]):
             continue
         targets.append({**row,"price":target})
     targets.sort(key=lambda row:abs(row["price"]-close))

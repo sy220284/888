@@ -6,6 +6,9 @@ from tivelo_contracts.artifacts import ArchiveFile
 from tivelo_contracts.base import CalendarDate, Contract, Digest, Key, UTCDateTime, fingerprint
 
 
+STRATEGY_EVIDENCE_VERSION = "theory-point-in-time-v2"
+
+
 class TheoryInstrument(Contract):
     instrument_id: Key
     symbol: Annotated[str, Field(pattern=r"^[0-9]{6}\.(SH|SZ|BJ)$")]
@@ -51,10 +54,15 @@ class TheoryScanContents(Contract):
     index_version: Literal["theory-structures-v1"] | None = Field(default=None,exclude_if=lambda v:v is None)
 
     strategy_eligible_rows: tuple[int,...] | None = Field(default=None,exclude_if=lambda v:v is None)
+    strategy_evidence_version: Literal["theory-point-in-time-v2"] | None = Field(
+        default=None, exclude_if=lambda v:v is None
+    )
 
     @model_validator(mode="after")
     def complete(self) -> Self:
         total=len(self.request.instruments)*len(self.request.cutoffs)*len(self.request.periods)
+        if self.strategy_evidence_version is not None and self.strategy_eligible_rows is None:
+            raise ValueError("策略证据版本需要封存资格行")
         if self.strategy_eligible_rows is not None and (not self.index_version or
                 tuple(sorted(set(self.strategy_eligible_rows))) != self.strategy_eligible_rows or
                 any(i < 0 or i >= total for i in self.strategy_eligible_rows)):

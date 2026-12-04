@@ -221,6 +221,7 @@ function TheoryFieldPublish({ report }: { report: EngineResearchReport }) {
   const [asset, setAsset] = useState<'stock' | 'etf'>(assets[0] ?? 'stock')
   const publish = useMutation({ mutationFn: () => api.publishTheoryField(report.plan_id, report.node_id.replace(/\.report$/, ''), { period, theory, asset }) })
   if (summary.knowledge !== 'historical_versions') return <p className="text-sm text-secondary">回溯重建结果只用于观察研究，历史策略字段需要历史可知版本。</p>
+  if (summary.strategy_evidence_version !== 'theory-point-in-time-v2') return <p className="text-sm text-secondary">此报告使用旧版时点规则，重新运行研究后才能发布策略字段；原报告仍可查看和导出。</p>
   if (!list(summary.rows).some(r => record(r).strategy_evidence_eligible === true)) return <p className="text-sm text-secondary">本报告没有已核验策略截面，可重新准备证据并运行研究；原报告仍可查看和导出。</p>
   if (!assets.length) return <p className="text-sm text-secondary">指数仅用于研究筛选。</p>
   return <section className="space-y-3 border-t border-border pt-3">

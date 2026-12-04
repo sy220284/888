@@ -9,6 +9,8 @@ from math import isfinite
 from statistics import median
 from typing import Literal
 
+import polars as pl
+
 from chan import (
     alignment_series,
     avg_strength_state,
@@ -103,9 +105,9 @@ def _period_key(day: date, period: Period) -> tuple[int, int]:
     return week.year, week.week
 
 
-def visible_sessions(symbol: str, start: date, now: datetime) -> list[date]:
+def _visible_calendar(symbol: str, start: date, now: datetime) -> tuple[list[date], set[date]]:
     venue = VENUES[symbol.rsplit(".", 1)[-1]]
-    sessions = []
+    sessions, closed = [], set()
     for year in range(start.year, max(start.year, now.year + 1) + 1):
         records = calendar_days(venue, year)
         if not records:
@@ -116,10 +118,16 @@ def visible_sessions(symbol: str, start: date, now: datetime) -> list[date]:
             if record.trading_date < start:
                 continue
             if record.available_at > now:
-                return sessions
+                return sessions, closed
             if record.is_open:
                 sessions.append(record.trading_date)
-    return sessions
+            else:
+                closed.add(record.trading_date)
+    return sessions, closed
+
+
+def visible_sessions(symbol: str, start: date, now: datetime) -> list[date]:
+    return _visible_calendar(symbol,start,now)[0]
 
 
 def _aggregate(rows: list[dict], period: Period, cutoff: date, sessions: list[date]) -> list[dict]:
@@ -190,7 +198,8 @@ def _last_complete_preview(history, period, end, sessions, nontrading, coverage)
             "bars": [{**row, "date": row["date"].isoformat()} for row in preview]}
 
 
-def _read_bars(repo, symbol: str, start: date, end: date, nontrading=None) -> list[dict]:
+def _read_bars(repo, symbol: str, start: date, end: date, nontrading=None, *,
+               closed_dates=(), quarantined_dates=None) -> list[dict]:
     asset = repo.resolve_asset_type(symbol)
     if asset not in ("stock", "etf", "index"):
         raise ValueError("三理论分析支持股票、ETF 与指数")
@@ -203,6 +212,11 @@ def _read_bars(repo, symbol: str, start: date, end: date, nontrading=None) -> li
     if df.is_empty():
         return []
     rows = df.select("date", *OHLC, "volume").filter((df["date"] >= start) & (df["date"] <= end)).sort("date")
+    rejected = closed_dates.intersection(rows["date"]) if closed_dates else ()
+    if rejected:
+        if quarantined_dates is not None:
+            quarantined_dates.update(rejected)
+        rows = rows.filter(~pl.col("date").is_in(sorted(rejected)))
     result = rows.to_dicts()
     if len(set(rows["date"])) != rows.height:
         raise TheoryInputError("本地日 K 含重复交易日，请先修复数据")
@@ -359,12 +373,14 @@ def _chan_inputs(rows: list[dict]) -> list[dict]:
 
 
 def _prepare_history(repo, symbol, history_start, end, calendar_now, price_basis):
-    sessions = visible_sessions(symbol, history_start, calendar_now)
+    sessions, closed_dates = _visible_calendar(symbol, history_start, calendar_now)
     # External research adapters without a status source carry no positive
     # evidence; their unknown gaps remain gaps rather than assumed suspensions.
     status_reader = getattr(repo, "get_daily_nontrading_evidence", None)
     nontrading = status_reader(symbol, history_start, end) if status_reader is not None else {}
-    raw_history = _read_bars(repo, symbol, history_start, end, nontrading)
+    quarantined_dates = set()
+    raw_history = _read_bars(repo, symbol, history_start, end, nontrading,
+                             closed_dates=closed_dates, quarantined_dates=quarantined_dates)
     factors = []
     history = raw_history
     basis_meta = {"mode": "raw", "availability": "current_archive_closed_prefix"}
@@ -374,7 +390,7 @@ def _prepare_history(repo, symbol, history_start, end, calendar_now, price_basis
         factors = repo.get_theory_factor_events(symbol, end, asset).to_dicts()
         history, basis_meta = project_prices(raw_history, factors, symbol, end, price_basis)
         basis_label = ("前复权" if price_basis == "qfq" else "后复权") + "（当前档案按截止日生效事件重算）"
-    return sessions, nontrading, raw_history, factors, history, basis_meta, basis_label
+    return sessions, nontrading, raw_history, factors, history, basis_meta, basis_label, tuple(sorted(quarantined_dates))
 
 
 def _analyze_three_theories(
@@ -404,11 +420,13 @@ def _analyze_three_theories(
     history_start = start if period == "minute" else (end - timedelta(days=9000)).replace(day=1)
     if prepared is None:
         prepared = _prepare_history(repo, symbol, history_start, end, calendar_now, price_basis)
-    sessions, nontrading, raw_history, factors, history, basis_meta, basis_label = prepared
+    sessions, nontrading, raw_history, factors, history, basis_meta, basis_label, quarantined_dates = prepared
     coverage = None
     input_rows, daily_coverage = _complete_input(
         [row for row in history if row["date"] >= start], period, end, sessions, nontrading,
     )
+    daily_coverage.update(quarantined_closed_day_count=len(quarantined_dates),
+                          quarantined_closed_dates=[day.isoformat() for day in quarantined_dates[-20:]])
     if period == "minute":
         # Keep the requested calendar slots even if an entire day has no daily bar.
         expected = sorted({row["date"] for row in raw_history}.union(
@@ -683,7 +701,7 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
         sessions = ()
     else:
         latest = date.fromisoformat(bars[-1]["date"])
-        gap |= bool({d.isoformat() for d in sessions if latest < d <= end} - {row["date"] for row in suffix})
+        gap |= bool({d.isoformat() for d in sessions if latest < d <= end and d not in nontrading} - {row["date"] for row in suffix})
     swing_states = None
     if want_gann and period in ("week", "month"):
         swing_states = {name: cached_gann_swing(bars, days, (symbol, period, price_basis, False))

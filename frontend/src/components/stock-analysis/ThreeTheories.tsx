@@ -349,6 +349,10 @@ export function ThreeTheories({ symbol }: { symbol: string }) {
         {!!data?.daily_coverage?.nontrading_count && <p role="status" className="text-xs text-muted">
           已确认 {data.daily_coverage.nontrading_count} 个非交易日，保留前后走势连续性，不生成虚拟 K 线。
         </p>}
+        {!!data?.daily_coverage?.quarantined_closed_day_count && <p role="status" className="text-xs text-warning">
+          已排除 {data.daily_coverage.quarantined_closed_day_count} 根出现在交易所休市日的异常日 K。
+          {data.daily_coverage.quarantined_closed_dates?.length ? ` 最近异常日 ${data.daily_coverage.quarantined_closed_dates.at(-1)}。` : ''}
+        </p>}
         {data?.daily_coverage?.calendar_prefix_unverified && <p role="status" className="text-xs text-muted">
           较早历史超出已核验交易日历范围，缺档检查未覆盖全部历史。
         </p>}

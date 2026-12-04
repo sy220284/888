@@ -111,6 +111,19 @@ def swing_price_pair(start, end):
     return (start, end) if start > end else (end, start)
 
 
+def _wave3_exceeds_peer(prices):
+    high1, low1 = swing_price_pair(prices[0], prices[1])
+    high3, low3 = swing_price_pair(prices[2], prices[3])
+    high5, low5 = swing_price_pair(prices[4], prices[5])
+    return high3 * low1 > high1 * low3 or high3 * low5 > high5 * low3
+
+
+def projected_wave5_respects_wave3(prices):
+    """Apply the completed motive rule to a proposed sixth price endpoint."""
+    points = tuple(_exact_price(price) for price in prices)
+    return min(points) > 0 and _wave3_exceeds_peer(points)
+
+
 def geometry(kind, prices, times=None, extrema=None):
     """Reuse immutable geometry subproblems across overlapping wave searches.
 
@@ -171,10 +184,7 @@ def _geometry_cached(kind, prices, times=None, extrema=None):
             return invalid("EW-R01:retracement_or_wave3_endpoint")
         # Log is strictly increasing. Compare the exact price ratios to avoid
         # rounding away a tie or a genuine difference in the hard rule.
-        high1, low1 = swing_price_pair(p[0], p[1])
-        high3, low3 = swing_price_pair(p[2], p[3])
-        high5, low5 = swing_price_pair(p[4], p[5])
-        if high3 * low1 <= high1 * low3 and high3 * low5 <= high5 * low3:
+        if not _wave3_exceeds_peer(p):
             return invalid("EW-R01:wave3_not_strictly_longer")
         if kind=="I":
             if lo[3]<=hi[0]:

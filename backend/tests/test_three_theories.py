@@ -283,7 +283,9 @@ def test_input_provenance_is_causal_and_changes_after_source_revision():
     repo.rows[-1]["high"] += 7
     later = analyze_three_theories(repo, "600000.SH", "day", NOW, as_of=cutoff, bi_standard="2007-09-18")
     assert first == later
-    repo.rows[-7]["high"] += 7
+    # Change a verified trading bar rather than a weekend row that is quarantined.
+    observed = next(row for row in repo.rows if row["date"] == first["latest_bar"])
+    observed["high"] += 7
     revised = analyze_three_theories(repo, "600000.SH", "day", NOW, as_of=cutoff, bi_standard="2007-09-18")
     assert first["provenance"]["raw_daily_sha256"] != revised["provenance"]["raw_daily_sha256"]
     assert first["provenance"]["input_bars_sha256"] != revised["provenance"]["input_bars_sha256"]
@@ -334,7 +336,7 @@ def test_all_periods_share_confirmed_nontrading_evidence(monkeypatch):
     repo = Repo()
     history = [d for d in sessions if d <= end and d != halt]
     repo.rows = [{**row, "date": d.isoformat()} for row, d in zip(bars(len(history)), history, strict=True)]
-    monkeypatch.setattr(three_theories, "visible_sessions", lambda *args: sessions)
+    monkeypatch.setattr(three_theories, "_visible_calendar", lambda *args: (sessions,set()))
     repo.get_daily_nontrading_evidence = lambda *args: {
         halt: {"source": "test", "reason": "explicit_zero_trade_observation"}}
     now = datetime.combine(end, datetime.min.time()).replace(hour=16, tzinfo=NOW.tzinfo)

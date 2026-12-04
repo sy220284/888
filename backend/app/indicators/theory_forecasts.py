@@ -5,10 +5,11 @@ structures, continuation proxies and independent geometry families. A forecast
 has an observation time, actual close origin, source anchor and a replacement
 or invalidation boundary where available. No subsequent market data enters.
 """
-from datetime import date
+from datetime import date, datetime
 from itertools import pairwise
 from math import isfinite
 from statistics import median
+from app.market_time import CN_TZ
 from app.indicators.gann import gann_geometry, gann_swing_indicator, price_time_squares
 from app.indicators.gann_original import anniversaries, price_divisions
 
@@ -17,40 +18,53 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
     bars=payload["bars"]
     period=payload["period"]
     cutoff=payload["cutoff"]
+    minute=period=="minute"
+
+    def moment(label):
+        if not minute:
+            return date.fromisoformat(str(label)[:10])
+        value=datetime.fromisoformat(str(label))
+        return value if value.tzinfo is not None else value.replace(tzinfo=CN_TZ)
+
     last=bars[-1]
     origin=(post_bars[-1] if post_bars else last)
     close=float(origin["close"])
+    observed_at=origin["date"] if minute else cutoff
+    observed=moment(observed_at)
     if gap or period!="minute" and origin["date"][:10]!=cutoff[:10]:
         return {"version":"forward-evidence-v1","status":"unavailable","reason":"missing_observation_session_or_gap",
-                "observed_at":cutoff,"origin_date":origin["date"],"origin_close":close,"period":period,
+                "observed_at":observed_at,"origin_date":origin["date"],"origin_close":close,"period":period,
                 "chan":[],"elliott":[],"gann":[],"gann_geometry":[],"gann_time":[],
                 "selected":{"chan":None,"elliott":None,"gann":None},"agreement":{"directions":{},"status":"insufficient"}}
     def result(source,method,direction,anchor,known,*,targets=(),invalidation=None,scope="conditional",duration=None):
-        if direction not in ("up","down") or not anchor or not known or known[:10]>cutoff[:10]:
+        if direction not in ("up","down") or not anchor or not known or not moment(anchor) <= moment(known) <= observed:
             return None
         d=1 if direction=="up" else -1
         clean=sorted({float(p) for p in targets if p is not None and isfinite(float(p)) and float(p)>0 and d*(float(p)-close)>0},key=lambda p:abs(p-close))
         if invalidation is not None and (not isfinite(float(invalidation)) or d*(close-float(invalidation))<=0):
             return None
         return {"source":source,"method":method,"direction":direction,"anchor_date":anchor,
-                "evidence_known_at":known,"observed_at":cutoff,"origin_close":close,
+                "evidence_known_at":known,"observed_at":observed_at,"origin_close":close,
                 "targets":clean,"invalidation":invalidation,"scope":scope,"duration_reference":duration}
     chan=payload.get("chan") or {}
     candidates=[]
     # Strict F1 ancestry point chains have actual confirmation timestamps;
     # the MACD-origin chain remains explicitly conditional.
     levels=(chan.get("f1") or {}).get("levels",[])
-    # Dates are comparable within a chart. Minute candidates use full labels.
-    earliest=bars[-min(5,len(bars))]["date"][:10]
+    earliest=moment(bars[-min(5,len(bars))]["date"])
+    timed_bars=[(moment(b["date"]),b) for b in (*bars,*post_bars)] if chan else []
     def still_valid(direction,when,price):
-        return direction in ("up","down") and not any((b["low"]<=price if direction=="up" else b["high"]>=price)
-            for b in [*bars,*post_bars] if b["date"][:10]>str(when)[:10])
+        if direction not in ("up","down"):
+            return False
+        anchor=moment(when)
+        return not any((b["low"]<=price if direction=="up" else b["high"]>=price)
+            for stamp,b in timed_bars if anchor < stamp <= observed)
     for level in levels:
         chain=level.get("next_level_points") or {}
         for kind in ("first_points","second_points","third_points"):
             for point in chain.get(kind,[]):
                 known=point.get("confirmed_dt")
-                if not known or str(known)[:10]<earliest:
+                if not known or moment(known)<earliest:
                     continue
                 direction="up" if str(point["kind"]).startswith("buy") else "down" if str(point["kind"]).startswith("sell") else None
                 if not still_valid(direction,point["dt"],point["price"]):
@@ -63,15 +77,15 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
     # The earliest assertion is the actual observation cutoff.
     for key,direction in (("buy_points","up"),("sell_points","down")):
         for point in chan.get(key,[]):
-            if str(point["dt"])[:10]>=earliest and still_valid(direction,point["dt"],point["price"]):
-                candidate=result("chan","pen_point_"+str(point["type"]),direction,str(point["dt"]),cutoff,
+            if moment(point["dt"])>=earliest and still_valid(direction,point["dt"],point["price"]):
+                candidate=result("chan","pen_point_"+str(point["type"]),direction,str(point["dt"]),observed_at,
                                  invalidation=point["price"],scope="observed_pen_candidate")
                 if candidate:
                     candidates.append(candidate)
-    candidates.sort(key=lambda r:(r["scope"].startswith("conditional_f1"),r["evidence_known_at"],r["anchor_date"]),reverse=True)
+    candidates.sort(key=lambda r:(r["scope"].startswith("conditional_f1"),moment(r["evidence_known_at"]),moment(r["anchor_date"])),reverse=True)
     # Do not assume pen direction itself proves reversal; separate proxy.
     tail=chan.get("tail_state") or {}
-    proxy=result("chan","pen_continuation",tail.get("pen_direction"),str(tail.get("endpoint") or last["date"]),cutoff,scope="continuation_proxy") if tail.get("status")=="observed_pen_candidate" else None
+    proxy=result("chan","pen_continuation",tail.get("pen_direction"),str(tail.get("endpoint") or last["date"]),observed_at,scope="continuation_proxy") if tail.get("status")=="observed_pen_candidate" else None
     if proxy:
         candidates.append(proxy)
     active=list(active_counts.get(period,[]))
@@ -110,7 +124,17 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
             if opposite and any((b["low"]<=invalid if direction=="up" else b["high"]>=invalid)
                                 for b in [*bars,*post_bars] if b["date"]>opposite["date"]):
                 continue
-            item=result("gann",name+"_"+state,direction,last_turn["date"],last_turn["confirmed_at"],invalidation=invalid,scope="trend_state_proxy")
+            if state=="structural_break_direction":
+                event=next((b for b in reversed(indicator["breaks"]) if b["direction"]==direction),None)
+                known=event["date"] if event else None
+            else:
+                known=indicator["direction_known_at"]
+            # The protection anchor may be newer than the original state event.
+            # Publish the first time the *complete* candidate was observable.
+            if known and opposite and moment(opposite["confirmed_at"]) > moment(known):
+                known=opposite["confirmed_at"]
+            item=result("gann",name+"_"+state,direction,(opposite or last_turn)["date"],known,
+                        invalidation=invalid,scope="trend_state_proxy")
             if item:
                 gs.append(item)
     g=payload.get("gann")
@@ -160,7 +184,7 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
                               ("original_divisions",original),
                               ("frozen_fan_levels",[r["price"] for r in g["fan"]])):
             for direction in ("up","down"):
-                projection=result("gann",profile+"_"+method,direction,anchor["date"],cutoff,targets=values,scope="geometry_level_only")
+                projection=result("gann",profile+"_"+method,direction,anchor["date"],observed_at,targets=values,scope="geometry_level_only")
                 if projection and projection["targets"]:
                     geometry.append({**projection,"anchor_profile":profile,"anchor_confirmed_at":known})
         for w in g["time_windows"]:
@@ -209,7 +233,7 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
                             "price_overlaps":overlaps[:12],"time_overlaps":time_overlaps[:12],
                             "status":"conflict" if "conflict" in (ca,ga) else
                             "conditional_confluence" if ca==ga=="aligned" and overlaps and time_overlaps else "partial_evidence"})
-    return {"version":"forward-evidence-v1","status":"available","observed_at":cutoff,"origin_date":origin["date"],
+    return {"version":"forward-evidence-v1","status":"available","observed_at":observed_at,"origin_date":origin["date"],
             "origin_close":close,"period":period,"scope":"conditional_hypotheses_not_calibrated_probability",
             "chan":candidates[:12],"elliott":waves[:12],"gann":gs,"gann_geometry":geometry,"gann_time":timing,
             "wave_context":context,"joint_paths":joint_paths,"selected":selected,"agreement":{"directions":directions,"status":verdict}}

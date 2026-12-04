@@ -73,6 +73,10 @@ it('queries a separate period and opens the requested theory with the same marke
 it('exposes the original-course decomposition, extension and square evidence', async () => {
   const expanded: TheoryResult = {
     ...response,
+    daily_coverage: {
+      status: 'checked', calendar_start: date, missing_count: 0, missing_dates: [],
+      quarantined_closed_day_count: 1, quarantined_closed_dates: ['2026-11-14'],
+    },
     chan: {
       fxs: [], bis: [], xds: [], bi_zss: [], xd_zss: [], buy_points: [], sell_points: [], trend_bc: [], pan_bc: [],
       segment_decomposition: {
@@ -137,6 +141,8 @@ it('exposes the original-course decomposition, extension and square evidence', a
     expect(host.textContent).toContain('同级别分解与逐级上推')
     expect(host.textContent).toContain('已闭合 · 中枢 1')
     expect(host.textContent).toContain('2007-09-18 新笔')
+    expect(host.textContent).toContain('已排除 1 根出现在交易所休市日的异常日 K')
+    expect(host.textContent).toContain('最近异常日 2026-11-14')
     expect(host.textContent).toContain('分析 K 线 SHA-256 analysis')
     await click('波浪理论')
     expect(host.textContent).toContain('部分子浪已有证据，整组待确认')

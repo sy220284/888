@@ -294,6 +294,7 @@ def gann_swing_indicator(
     if reversal_days not in (1, 3):
         raise ValueError("reversal_days must be 1 or 3")
     direction = None
+    direction_known_at = None
     extreme = None
     turns = []
     ambiguous = []
@@ -311,10 +312,11 @@ def gann_swing_indicator(
         signature = [(row["date"], row["high"], row["low"], (outside_orders or {}).get(row["date"])) for row in bars]
         prior = checkpoint.get("signature", [])
         old = checkpoint.get("result")
-        if old and old["reversal_days"] == reversal_days and prior and signature[:len(prior)] == prior:
+        if old and "direction_known_at" in old and old["reversal_days"] == reversal_days and prior and signature[:len(prior)] == prior:
             state = deepcopy(old)
             begin = len(prior)
             direction, extreme = state["direction"], state["active_extreme"]
+            direction_known_at = state["direction_known_at"]
             turns, breaks = state["turns"], state["breaks"]
             ambiguous, ambiguity_evidence = state["ambiguous_dates"], state["ambiguity_evidence"]
             ordered_dates = state["ordered_outside_dates"]
@@ -334,7 +336,7 @@ def gann_swing_indicator(
                                        "breaks_prior_bottom": last_bottom is not None and row["low"] < last_bottom})
             # The active leg spans an unknown intraday sequence. Retire it
             # without manufacturing a confirmed turn at the earlier extreme.
-            direction, extreme = None, None
+            direction, extreme, direction_known_at = None, None, None
             run_direction, run_length = None, 0
             continue
         if phases is not None:
@@ -379,9 +381,11 @@ def gann_swing_indicator(
                 else:
                     last_bottom = extreme["price"]
             direction = move
+            direction_known_at = row["date"]
             extreme = {"date": row["date"], "price": price}
     result = {
-        "reversal_days": reversal_days, "direction": direction, "structural_break_direction": structural,
+        "reversal_days": reversal_days, "direction": direction, "direction_known_at": direction_known_at,
+        "structural_break_direction": structural,
         "active_extreme": extreme, "last_top": last_top, "last_bottom": last_bottom,
         "turns": turns, "breaks": breaks, "ambiguous_dates": ambiguous,
         "ambiguity_evidence": ambiguity_evidence, "ordered_outside_dates": ordered_dates,

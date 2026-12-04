@@ -19,7 +19,7 @@ from tivelo_data.providers import FixedSourceResolver
 from app.market_time import CN_TZ
 from .artifacts import read_document, read_published_report
 from .storage import JobError
-from .theory_scan_models import TheoryScanArchive
+from .theory_scan_models import STRATEGY_EVIDENCE_VERSION, TheoryScanArchive
 from .theory_index import direction_value, read_index
 import polars as pl
 
@@ -43,8 +43,9 @@ def publish_theory_field(store, job_id, node_id, request):
     spec = archive.contents.request
     if spec.knowledge != "historical_versions":
         raise JobError("DATA_CONFLICT","当前档案回溯结果不能作为历史可知策略字段")
-    if archive.contents.strategy_eligible_rows is None:
-        raise JobError("DATA_COVERAGE_INSUFFICIENT","旧制品未封存策略证据，请重新运行三理论研究")
+    if (archive.contents.strategy_eligible_rows is None
+            or archive.contents.strategy_evidence_version != STRATEGY_EVIDENCE_VERSION):
+        raise JobError("DATA_COVERAGE_INSUFFICIENT","旧制品未使用当前时点证据规则，请重新运行三理论研究")
     eligible=set(archive.contents.strategy_eligible_rows)
     if request.period not in spec.periods:
         raise ValueError("该研究未计算所选周期")

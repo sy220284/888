@@ -58,6 +58,7 @@ def screen_row(payload,cutoff):
     row={"symbol":payload["symbol"],"period":payload["period"],
          "latest_bar":payload["latest_bar"],"coverage":payload["daily_coverage"]["status"],
          "calendar_prefix_unverified":payload["daily_coverage"]["calendar_prefix_unverified"],
+         "quarantined_closed_day_count":payload["daily_coverage"].get("quarantined_closed_day_count",0),
          "f1_count":summary["overview"]["f1_count"],"elliott_count":summary["overview"]["elliott_count"],
          "cross_status":summary["overview"]["cross_status"]}
     for theory in ("chan","elliott","gann"):

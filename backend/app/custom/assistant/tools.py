@@ -457,7 +457,7 @@ def _summarize_theories(result: dict[str, Any]) -> dict[str, Any]:
         summary["minute_coverage"] = fields(coverage, "requested", "used", "effective_date", "status", "reason")
     daily = result.get("daily_coverage")
     if daily:
-        summary["daily_coverage"] = fields(daily, "status", "missing_count", "calendar_start")
+        summary["daily_coverage"] = fields(daily, "status", "missing_count", "calendar_start", "quarantined_closed_day_count")
 
     chan = result.get("chan")
     if chan:

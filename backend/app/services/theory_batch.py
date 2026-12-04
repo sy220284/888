@@ -62,7 +62,7 @@ class MarketChunk:
 
 
 def _axes(prepared, end, periods):
-    sessions, status, raw, factors, history, meta, label = prepared
+    sessions, status, _, _, history, *_ = prepared
     def serialize(rows):
         return [{**r,"date":r["date"].isoformat()} for r in rows]
     for period, lookback in (("day",1100),("week",3000),("month",9000)):
