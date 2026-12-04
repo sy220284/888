@@ -602,7 +602,7 @@ def _cross_period_wave(payload, period, symbol, end, price_basis, history, sessi
     if period != "day" and payload["elliott_grammar"]["candidates"]:
         daily_rows, axis_coverage = _complete_input(history, "day", end, sessions, nontrading)
         daily_axis = [{**row, "date": row["date"].isoformat()} for row in daily_rows]
-        bind_axis(daily_axis, symbol)
+        bind_axis(daily_axis, symbol, (symbol, 'cross-day', price_basis))
         candidates = payload["elliott_grammar"]["candidates"]
         lane = ledger.reserve("cross:direct", 24_000)
         cross = reconcile_candidates(candidates, period, daily_axis, budget=lane.limit)
@@ -613,7 +613,7 @@ def _cross_period_wave(payload, period, symbol, end, price_basis, history, sessi
         if period == "month":
             weekly = _aggregate(daily_rows, "week", end, sessions)
             weekly_axis = [{**row, "date": row["date"].isoformat()} for row in weekly]
-            bind_axis(weekly_axis, symbol)
+            bind_axis(weekly_axis, symbol, (symbol, 'cross-week', price_basis))
             lane = ledger.reserve("cross:adjacent", 24_000)
             adjacent = reconcile_month_through_weeks(candidates, daily_axis, weekly_axis, budget=lane.limit)
             lane.record(adjacent["search_evaluations"], adjacent["budget_exhausted"])
@@ -663,7 +663,7 @@ def _calculate_gann(payload, repo, symbol, period, now, anchor, side, unit, pric
 def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_standard,
                         price_basis, verify_intraday, raw_history, history, sessions,
                         nontrading, rows, bars, daily_coverage, payload, *, screen_only=False, theory=None):
-    bind_axis(bars, symbol)
+    bind_axis(bars, symbol, (symbol, period, price_basis) if period != 'minute' else None)
     want_chan = theory in (None, "chan")
     want_elliott = theory in (None, "elliott")
     want_gann = theory in (None, "gann")
@@ -682,7 +682,7 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
             )
             aggregate = _aggregate(complete, other, end, sessions)[-420:]
             other_bars = [{**row, "date": row["date"].isoformat()} for row in aggregate]
-            bind_axis(other_bars, symbol)
+            bind_axis(other_bars, symbol, (symbol, other, price_basis))
             charts[other] = (aggregate, other_bars)
         return charts[other]
 

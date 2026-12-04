@@ -447,7 +447,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         # Keep stronger structural proof first, with a deterministic tie break.
         # Guideline scores order the displayed results after search is complete.
         best.sort(key=lambda pair: (pair[1]["status"] != "recursive_pass",
-                                    pair[1]["status"] == "review_only", pair[0]))
+                                    pair[1]["status"] == "review_only", -pair[1]["score"], pair[0]))
         if len(best)>beam_width:
             best.pop()
             beam_pruned=True

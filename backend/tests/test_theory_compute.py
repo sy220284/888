@@ -186,3 +186,30 @@ def test_compiled_chan_matches_pinned_oracle_on_every_prefix(standard,seed):
         assert dump(actual)==dump(reference), i
         if i%23==0 or i==len(raw)-1:
             assert dump(actual)==dump(stroke_structure(raw[:i+1],standard)[2]), i
+
+
+
+def test_incremental_pivots_append_slide_and_revisions_match_cold():
+    import numpy as np
+    from app.indicators.theory_compute import PivotPrefixStore, _strict_pivots
+    store = PivotPrefixStore()
+    high = np.array([5,7,6,9,4,8,6,7,5,8,8,10,5,6], dtype=float)
+    low = high - 2
+    dates = tuple(f"{i:02}" for i in range(len(high)))
+    for radius in (1,2,3):
+        cold_calls = []
+        def run(start,end,h=high,l=low):
+            a,b = h[start:end],l[start:end]
+            def cold():
+                cold_calls.append((start,end))
+                return _strict_pivots(a,b,radius)
+            got=store.evaluate(("symbol","day"),dates[start:end],a,b,radius,cold)
+            assert np.array_equal(got,_strict_pivots(a,b,radius))
+        run(0,10)
+        run(0,12)
+        run(1,14)
+        assert len(cold_calls)==1
+        revised=high.copy()
+        revised[5]+=3
+        run(1,14,revised,low)
+        assert len(cold_calls)==2

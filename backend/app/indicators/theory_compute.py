@@ -6,6 +6,10 @@ Preserve float64 prices: converting to the strategy engine's default float32
 would change equal extremes and exact Elliott hard rules.
 """
 from contextlib import contextmanager
+from bisect import bisect_left
+from collections import OrderedDict
+from copy import copy
+from threading import RLock
 from contextvars import ContextVar
 from datetime import datetime
 from decimal import Decimal
@@ -102,6 +106,61 @@ def packed_theory_axes(charts):
         _BATCH.reset(token)
 
 
+def _strict_pivots(high, low, radius):
+    n = len(high)
+    if n <= radius * 2:
+        return np.empty((0, 2), dtype=np.int64)
+    center_hi, center_lo = high[radius:n-radius], low[radius:n-radius]
+    top = np.ones(len(center_hi), dtype=bool)
+    bottom = top.copy()
+    for offset in range(1, radius + 1):
+        top &= (center_hi > high[radius-offset:n-radius-offset]) & (center_hi > high[radius+offset:n-radius+offset])
+        bottom &= (center_lo < low[radius-offset:n-radius-offset]) & (center_lo < low[radius+offset:n-radius+offset])
+    indices = np.flatnonzero(top ^ bottom)
+    return np.column_stack((indices + radius, top[indices].astype(np.int64)))
+
+
+class PivotPrefixStore:
+    """Exact overlap reuse: only unconfirmed right-edge neighborhoods are new."""
+    def __init__(self, capacity=256):
+        self.capacity = capacity
+        self.rows = OrderedDict()
+        self.lock = RLock()
+
+    def evaluate(self, key, dates, high, low, radius, cold):
+        with self.lock:
+            previous = self.rows.get((key, radius))
+        result = None
+        if previous and dates:
+            old_dates, old_high, old_low, old_pivots = previous
+            offset = bisect_left(old_dates, dates[0])
+            overlap = min(len(old_dates)-offset, len(dates))
+            if (overlap >= 2*radius+1 and old_dates[offset:offset+overlap] == dates[:overlap]
+                    and np.array_equal(old_high[offset:offset+overlap], high[:overlap])
+                    and np.array_equal(old_low[offset:offset+overlap], low[:overlap])):
+                indexes = old_pivots[:,0] - offset
+                retained = old_pivots[(indexes >= radius) & (indexes < overlap-radius)].copy()
+                retained[:,0] -= offset
+                start = max(radius, overlap-radius)
+                tail_offset = start-radius
+                tail = _strict_pivots(high[tail_offset:], low[tail_offset:], radius)
+                tail[:,0] += tail_offset
+                result = np.concatenate((retained,tail))
+        if result is None:
+            result = cold()
+        if dates and len(dates) <= 10000:
+            snapshot = (dates, high.copy(), low.copy(), result.copy())
+            with self.lock:
+                self.rows[(key,radius)] = snapshot
+                self.rows.move_to_end((key,radius))
+                while len(self.rows)>self.capacity:
+                    self.rows.popitem(last=False)
+        return result
+
+
+_PIVOT_PREFIXES = PivotPrefixStore()
+
+
 class PriceAxis:
     def __init__(self, bars, cache=None, market=None):
         self.cache = cache
@@ -111,6 +170,8 @@ class PriceAxis:
         self._extrema = None
         self.batch = None
         self.column = None
+        self.incremental_identity = None
+        self.dates = ()
 
     @cached_property
     def decimal_scale(self):
@@ -129,22 +190,13 @@ class PriceAxis:
     def pivots(self, radius):
         if radius < 1:
             raise ValueError("pivot radius must be positive")
-        if self.batch is not None:
-            return self.batch.pivots(radius, self.column)
-        def calculate():
-            n = len(self.high)
-            if n <= radius * 2:
-                return np.empty((0, 2), dtype=np.int64)
-            center_hi = self.high[radius:n-radius]
-            center_lo = self.low[radius:n-radius]
-            top = np.ones(len(center_hi), dtype=bool)
-            bottom = top.copy()
-            for offset in range(1, radius + 1):
-                top &= (center_hi > self.high[radius-offset:n-radius-offset]) & (center_hi > self.high[radius+offset:n-radius+offset])
-                bottom &= (center_lo < self.low[radius-offset:n-radius-offset]) & (center_lo < self.low[radius+offset:n-radius+offset])
-            indices = np.flatnonzero(top ^ bottom)
-            return np.column_stack((indices + radius, top[indices].astype(np.int64)))
-        return self._compute("theory.strict_pivots", radius, calculate)
+        def cold():
+            if self.batch is not None:
+                return self.batch.pivots(radius, self.column)
+            return self._compute("theory.strict_pivots", radius, lambda: _strict_pivots(self.high, self.low, radius))
+        if self.incremental_identity is not None:
+            return _PIVOT_PREFIXES.evaluate(self.incremental_identity, self.dates, self.high, self.low, radius, cold)
+        return cold()
 
     def interval(self, first, last):
         """Inclusive low/high query, preserving the original binary64 extrema."""
@@ -176,12 +228,14 @@ class TheoryScope:
         self.axes = {}
         self.bound_bars = []
 
-    def bind(self, bars, symbol):
+    def bind(self, bars, symbol, identity=None):
         if not bars or id(bars) in self.axes:
             return
         batch = _BATCH.get()
         axis = batch.axis(bars) if batch is not None else None
         if axis is not None:
+            axis = copy(axis)
+            axis.incremental_identity, axis.dates = identity, tuple(str(b['date']) for b in bars)
             self.axes[id(bars)] = axis
             # Retain the concrete list: otherwise CPython may reuse its id.
             self.bound_bars.append(bars)
@@ -191,7 +245,9 @@ class TheoryScope:
                                "volume_known": float(b["volume"] is not None)} for b in bars])
         market = build_market_data_matrix(panel, price_dtype=np.float64, field_columns={"volume_known"})
         self.cache.register_market(market)
-        self.axes[id(bars)] = PriceAxis(bars, self.cache, market)
+        axis = PriceAxis(bars, self.cache, market)
+        axis.incremental_identity, axis.dates = identity, tuple(str(b['date']) for b in bars)
+        self.axes[id(bars)] = axis
 
     def axis(self, bars):
         axis = self.axes.get(id(bars))
@@ -215,10 +271,10 @@ def theory_scope():
         scope.cache.close()
 
 
-def bind_axis(bars, symbol):
+def bind_axis(bars, symbol, identity=None):
     scope = _ACTIVE.get()
     if scope is not None:
-        scope.bind(bars, symbol)
+        scope.bind(bars, symbol, identity)
 
 
 def price_axis(bars):

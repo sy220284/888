@@ -23,3 +23,12 @@ def test_wave_scenarios_preserve_identity_role_and_revisions():
     assert {e["status"] for e in third["events"]} == {"coordinates_revised","not_observed"}
     fourth = observe_wave_lifecycle(case("2025-01-09", [], available=False), third)
     assert fourth["events"][0]["status"] == "observation_unavailable"
+
+
+
+def test_reappearing_wave_retains_original_observation():
+    first = observe_wave_lifecycle(case("2025-01-06", [item("推动")]))
+    missing = observe_wave_lifecycle(case("2025-01-07", [], available=False), first)
+    again = observe_wave_lifecycle(case("2025-01-08", [item("推动")]), missing)
+    assert again["events"][0]["status"] == "reobserved"
+    assert again["scenarios"][0]["first_observed"] == "2025-01-06"
