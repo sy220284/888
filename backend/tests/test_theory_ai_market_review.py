@@ -102,3 +102,31 @@ def test_gann_one_and_three_day_scoped_swing_directions():
         for count, field in ((1, "one_day_direction"), (3, "three_day_direction")):
             result = gann_swing_indicator(bars, count)
             assert result["direction"] == row[field], (row["case_id"], count)
+
+
+def test_supplemental_short_history_is_diagnostic_and_preserves_all_nine_labels():
+    data = json.loads((Path(__file__).parent / "fixtures" / "theory_manual" / "ai_short_market_review.json").read_text())
+    assert data["scope"] == "short_history_diagnostic_only"
+    assert len(data["charts"]) == 3 and len(data["reviews"]) == 9
+    for row in data["reviews"]:
+        assert row["scope"] == data["scope"]
+        source = data["charts"][row["case_id"].rsplit(":",1)[0]]
+        bars = source["bars"]
+        assert len(bars) == 15 < data["formal_minimum_bars"]
+        assert sha256(json.dumps(bars,sort_keys=True,allow_nan=False).encode()).hexdigest() == row["input_bars_sha256"]
+        if row["theory"] == "gann":
+            for n, field in ((1,"one_day_direction"),(3,"three_day_direction")):
+                assert gann_swing_indicator(bars,n)["direction"] == row[field]
+            continue
+        idx, prices = endpoints(row,bars,0)
+        ext = ranges(bars,idx,prices)
+        if row["theory"] == "elliott":
+            assert geometry("Z",prices,idx,ext)["status"] == row["expected"]
+            assert all(lo == min(a,b) and hi == max(a,b) for (lo,hi),(a,b) in zip(ext,pairwise(prices)))
+        else:
+            assert min(j-i for i,j in pairwise(idx)) < 4
+            assert row["expected"] == "not_three_pens"
+            merged, _, pens = chan_fx_bi([{**r,"dt":r["date"]} for r in bars],standard="81")
+            for i,j in pairwise(idx):
+                if j-i < 4:
+                    assert not any(i in merged[p.start_index].elements and j in merged[p.end_index].elements for p in pens)

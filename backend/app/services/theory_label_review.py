@@ -41,6 +41,8 @@ def _choices(row):
 def freeze_labels(pack, pack_sha, first, second, decisions=None):
     if not re.fullmatch("[a-f0-9]{64}", pack["archive_sha256"]) or pack["price_basis"] != "qfq":
         raise ValueError("题包须锁定前复权行情与归档摘要")
+    if pack.get("schema") == "three-theory-blind-pack-v1" and pack.get("coverage_complete") is not True:
+        raise ValueError("正式双标题包未达到预先冻结的覆盖要求")
     case_rows = _by_id(pack["cases"])
     if not case_rows:
         raise ValueError("标注题包为空")

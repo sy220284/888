@@ -33,3 +33,10 @@ def test_blind_pack_reserve_keeps_panel_priority_and_uses_lifecycle_not_prices()
     assert result[:2] == initial[:2]
     assert set(result[2:]) == {"BJ920001", "BJ920002"}
     assert pack_sources(dict(reversed(list(instruments.items()))), initial, "BJ", [first, last]) == result
+
+
+def test_incomplete_real_pack_cannot_mint_formal_dual_review_receipt():
+    pack = {"schema":"three-theory-blind-pack-v1", "archive_sha256":"a"*64,
+            "price_basis":"qfq", "coverage_complete":False, "cases":[]}
+    with pytest.raises(ValueError, match="覆盖"):
+        freeze_labels(pack, "b"*64, {}, {})

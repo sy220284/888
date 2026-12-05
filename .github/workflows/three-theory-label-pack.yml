@@ -24,7 +24,9 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
       - uses: ./.github/actions/pinned-theory-market
-      - working-directory: backend
+      - name: 生成锁定原始行情题包
+        id: build
+        working-directory: backend
         env:
           COUNT: ${{ inputs.per_exchange || 3 }}
         run: |
@@ -32,7 +34,13 @@ jobs:
           uv sync --extra dev --frozen
           mkdir -p /tmp/label-pack
           PYTHONPATH="$PWD" uv run --frozen python -m app.services.theory_label_review build-pack --data "$(cat /tmp/market-root)" --archive-sha c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3 --per-exchange "$COUNT" --output /tmp/label-pack/pack.json
-          PYTHONPATH="$PWD" uv run --frozen python scripts/replay_ai_structure_labels.py --pack /tmp/label-pack/pack.json --output /tmp/label-pack/ai-replay.json
+      - name: 完整图表单AI冻结标签复验
+        if: steps.build.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.per_exchange >= 3)
+        working-directory: backend
+        run: PYTHONPATH="$PWD" uv run --frozen python scripts/replay_ai_structure_labels.py --pack /tmp/label-pack/pack.json --output /tmp/label-pack/ai-replay.json
+      - name: 正式题包覆盖门
+        if: always() && steps.build.outcome == 'success'
+        run: |
           python - <<'PY'
           import json, hashlib
           from pathlib import Path

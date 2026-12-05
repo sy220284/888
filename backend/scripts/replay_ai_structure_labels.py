@@ -14,11 +14,35 @@ from app.indicators.elliott_coarse import coarse_wave_recognition, RADII
 from app.indicators.gann import gann_swing_indicator
 from chan.bi import chan_fx_bi
 
-FIXTURE = Path(__file__).resolve().parents[1] / "tests/fixtures/theory_manual/ai_market_review.json"
+FIXTURES = Path(__file__).resolve().parents[1] / "tests/fixtures/theory_manual"
+FIXTURE = FIXTURES / "ai_market_review.json"
+SHORT_FIXTURE = FIXTURES / "ai_short_market_review.json"
 
 
 def digest(value):
     return sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def endpoint_evidence(row, bars):
+    evidence = []
+    for endpoint in row["endpoints"]:
+        i = endpoint["index"]
+        if not 0 < i < len(bars)-1:
+            status = "missing_confirming_neighbor"
+            adjacent = []
+        else:
+            left, current, right = bars[i-1:i+2]
+            top = current["high"] > max(left["high"], right["high"])
+            bottom = current["low"] < min(left["low"], right["low"])
+            if top and bottom:
+                status = "dual_extremum_order_unknown"
+            elif (top if endpoint["field"] == "high" else bottom):
+                status = "strict_local_extremum"
+            else:
+                status = "not_strict_local_extremum"
+            adjacent = [{"date":b["date"], "high":b["high"], "low":b["low"]} for b in (left,right)]
+        evidence.append({**endpoint, "local_confirmation_status":status, "adjacent":adjacent})
+    return evidence
 
 
 def match_wave(row, bars, period):
@@ -45,6 +69,7 @@ def match_wave(row, bars, period):
         "adjacent_search_match": legacy, "cross_pivot_search_match": crossed,
         "adjacent_display_match": legacy_displayed, "cross_pivot_display_match": coarse_displayed,
         "same_radius_confirmed": same_radius,
+        "endpoint_evidence": endpoint_evidence(row, bars),
         "search_lanes": coarse["lanes"],
         "disposition": ("matched" if matched else
                         "endpoint_not_confirmed_on_common_scale" if not same_radius else
@@ -103,6 +128,8 @@ def evaluate(pack, frozen):
             "frozen_pilot_pack_sha256":frozen["pack_sha256"],
             "summary":{"cases":len(frozen["reviews"]), "elliott_positive":len(positive),
                        "elliott_search_matches":sum(r["disposition"] == "matched" for r in positive),
+                       "elliott_common_scale_eligible":sum(bool(r["same_radius_confirmed"]) for r in positive),
+                       "elliott_common_scale_matches":sum(bool(r["same_radius_confirmed"]) and r["disposition"] == "matched" for r in positive),
                        "elliott_display_matches":sum(r["adjacent_display_match"] or r["cross_pivot_display_match"] for r in positive),
                        "elliott_dispositions":dict(Counter(r["disposition"] for r in positive)),
                        "chan_scoped_statuses":dict(Counter(r["status"] for r in by_theory["chan"])),
@@ -116,10 +143,16 @@ def main():
     parser.add_argument("--pack", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    result = evaluate(json.loads(args.pack.read_bytes()), json.loads(FIXTURE.read_bytes()))
+    pack = json.loads(args.pack.read_bytes())
+    result = evaluate(pack, json.loads(FIXTURE.read_bytes()))
+    short = json.loads(SHORT_FIXTURE.read_bytes())
+    supplement = pack["supplemental_short_history"]
+    short_result = evaluate({**pack, "charts":supplement["charts"]}, short)
+    result["supplemental_short_history"] = short_result
     args.output.write_text(json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2)+"\n")
     print(json.dumps(result["summary"], ensure_ascii=False))
-    if result["summary"]["hard_or_causal_disagreements"]:
+    print(json.dumps({"supplemental_short_history":short_result["summary"]}, ensure_ascii=False))
+    if result["summary"]["hard_or_causal_disagreements"] or short_result["summary"]["hard_or_causal_disagreements"]:
         raise SystemExit("单AI证据中的硬规则或因果检查出现分歧，须复核明细")
 
 
