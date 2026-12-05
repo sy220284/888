@@ -20,7 +20,7 @@ import { QK } from '@/lib/queryKeys'
 import { PRO_DYNAMIC_PRICE_PROVIDER, type DailySnapshotRef, type DailySnapshotScope } from '@/lib/engineJobTypes'
 import { selectableStrategies, strategyChoiceGroups, strategyOptionLabel } from '@/lib/strategyLibrary'
 import { setUiPref } from '@/lib/uiPrefs'
-import { groupParams, visibleParams } from '@/lib/strategyParams'
+import { groupParams, normalizeStrategyOptions, visibleParams } from '@/lib/strategyParams'
 import { storage } from '@/lib/storage'
 import { fmtPct, fmtPrice, priceColorClass } from '@/lib/format'
 import { boardTag } from '@/lib/board'
@@ -771,7 +771,7 @@ const StrategyParamInput = memo(function StrategyParamInput({ param, value, onCh
           }}
           className={INPUT_CLS}
         >
-          {(param.options ?? []).map(opt => <option key={opt} value={opt}>{opt}</option>)}
+          {normalizeStrategyOptions(param.options).map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
         </select>
       </label>
     )

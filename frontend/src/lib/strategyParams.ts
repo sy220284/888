@@ -1,5 +1,14 @@
 import type { ParamVisibleIf, StrategyParamDef } from '@/lib/api'
 
+/** Both strategy settings and backtest accept legacy object options. */
+export function normalizeStrategyOptions(options: StrategyParamDef['options']) {
+  return (options ?? []).map(option => {
+    if (typeof option === 'string') return { value: option, label: option }
+    const value = String(option?.value ?? option?.label ?? '')
+    return { value, label: String(option?.label ?? value) }
+  })
+}
+
 /**
  * 策略参数级联显隐与分组（META 里的 visible_if/group 为 UI 元数据，后端原样透传）。
  *
