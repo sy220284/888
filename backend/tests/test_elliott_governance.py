@@ -77,3 +77,21 @@ def test_zigzag_proportion_uses_ac_equality():
     row = govern_scenarios([rec])["groups"][0]["ranking"][0]
     assert row["evidence"]["proportion"]["state"] == "pass"
     assert row["evidence"]["alternation"]["state"] == "not_applicable"
+
+
+def test_active_group_tie_abstains_and_ignores_other_scopes():
+    from app.indicators.elliott_governance import choose_active_group
+
+    a = record("推动浪进行中", [100, 120, 110], status="价格形态候选")
+    b = record("锯齿调整进行中", [100, 125, 110], status="价格形态候选")
+    for row, leg in ((a, "3"), (b, "C")):
+        row.update(active_leg=leg, forecast_direction="up")
+    other = record("五浪推动", IMPULSE, degree=5,
+                   guidelines={"components": {"channel": 1.0}})
+    assert choose_active_group([a, b, other], [0, 1, 2]) == (None, "tied")
+    assert choose_active_group([a, b, other], [1, 0, 2]) == (None, "tied")
+    assert choose_active_group([a, a, other], [0, 1, 2]) == (0, "primary")
+    b["market_guidelines"] = {"volume": {"status": "pass"}}
+    assert choose_active_group([a, b, other], [0, 1, 2]) == (1, "primary")
+    # A parent constraint may admit only one candidate.
+    assert choose_active_group([a, b, other], [0]) == (0, "primary")

@@ -5,6 +5,7 @@ Adapted to 888's developing-wave targets; no inferred exact cross-period endpoin
 from datetime import date, timedelta
 
 from app.indicators.elliott_degree import degree_index_for, describe_degree, wave_label
+from app.indicators.elliott_governance import choose_active_group
 
 MOTIVE = {"五浪推动", "失败五浪", "失败五浪候选", "倾斜三角", "推动浪进行中"}
 
@@ -121,6 +122,15 @@ def top_down_analysis(period_counts: dict[str, list[dict]]) -> dict:
             # highest-ranked developing count that supplies a real context.
             index = next((i for i, c in enumerate(candidates) if derive_context(c, period) is not None),
                          0 if candidates else None)
+        selection_status = None
+        if index is not None and candidates[index].get("forecast_direction"):
+            ordered = [row["index"] for row in ranked] if ranked else list(range(len(candidates)))
+            # A local context may restart after a contradiction, but no
+            # candidate rejected by an existing parent may win its group.
+            ordered = [i for i in ordered if candidates[i].get("forecast_direction")]
+            if index in ordered:
+                ordered = [index, *(i for i in ordered if i != index)]
+            index, selection_status = choose_active_group(candidates, ordered)
         candidate = candidates[index] if index is not None else None
         imposed = derive_context(candidate, period) if candidate is not None else None
         count = {"period": period, "candidate_index": index,
@@ -130,6 +140,8 @@ def top_down_analysis(period_counts: dict[str, list[dict]]) -> dict:
                  "status": candidate["status"] if candidate else "证据不足",
                  "points": candidate["points"] if candidate else [],
                  "imposed_context": imposed}
+        if selection_status is not None:
+            count["selection_status"] = selection_status
         # A count placed inside a parent leg by the constraint pass carries
         # the chain of legs containing it (basis "parent_context": the
         # parent leg is confirmed context, not proven child coverage).
@@ -137,7 +149,7 @@ def top_down_analysis(period_counts: dict[str, list[dict]]) -> dict:
         # context, has no known parent and gets no path; it also resets
         # the prefix so its own children start a fresh chain.
         wave_path = None
-        if parent is not None and ranked:
+        if candidate is not None and parent is not None and ranked:
             segment = _context_segment(parent, parent_period)
             if segment is not None:
                 wave_path = f"{path_prefix}-{segment}" if path_prefix else segment

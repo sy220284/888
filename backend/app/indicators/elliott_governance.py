@@ -290,3 +290,46 @@ def projection_coverage(governance, active, origin_close):
                         for other in entries if (candidate := by_key.get(other))):
             counts["comparable_groups"] += 1
     return counts
+
+
+
+def choose_active_group(records, ordered_indices):
+    """Resolve the preferred observation scope without comparing unlike counts.
+
+    The caller supplies the order after the coarse-period context constraint.
+    Only candidates in the first eligible scope compete. The framework's
+    three evidence keys, not radius, insertion order or price target, resolve
+    distinct counts. Identical observations are deduplicated before a tie.
+    """
+    if not ordered_indices:
+        return None, "unavailable"
+
+    def scope(row):
+        points = row["points"]
+        return (row["direction"], points[0]["date"], points[-1]["date"],
+                (row.get("wave_degree") or {}).get("index"))
+
+    preferred = scope(records[ordered_indices[0]])
+    distinct = {}
+    for index in ordered_indices:
+        row = records[index]
+        if scope(row) != preferred:
+            continue
+        identity = (row["pattern"], row.get("active_leg"), row.get("forecast_direction"),
+                    tuple((point.get("label"), point["date"], point["price"]) for point in row["points"]))
+        if identity not in distinct:
+            distinct[identity] = index
+    ranked = []
+    for index in distinct.values():
+        row = records[index]
+        market = row.get("market_guidelines") or {}
+        volume = (market.get("volume") or {}).get("status")
+        personality = volume if volume in ("pass", "fail") else "unknown"
+        evidence = (_alternation(row)["state"], _proportion(row)["state"],
+                    _channel(row)["state"], personality)
+        key = (sum(value == "pass" for value in evidence),
+               -_research_marks(row), -_component_count(row))
+        ranked.append((key, index))
+    best = max(key for key, _ in ranked)
+    leaders = [index for key, index in ranked if key == best]
+    return (leaders[0], "primary") if len(leaders) == 1 else (None, "tied")

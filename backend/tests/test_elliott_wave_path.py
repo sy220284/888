@@ -159,3 +159,16 @@ def test_top_down_child_confirmed_before_parent_leg_knowable_gets_no_path():
     day = {row["period"]: row for row in later["counts"]}["day"]
     assert day["wave_path"] == "[3]"
     assert day["wave_path_basis"] == "parent_context"
+
+
+def test_tied_active_parent_does_not_impose_a_child_context():
+    a = _developing(_points(3), "3", 20)
+    b = _developing(_points(3), "C", 21)
+    a["forecast_direction"] = b["forecast_direction"] = "up"
+    b["pattern"] = "锯齿调整进行中"
+    result = top_down_analysis({"month": [a, b], "week": [], "day": []})
+    count = result["counts"][0]
+    assert count["selection_status"] == "tied"
+    assert count["candidate_index"] is None
+    assert count["imposed_context"] is None
+    assert result["links"] == []

@@ -8,6 +8,7 @@ or invalidation boundary where available. No subsequent market data enters.
 from datetime import date, datetime
 from math import isfinite
 from app.market_time import CN_TZ
+from app.indicators.elliott_governance import choose_active_group
 from app.indicators.gann import calibrate_swing_speed, gann_geometry, gann_swing_indicator, price_time_squares
 from app.indicators.gann_original import anniversaries, price_divisions
 
@@ -99,12 +100,19 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
     if proxy:
         candidates.append(proxy)
     active=list(active_counts.get(period,[]))
+    selection, selection_status = choose_active_group(active, list(range(len(active))))
     if context:
-        selection=next((row["candidate_index"] for row in context["counts"] if row["period"]==period),None)
-        if selection is not None and 0<=selection<len(active):
-            active=[active[selection],*active[:selection],*active[selection+1:]]
+        context_count = next((row for row in context["counts"] if row["period"] == period), None)
+        if context_count is not None:
+            selection = context_count["candidate_index"]
+            selection_status = context_count.get("selection_status", "primary" if selection is not None else "unavailable")
+    ordered = list(range(len(active)))
+    if selection is not None and 0 <= selection < len(active):
+        ordered = [selection, *(i for i in ordered if i != selection)]
     waves=[]
-    for item in active:
+    wave_primary = None
+    for index in ordered:
+        item = active[index]
         candidate=result("elliott","active_"+item["active_leg"],item["forecast_direction"],item["points"][-1]["date"],
                          item["known_from"],targets=[x["price"] for x in item["targets"]],invalidation=item["invalidation"],
                          scope="active_conditional",duration=item["duration_reference"])
@@ -119,6 +127,8 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
             if item.get("extension_targets"):
                 wave["extension_targets"]=item["extension_targets"]
             waves.append(wave)
+            if index == selection and wave["scope"] != "structure_watch":
+                wave_primary = wave
     indicators = {}
     if include_gann:
         indicators = payload.get("gann_trend_indicators") or swing_states or {
@@ -158,14 +168,14 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
     # Do not manufacture agreement by converting level-only geometry to a
     # directional vote. Preserve individual directions and conflicts.
     # Do not silently replace a withheld first choice with a lower-ranked one.
-    wave_primary = waves[0] if waves and waves[0]["scope"] != "structure_watch" else None
     selected={"chan":candidates[0] if candidates else None,"elliott":wave_primary,"gann":gs[0] if gs else None}
     directions={name:item["direction"] for name,item in selected.items() if item}
     votes=list(directions.values())
     verdict="unanimous" if len(votes)==3 and len(set(votes))==1 else "conflict" if len(set(votes))>1 else "partial_agreement" if len(votes)>=2 else "insufficient"
     if screen_only:
         return {"status": "available", "observed_at": observed_at, "origin_date": origin["date"],
-                "selected": selected, "agreement": {"directions": directions, "status": verdict}}
+                "selected": selected, "agreement": {"directions": directions, "status": verdict},
+                "elliott_selection_status": selection_status}
     g=payload.get("gann")
     timing=[]
     geometry=[]
@@ -264,6 +274,6 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
                             "time_scope":"observation_only",
                             "status":status})
     return {"version":"forward-evidence-v1","status":"available","observed_at":observed_at,"origin_date":origin["date"],
-            "origin_close":close,"period":period,"scope":"conditional_hypotheses_not_calibrated_probability",
+            "origin_close":close,"period":period,"scope":"conditional_hypotheses_not_calibrated_probability","elliott_selection_status":selection_status,
             "chan":candidates[:12],"elliott":waves[:12],"gann":gs,"gann_geometry":geometry,"gann_time":timing,
             "wave_context":context,"joint_paths":joint_paths,"selected":selected,"agreement":{"directions":directions,"status":verdict}}
