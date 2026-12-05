@@ -314,10 +314,15 @@ def test_developing_impulse_retains_projection_without_direction_or_fallback():
 
     cutoff = "2025-01-06"
     payload = {"bars": [{"date":cutoff,"close":10,"high":11,"low":9}], "period":"day", "cutoff":cutoff}
-    active = [{"active_leg":"5","forecast_direction":"up","points":[{"date":cutoff}],
+    def points(days, labels, prices):
+        return [{"date": f"2025-01-{day:02}", "label": label, "price": price}
+                for day, label, price in zip(days, labels, prices, strict=True)]
+    active = [{"active_leg":"5","forecast_direction":"up","direction":"上行",
+               "points":points([1,2,3,4,6], "01234", [3,5,4,11,8]),
                "known_from":cutoff,"targets":[{"price":12}],"invalidation":8,
                "duration_reference":None,"pattern":"推动浪进行中","radius":2,"structural_boundary":8},
-              {"active_leg":"C","forecast_direction":"up","points":[{"date":cutoff}],
+              {"active_leg":"C","forecast_direction":"up","direction":"上行",
+               "points":points([2,4,6], "0AB", [7,11,8]),
                "known_from":cutoff,"targets":[{"price":13}],"invalidation":8,
                "duration_reference":None,"pattern":"平台 C 浪候选","radius":2,"structural_boundary":8}]
     result=build_forecast(payload,{"day":active},None,[],include_gann=False)
@@ -329,6 +334,17 @@ def test_developing_impulse_retains_projection_without_direction_or_fallback():
     assert build_forecast(payload,{"day":active},None,[],include_gann=False,
                           screen_only=True)["selected"]["elliott"] is None
     assert build_forecast(payload,{"day":active[1:]},None,[],include_gann=False)["selected"]["elliott"]["targets"] == [13]
+
+    # Same range, distinct internal structure: full and screen abstain.
+    alternative = {**active[1], "pattern": "锯齿 C 浪候选",
+                   "points": points([2,3,6], "0AB", [7,12,8]),
+                   "targets": [{"price":14}]}
+    for screen_only in (False, True):
+        tied = build_forecast(payload, {"day":[active[1], alternative]}, None, [],
+                              include_gann=False, screen_only=screen_only)
+        assert tied["elliott_selection_status"] == "tied"
+        assert tied["selected"]["elliott"] is None
+        assert "elliott" not in tied["agreement"]["directions"]
 
 
 def test_matched_market_outcomes_stop_at_the_split_and_at_price_basis_breaks(monkeypatch):
