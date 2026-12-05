@@ -127,11 +127,13 @@ def build_blind_pack(data, archive_sha, *, per_exchange=3):
     cutoffs = observation_dates(archive.sessions, "sample150", 2024, 2026)
     cases, charts = [], {}
     coverage, diagnostics = {}, {}
+    short_charts, short_cases = {}, []
     for exchange in ("SH", "SZ", "BJ"):
         counts = {period:0 for period in ("day","week","month")}
         sources = pack_sources(archive.instruments, selected, exchange, cutoffs)
         inspected = 0
         short = {period: 0 for period in counts}
+        short_pool = {period: {} for period in counts}
         for source in sources:
             inspected += 1
             rows, events = archive.load(source)
@@ -154,6 +156,10 @@ def build_blind_pack(data, archive_sha, *, per_exchange=3):
                     bars = prepared.chart(period).bars
                     if len(bars) < 30 or (period == "day" and bars[-1]["date"] != cutoff.isoformat()):
                         short[period] += 1
+                        # A separate diagnostic sample must never enter the
+                        # formal 30-bar coverage count or label receipt.
+                        if 12 <= len(bars) < 30 and period != "day" and len(short_pool[period]) < per_exchange:
+                            short_pool[period].setdefault(symbol, (cutoff, bars))
                         continue
                     identity = f"{symbol}:{period}:{cutoff.isoformat()}"
                     digest = sha256(json.dumps(bars, sort_keys=True, allow_nan=False).encode()).hexdigest()
@@ -166,6 +172,21 @@ def build_blind_pack(data, archive_sha, *, per_exchange=3):
                     used.add(period)
             if all(v >= per_exchange for v in counts.values()):
                 break
+        for period, found in counts.items():
+            if found >= per_exchange:
+                continue
+            for symbol, (cutoff, bars) in short_pool[period].items():
+                identity = f"{symbol}:{period}:{cutoff.isoformat()}"
+                if identity in charts:
+                    continue
+                digest = sha256(json.dumps(bars, sort_keys=True, allow_nan=False).encode()).hexdigest()
+                short_charts[identity] = {"bars": bars, "input_bars_sha256": digest,
+                                          "scope": "short_history_diagnostic_only"}
+                for theory in FIELDS:
+                    short_cases.append({"case_id": f"{identity}:{theory}", "chart_id": identity,
+                                        "symbol": symbol, "period": period, "cutoff": cutoff.isoformat(),
+                                        "theory": theory, "input_bars_sha256": digest,
+                                        "scope": "short_history_diagnostic_only"})
         coverage[exchange] = counts
         diagnostics[exchange] = {"available_sources": len(sources), "inspected_sources": inspected,
                                  "short_or_stale_prefixes": short,
@@ -175,6 +196,8 @@ def build_blind_pack(data, archive_sha, *, per_exchange=3):
             "coverage":coverage,"minimum_per_exchange_period":per_exchange,
             "selection_policy":"benchmark_core_then_lifecycle_reserve_v2",
             "coverage_diagnostics":diagnostics,
+            "supplemental_short_history":{"minimum_bars":12, "formal_minimum_bars":30,
+                                          "charts":short_charts, "cases":short_cases},
             "coverage_complete":all(v>=per_exchange for counts in coverage.values() for v in counts.values())}
 
 

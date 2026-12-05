@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/three-theory-label-pack.yml
       - backend/app/services/theory_label_review.py
+      - backend/scripts/replay_ai_structure_labels.py
   workflow_dispatch:
     inputs:
       per_exchange:
@@ -31,12 +32,13 @@ jobs:
           uv sync --extra dev --frozen
           mkdir -p /tmp/label-pack
           PYTHONPATH="$PWD" uv run --frozen python -m app.services.theory_label_review build-pack --data "$(cat /tmp/market-root)" --archive-sha c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3 --per-exchange "$COUNT" --output /tmp/label-pack/pack.json
+          PYTHONPATH="$PWD" uv run --frozen python scripts/replay_ai_structure_labels.py --pack /tmp/label-pack/pack.json --output /tmp/label-pack/ai-replay.json
           python - <<'PY'
           import json, hashlib
           from pathlib import Path
           path = Path('/tmp/label-pack/pack.json')
           pack = json.loads(path.read_bytes())
-          print(json.dumps({"coverage":pack["coverage"], "coverage_complete":pack["coverage_complete"], "coverage_diagnostics":pack.get("coverage_diagnostics"), "charts":len(pack["charts"]), "cases":len(pack["cases"]), "sha256":hashlib.sha256(path.read_bytes()).hexdigest()}, ensure_ascii=False))
+          print(json.dumps({"coverage":pack["coverage"], "coverage_complete":pack["coverage_complete"], "coverage_diagnostics":pack.get("coverage_diagnostics"), "charts":len(pack["charts"]), "cases":len(pack["cases"]), "supplemental_short_cases":len(pack["supplemental_short_history"]["cases"]), "sha256":hashlib.sha256(path.read_bytes()).hexdigest()}, ensure_ascii=False))
           if not pack["coverage_complete"]:
               raise SystemExit("真实行情覆盖未达到预先锁定的抽样规模")
           PY
