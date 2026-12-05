@@ -17,3 +17,19 @@ def test_frozen_case_rejects_changed_chart():
     bars[0]["close"] = 11
     with pytest.raises(ValueError, match="摘要"):
         freeze_labels(pack,"b"*64,a,b)
+
+
+def test_blind_pack_reserve_keeps_panel_priority_and_uses_lifecycle_not_prices():
+    from datetime import date
+    from app.services.theory_label_review import pack_sources
+
+    first, last = date(2024, 6, 28), date(2026, 9, 30)
+    instruments = {"BJ430017": [(first, last)], "BJ430047": [(first, last)],
+                   "BJ920001": [(date(2025, 1, 1), last)],
+                   "BJ920002": [(first, last)], "BJ430099": [(date(2010, 1, 1), date(2011, 1, 1))],
+                   "SH600001": [(first, last)]}
+    initial = ["BJ430047", "BJ430017", "SH600001"]
+    result = pack_sources(instruments, initial, "BJ", [first, last])
+    assert result[:2] == initial[:2]
+    assert set(result[2:]) == {"BJ920001", "BJ920002"}
+    assert pack_sources(dict(reversed(list(instruments.items()))), initial, "BJ", [first, last]) == result

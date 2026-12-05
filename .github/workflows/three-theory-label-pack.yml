@@ -4,6 +4,7 @@ on:
     branches: [feat/three-theory-analysis]
     paths:
       - .github/workflows/three-theory-label-pack.yml
+      - backend/app/services/theory_label_review.py
   workflow_dispatch:
     inputs:
       per_exchange:
@@ -35,7 +36,7 @@ jobs:
           from pathlib import Path
           path = Path('/tmp/label-pack/pack.json')
           pack = json.loads(path.read_bytes())
-          print(json.dumps({"coverage":pack["coverage"], "coverage_complete":pack["coverage_complete"], "charts":len(pack["charts"]), "cases":len(pack["cases"]), "sha256":hashlib.sha256(path.read_bytes()).hexdigest()}, ensure_ascii=False))
+          print(json.dumps({"coverage":pack["coverage"], "coverage_complete":pack["coverage_complete"], "coverage_diagnostics":pack.get("coverage_diagnostics"), "charts":len(pack["charts"]), "cases":len(pack["cases"]), "sha256":hashlib.sha256(path.read_bytes()).hexdigest()}, ensure_ascii=False))
           if not pack["coverage_complete"]:
               raise SystemExit("真实行情覆盖未达到预先锁定的抽样规模")
           PY

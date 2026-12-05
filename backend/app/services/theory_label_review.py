@@ -98,6 +98,21 @@ def check_receipt(labels_path, receipt_path, archive_sha):
     return receipt_sha
 
 
+def pack_sources(instruments, initial, exchange, cutoffs):
+    """Keep the original panel first, then exhaust lifecycle-eligible reserves.
+
+    This ordering depends on identifiers and archived lifecycle dates only,
+    never price returns or the analysis engine. It avoids treating an
+    insufficient benchmark subset as proof the exchange lacks coverage.
+    """
+    core = [s for s in initial if s.startswith(exchange)]
+    reserve = [s for s, spans in instruments.items()
+               if s.startswith(exchange) and s not in core
+               and any(a <= max(cutoffs) and b >= min(cutoffs) for a, b in spans)]
+    reserve.sort(key=lambda s: sha256(("blind-pack-reserve-v2:" + s).encode()).hexdigest())
+    return core + reserve
+
+
 def build_blind_pack(data, archive_sha, *, per_exchange=3):
     """Generate blind cases from actual archive prefixes, never model outputs."""
     from datetime import datetime, timedelta
@@ -111,10 +126,14 @@ def build_blind_pack(data, archive_sha, *, per_exchange=3):
     selected = sample_symbols(archive.instruments, 50)
     cutoffs = observation_dates(archive.sessions, "sample150", 2024, 2026)
     cases, charts = [], {}
-    coverage = {}
+    coverage, diagnostics = {}, {}
     for exchange in ("SH", "SZ", "BJ"):
         counts = {period:0 for period in ("day","week","month")}
-        for source in (s for s in selected if s.startswith(exchange)):
+        sources = pack_sources(archive.instruments, selected, exchange, cutoffs)
+        inspected = 0
+        short = {period: 0 for period in counts}
+        for source in sources:
+            inspected += 1
             rows, events = archive.load(source)
             available = {r["date"] for r in rows}
             symbol = archive_symbol(source)
@@ -134,6 +153,7 @@ def build_blind_pack(data, archive_sha, *, per_exchange=3):
                         continue
                     bars = prepared.chart(period).bars
                     if len(bars) < 30 or (period == "day" and bars[-1]["date"] != cutoff.isoformat()):
+                        short[period] += 1
                         continue
                     identity = f"{symbol}:{period}:{cutoff.isoformat()}"
                     digest = sha256(json.dumps(bars, sort_keys=True, allow_nan=False).encode()).hexdigest()
@@ -147,9 +167,14 @@ def build_blind_pack(data, archive_sha, *, per_exchange=3):
             if all(v >= per_exchange for v in counts.values()):
                 break
         coverage[exchange] = counts
+        diagnostics[exchange] = {"available_sources": len(sources), "inspected_sources": inspected,
+                                 "short_or_stale_prefixes": short,
+                                 "exhausted": inspected == len(sources)}
     return {"schema":"three-theory-blind-pack-v1","archive_sha256":archive_sha,
             "price_basis":"qfq","cases":cases,"charts":charts,
             "coverage":coverage,"minimum_per_exchange_period":per_exchange,
+            "selection_policy":"benchmark_core_then_lifecycle_reserve_v2",
+            "coverage_diagnostics":diagnostics,
             "coverage_complete":all(v>=per_exchange for counts in coverage.values() for v in counts.values())}
 
 
