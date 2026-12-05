@@ -6,11 +6,9 @@ has an observation time, actual close origin, source anchor and a replacement
 or invalidation boundary where available. No subsequent market data enters.
 """
 from datetime import date, datetime
-from itertools import pairwise
 from math import isfinite
-from statistics import median
 from app.market_time import CN_TZ
-from app.indicators.gann import frozen_swing_iqr, gann_geometry, gann_swing_indicator, price_time_squares
+from app.indicators.gann import calibrate_swing_speed, gann_geometry, gann_swing_indicator, price_time_squares
 from app.indicators.gann_original import anniversaries, price_divisions
 
 
@@ -185,16 +183,17 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
                 continue
             index,known_index=axes[p["date"]],axes[p["confirmed_at"]]
             known_turns=[row for row in turns if row["confirmed_at"]<=p["confirmed_at"] and row["date"]<=p["date"]][-7:]
-            slopes=[abs(b["price"]-a["price"])/(axes[b["date"]]-axes[a["date"]])
-                    for a,b in pairwise(known_turns) if axes[b["date"]]>axes[a["date"]] and a["price"]!=b["price"]]
-            if not slopes:
+            calibration = calibrate_swing_speed([(axes[row["date"]],row["price"]) for row in known_turns],
+                                                known_at=p["confirmed_at"])
+            if calibration is None:
                 continue
+            scale, band = calibration
             direction=1 if kind=="bottom" else -1
             if any((b["low"]<p["price"] if direction==1 else b["high"]>p["price"]) for b in [*bars[index+1:],*post_bars]):
                 continue
-            item=gann_geometry(bars,index,p["price"],direction,median(slopes),sessions,bar_only=period=="minute",
+            item=gann_geometry(bars,index,p["price"],direction,scale,sessions,bar_only=period=="minute",
                                scale_basis="median_recent_swing_speed",
-                                swing_iqr=frozen_swing_iqr(slopes, known_at=p["confirmed_at"]))
+                                swing_iqr=band)
             item["anchor"]["confirmed_at"]=p["confirmed_at"]
             pair={("low" if kind=="bottom" else "high"):{"index":index,"price":p["price"],"known_index":known_index}}
             opposite=next((row for row in reversed(known_turns) if row["kind"]!=kind),None)

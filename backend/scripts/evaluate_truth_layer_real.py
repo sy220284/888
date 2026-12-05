@@ -23,7 +23,9 @@ proportion proxy tolerance; hard rules are never trialled.
 """
 import argparse
 import json
+import os
 import sys
+from hashlib import sha256
 import time
 from bisect import bisect_left
 from datetime import date, datetime, timedelta
@@ -180,7 +182,6 @@ def main():
     samples = {name: [] for name in ("tuning", "holdout")}
     tolerance_metrics = {t: {name: truth_counters() for name in ("tuning", "holdout")}
                          for t in TOLERANCE_TRIALS}
-    gann_rng = Random(20261204)
     errors = []
     coverage = {"symbols_attempted": 0, "symbols_loaded": 0, "load_error": 0,
                 "observations_evaluated": 0, "ineligible_cutoffs": 0,
@@ -189,6 +190,8 @@ def main():
     pairs = [] if args.gann_ab else None
 
     for source in sources:
+        # Stable controls by security, regardless of shard partition/order.
+        gann_rng = Random(int.from_bytes(sha256(("20261204:"+source).encode()).digest(),"big"))
         coverage["symbols_attempted"] += 1
         symbol = archive_symbol(source)
         try:
@@ -300,7 +303,10 @@ def main():
 
     adopted = DEFAULT_TOLERANCE
     result = {
-        "schema": 2,
+        "schema": 3,
+        "commit": os.environ.get("GITHUB_SHA"),
+        "controls_seed": "sha256:20261204+archive_symbol",
+        "shifts": args.shifts,
         "panel": {"kind": "real_market_qlib_bin_archive",
                   "archive_sha256": args.archive_sha,
                   "archive_sessions": len(sessions),
@@ -322,6 +328,13 @@ def main():
         "tuning_trials": trials,
         "adopted_tolerance": adopted,
         "scope": "real market data (archived qlib_bin through 2026-12-02); day period, qfq basis only",
+    }
+    # Retain sufficient statistics and underlying observations for exact
+    # cross-shard merges. Never average shard-level rates or medians.
+    result["merge_state"] = {
+        "metrics": metrics,
+        "samples": samples,
+        "tolerance_metrics": {str(t): v for t,v in tolerance_metrics.items()},
     }
     if pairs is not None:
         evidence_file = Path(args.output + ".gann-ab.jsonl")

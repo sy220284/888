@@ -8,7 +8,6 @@ from hashlib import sha256
 from functools import cached_property, lru_cache
 from itertools import groupby, pairwise
 from math import isfinite
-from statistics import median
 from typing import Literal
 
 import polars as pl
@@ -43,7 +42,7 @@ from app.indicators.elliott_grammar import parse_wave_grammar
 from app.indicators.theory_search_budget import SearchLedger
 from app.indicators.elliott_top_down import top_down_analysis
 from app.indicators.gann import (
-    frozen_atr_fan, frozen_swing_iqr,
+    frozen_atr_fan, calibrate_swing_speed,
     gann_calendar_replay,
     gann_geometry,
     gann_swing_indicator,
@@ -314,16 +313,18 @@ def _gann(
     known = pivots[-1].confirmed_at if anchor is None else index
     anchor_inputs = confirmed_pivots(bars[:known + 1], 4)
     swings = [p for p in anchor_inputs if p.index <= index][-7:]
-    slopes = [
-        abs(b.price - a.price) / (b.index - a.index) for a, b in pairwise(swings)
-        if b.price != a.price
-    ]
-    if unit is None and not slopes:
-        return None
+    if unit is None:
+        calibration = calibrate_swing_speed([(p.index,p.price) for p in swings],
+                                            known_at=bars[known]["date"])
+        if calibration is None:
+            return None
+        scale, band = calibration
+    else:
+        scale, band = unit, None
     result = gann_geometry(bars, index, price, -1 if high else 1,
-                           unit if unit is not None else median(slopes), sessions, bar_only=period == "minute",
+                           scale, sessions, bar_only=period == "minute",
                            scale_basis="manual_price_per_bar" if unit is not None else "median_recent_swing_speed",
-                           swing_iqr=None if unit is not None else frozen_swing_iqr(slopes, known_at=bars[known]["date"]))
+                           swing_iqr=band)
     result["anchor"].update({"confirmed_at": confirmed_at, "mode": "manual" if anchor else "confirmed_pivot"})
     result["scale_mode"] = "manual" if unit is not None else "median_recent_swing"
     # Fix the pair at the selected anchor's confirmation rather than taking

@@ -4,6 +4,8 @@ from bisect import bisect_left
 from collections.abc import Callable, Sequence
 from datetime import date, timedelta
 from math import fsum, isfinite, sqrt
+from itertools import pairwise
+from statistics import median
 
 RATIOS = ((1, 8), (1, 4), (1, 3), (1, 2), (1, 1), (2, 1), (3, 1), (4, 1), (8, 1))
 ANGLES = (45, 90, 135, 180, 225, 270, 315, 360)
@@ -79,6 +81,19 @@ def frozen_swing_iqr(slopes, *, known_at):
     low, _, high = quantiles(slopes, n=4, method="inclusive")
     return {"status": "available", "known_at": known_at, "sample_size": len(slopes),
             "low": low, "high": high}
+
+
+def calibrate_swing_speed(points, *, known_at):
+    """Shared scale for ordered, causally admitted (bar index, price) points.
+
+    The calling profile owns the choice of pivots and confirmation times.
+    Only its last seven admitted anchors participate in this frozen scale.
+    """
+    slopes = [abs(pb-pa)/(ib-ia) for (ia,pa),(ib,pb) in pairwise(points[-7:])
+              if ib>ia and pb!=pa]
+    if not slopes:
+        return None
+    return median(slopes), frozen_swing_iqr(slopes, known_at=known_at)
 
 
 def gann_geometry(

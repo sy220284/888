@@ -40,3 +40,25 @@ def test_frozen_swing_band_and_evidence_family_names():
     assert len(confluence["time_hits"]) > 1
     assert confluence["families"] == ["fixed_cycle", "modern_square_of_nine"]
     assert confluence["family_count"] == 2
+
+
+def test_shared_speed_calibration_matches_independent_formula_and_frozen_anchor():
+    from itertools import pairwise
+    from statistics import median, quantiles
+    from app.indicators.gann import calibrate_swing_speed, gann_geometry
+    from datetime import date, timedelta
+
+    points = [(0,10.),(2,14.),(5,11.),(9,19.),(12,19.),(16,25.),(21,15.),(23,27.)]
+    slopes = [abs(b[1]-a[1])/(b[0]-a[0]) for a,b in pairwise(points[-7:]) if a[1]!=b[1]]
+    unit, band = calibrate_swing_speed(points,known_at="2025-01-25")
+    assert unit == median(slopes)
+    q1,_,q3=quantiles(slopes,n=4,method="inclusive")
+    assert (band["low"],band["high"],band["sample_size"]) == (q1,q3,len(slopes))
+    assert calibrate_swing_speed([(1,2.),(2,2.)],known_at="x") is None
+    assert calibrate_swing_speed([(1,2.),(2,3.)],known_at="x")[1]["status"]=="insufficient_anchors"
+    bars=[{"date":(date(2025,1,1)+timedelta(days=i)).isoformat(),"close":20.,"high":21.,"low":19.}
+          for i in range(50)]
+    short=gann_geometry(bars[:25],23,27.,-1,unit,scale_basis="median_recent_swing_speed",swing_iqr=band)
+    extended=gann_geometry(bars,23,27.,-1,unit,scale_basis="median_recent_swing_speed",swing_iqr=band)
+    assert short["fan_calibration"] == extended["fan_calibration"]
+    assert [(r["slope_low"],r["slope_high"]) for r in short["fan"]] == [(r["slope_low"],r["slope_high"]) for r in extended["fan"]]
