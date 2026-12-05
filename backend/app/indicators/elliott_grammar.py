@@ -569,7 +569,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     prices = tuple(units(p) for p in exact_prices)
     bar_indices = tuple(p.index for p in pivots)
     exhausted=False
-    graph = proof_graph if proof_graph is not None and proof_graph.bars is bars else None
+    graph = proof_graph if len(pivots) >= 4 and proof_graph is not None and proof_graph.bars is bars else None
     frames = []
     # The proof depends on pivot metadata, exact interval extrema, relative
     # elapsed bars and parser options. Absolute window indices are output
@@ -577,8 +577,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     # an intermediate pivot may lie inside a larger hard-rule interval.
     lattice = tuple((date_label(bars[p.index]["date"]), p.price, p.high,
                      date_label(bars[p.confirmed_at]["date"]),
-                     units(_exact_price(bars[p.index]["low"])),
-                     units(_exact_price(bars[p.index]["high"])))
+                     str(bars[p.index]["low"]), str(bars[p.index]["high"]))
                     for p in pivots) if graph is not None else ()
     @lru_cache(maxsize=8192)
     def own_score(kind, indices, subtype, child_families):
