@@ -340,7 +340,8 @@ it('draws the selected wider wave range without giving it a prediction', async (
     date: `2026-11-${i + 13}`, open: 10, high: 14 + i, low: 6 + i, close: 10,
   }))
   const payload: TheoryResult = { ...response, bars, elliott_coarse_ranges: [{
-    family: 'Z', start: 0, end: 6, paths: [{ up: true, at: [[0,1], [2,3], [4,5], [6,7]], skipped: 2 }],
+    family: 'Z', start: 0, end: 6, paths: [{ up: true, at: [[0,1], [2,3], [4,5], [6,7]], skipped: 2 },
+      { up: true, at: [[0,1], [2,3], [4,5], [6,7]], skipped: 0 }],
   }] }
   fetchTheories.mockResolvedValue(payload)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -358,6 +359,9 @@ it('draws the selected wider wave range without giving it a prediction', async (
     expect(plot).toHaveBeenLastCalledWith(['price','volume','waves'])
     const last = plotProps.mock.calls.at(-1)![0] as { series: { id: string; data: { time: string; value: number }[] }[] }
     expect(last.series.find(s => s.id === 'waves')?.data.map(p => p.value)).toEqual([6,16,10,20])
+    await act(async () => button('画备选 2').click())
+    expect(host.textContent).toContain('已核对相邻确认拐点及其间 K 线，只画形态，子浪待确认')
+    expect(host.textContent).not.toContain('已核对跨过的 0 个小拐点')
   } finally {
     await act(async () => root.unmount())
     client.clear()

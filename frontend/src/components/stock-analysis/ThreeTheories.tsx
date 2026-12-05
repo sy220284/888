@@ -282,7 +282,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
     const labels = rangeGroup.family === 'I' ? ['0', '1', '2', '3', '4', '5'] : ['0', 'A', 'B', 'C']
     return {
       pattern: rangeGroup.family === 'I' ? '五浪推动' : '锯齿调整', direction: up ? '上行' : '下行',
-      status: '跨小拐点 · 细分待确认', recognition_scope: 'coarse_geometry_only',
+      status: rangeVariant.skipped ? '跨小拐点 · 细分待确认' : '细粒度 · 细分待确认', recognition_scope: 'coarse_geometry_only',
       skipped_pivots: rangeVariant.skipped,
       as_of: data.bars[Math.max(...at.map(([, known]) => known))].date,
       degree: { bars: rangeGroup.end - rangeGroup.start, pivot_radius: Math.max(...at.map(([idx, known]) => known - idx)) },
@@ -996,7 +996,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
               {data.elliott_top_down.links.map(link => <p key={link.child}>{periods[link.parent]} {link.context.parent_leg} 浪 → {periods[link.child]} · {({ consistent: '一致', tension: '存在冲突', contradiction: '方向或时间不符' } as Record<string, string>)[link.verdict]} · {link.reason} · {link.survivors} 个候选</p>)}
             </details>}
             {!!coarseRanges.length && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs">
-              <summary className="cursor-pointer font-medium">按起止区间查看跨小拐点备选</summary>
+              <summary className="cursor-pointer font-medium">按起止区间查看跨小拐点备选（含细粒度）</summary>
               <label className={labelClass}>区间
                 <select className={inputClass} value={activeRange?.group ?? 0}
                   onChange={e => setRangePicker({ key: rangeKey, group: Number(e.target.value), variant: null })}>
@@ -1008,19 +1008,19 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
               {rangeGroup?.paths.map((variant, i) => <button type="button" className={buttonClass} key={i}
                 aria-pressed={activeRange?.variant === i}
                 onClick={() => setRangePicker({ key: rangeKey, group: activeRange?.group ?? 0, variant: i })}>
-                画备选 {i + 1} · 跳过 {variant.skipped} 个小拐点
+                画备选 {i + 1} · {variant.skipped ? `跳过 ${variant.skipped} 个小拐点` : '细粒度相邻拐点'}
               </button>)}
             </details>}
             {wave ? <>
               <div className="flex flex-wrap gap-2" aria-label="浪型方案">
                 {waves.map((item, i) => <button key={i} type="button" aria-pressed={!rangeWave && i === scenario} onClick={() => setScenario(i)}
                   className={`space-y-0.5 rounded-md border p-2.5 text-left text-xs ${!rangeWave && i === scenario ? 'border-violet-400/60 bg-violet-400/10' : 'border-border/60 text-muted'}`}>
-                  <span className="block font-medium text-foreground">{item.recognition_scope ? '跨小拐点备选' : i === 0 ? '排序首选' : `备选 ${i}`}</span>
+                  <span className="block font-medium text-foreground">{item.recognition_scope ? (item.skipped_pivots ? '跨小拐点备选' : '细粒度备选') : i === 0 ? '排序首选' : `备选 ${i}`}</span>
                   <span className="block">{item.pattern}</span>
                   <span className="block">{item.direction} · {item.status}{item.guidelines?.score != null ? ` · 排序分 ${(item.guidelines.score * 100).toFixed(1)}（非概率）` : ''}</span>
                 </button>)}
               </div>
-              <p className="text-xs text-muted">{wave.recognition_scope ? `已核对跨过的 ${wave.skipped_pivots ?? 0} 个小拐点及其间 K 线，只画形态，子浪待确认。` : "排序首选紫色实线，备选情景灰色虚线同图对照；组内治理见证据页。"}</p>
+              <p className="text-xs text-muted">{wave.recognition_scope ? (wave.skipped_pivots ? `已核对跨过的 ${wave.skipped_pivots} 个小拐点及其间 K 线，只画形态，子浪待确认。` : "已核对相邻确认拐点及其间 K 线，只画形态，子浪待确认。") : "排序首选紫色实线，备选情景灰色虚线同图对照；组内治理见证据页。"}</p>
               {wave.radius_stability && <p className="text-xs text-muted">相邻拐点尺度 · {
                 wave.radius_stability.status==='stable'?'端点一致':
                 wave.radius_stability.status==='param_sensitive'?'对尺度敏感':'等待确认或搜索未测完'}</p>}

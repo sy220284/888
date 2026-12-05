@@ -138,8 +138,12 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII)
                             return
                 return
             indices = reverse[::-1]
-            # Don't re-label an adjacent path already seen by this lane.
-            if all(b - a == 1 for a, b in pairwise(indices)):
+            # The ordinary adjacent recognizer runs radii 2/4/8/16 only.
+            # Radius 1 is an independent fine-scale geometry lane: excluding
+            # its adjacent paths creates a real coverage hole (notably for
+            # short monthly histories) even with every pivot confirmed.
+            # The same exact OHLC envelope/hard-rule gate still applies.
+            if radius != 1 and all(b - a == 1 for a, b in pairwise(indices)):
                 return
             path = [pivots[i] for i in indices]
             prices = [p.price for p in path]
@@ -206,7 +210,8 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII)
     candidates = []
     for (kind, _), (path, radii, penalty, skipped) in (first + rest)[:DISPLAY_LIMIT]:
         item = _record(path, SHAPES[kind], bars, radii[0])
-        item.update(status="跨小拐点 · 细分待确认", wave_degree=describe_degree(period),
+        item.update(status="跨小拐点 · 细分待确认" if skipped else "细粒度 · 细分待确认",
+                    wave_degree=describe_degree(period),
                     subdivision=[], recognition_scope="coarse_geometry_only",
                     skipped_pivots=skipped, confirmation_radii=radii, scale_penalty=penalty)
         candidates.append(item)

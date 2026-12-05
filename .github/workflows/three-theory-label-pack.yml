@@ -6,6 +6,7 @@ on:
       - .github/workflows/three-theory-label-pack.yml
       - backend/app/services/theory_label_review.py
       - backend/scripts/replay_ai_structure_labels.py
+      - backend/app/indicators/elliott_coarse.py
   workflow_dispatch:
     inputs:
       per_exchange:

@@ -130,3 +130,20 @@ def test_supplemental_short_history_is_diagnostic_and_preserves_all_nine_labels(
             for i,j in pairwise(idx):
                 if j-i < 4:
                     assert not any(i in merged[p.start_index].elements and j in merged[p.end_index].elements for p in pens)
+
+
+def test_real_short_monthly_radius_one_adjacent_path_has_a_recognition_lane():
+    from app.indicators.elliott_coarse import coarse_wave_recognition
+    data = json.loads((Path(__file__).parent / "fixtures" / "theory_manual" / "ai_short_market_review.json").read_text())
+    row = next(r for r in data["reviews"] if r["case_id"] == "430090.BJ:month:2025-09-30:elliott")
+    bars = data["charts"]["430090.BJ:month:2025-09-30"]["bars"]
+    target = ("Z", tuple(e["date"] for e in row["endpoints"]))
+    terminal = row["endpoints"][-1]["index"]
+    assert target not in coarse_wave_recognition(bars[:terminal+1], period="month", diagnostic=True)["paths"]
+    result = coarse_wave_recognition(bars, period="month", diagnostic=True)
+    assert target in result["paths"]
+    displayed = next(w for w in result["candidates"]
+                     if tuple(p["date"] for p in w["points"]) == target[1])
+    assert displayed["skipped_pivots"] == 0
+    assert displayed["status"] == "细粒度 · 细分待确认"
+    assert displayed["recognition_scope"] == "coarse_geometry_only" and not displayed["targets"]
