@@ -50,7 +50,11 @@ def source_identity(repo,asset,cutoff,basis):
             return str(path),None
         return str(path),st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_dev,st.st_ino
     from app.services.screener_work import digest
-    return digest((code_version(),daily_health.revision(root,asset),tuple(identity(p) for p in [*sorted(files),*other])))
+    # date_partition_files already checked each non-symlink file and obtained
+    # its complete revision identity. Do not stat every partition a second time.
+    daily = tuple((str(path), size, mtime, ctime, dev, ino)
+                  for path, (dev, ino, size, mtime, ctime) in sorted(files.items()))
+    return digest((code_version(),daily_health.revision(root,asset), daily + tuple(identity(p) for p in other)))
 
 
 class ScreenSnapshotError(ValueError):

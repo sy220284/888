@@ -468,3 +468,57 @@ def test_chan_selection_core_matches_full_and_skips_display_only_algorithms(monk
     for name in ("dif","dea","hist"):
         np.testing.assert_array_equal(getattr(selection,name),getattr(full,name))
     assert tail_state(selection) == tail_state(full)
+
+
+def test_partition_manifest_reuses_fresh_file_identity_and_preserves_screen_version(tmp_path):
+    from types import SimpleNamespace
+    from app.services import theory_screener as screen, daily_health
+    from app.services.screener_work import digest
+    from tivelo_data.legacy.repository_files import date_partition_files
+    from app.services.daily_trade_status import _path as status_path
+
+    root = tmp_path
+    days = (date(2024,1,2), date(2024,1,3), date(2024,1,4))
+    for day in days:
+        folder = root/"kline_daily"/f"date={day.isoformat()}"
+        folder.mkdir(parents=True)
+        (folder/"part.parquet").write_bytes(b"source")
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=root))
+    cutoff = days[1]
+    files = date_partition_files(root/"kline_daily",days[0],cutoff)
+    assert len(files)==2
+    def old_identity(p):
+        if not p.exists():
+            return str(p),None
+        st=p.stat()
+        return str(p),st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_dev,st.st_ino
+    expected = digest((screen.code_version(),daily_health.revision(root,"stock"),
+                       tuple(old_identity(p) for p in [*sorted(files),status_path(root)])))
+    assert screen.source_identity(repo,"stock",cutoff,"raw")==expected
+    changed=next(iter(files))
+    changed.write_bytes(b"revised content")
+    assert screen.source_identity(repo,"stock",cutoff,"raw")!=expected
+
+
+def test_partition_manifest_rejects_symlink_partitions_and_files(tmp_path):
+    from tivelo_data.legacy.repository_files import date_partition_files
+    from tivelo_contracts.errors import TiveloError
+
+    table=tmp_path/"table"
+    table.mkdir()
+    target=tmp_path/"other"
+    target.mkdir()
+    (target/"part.parquet").write_bytes(b"source")
+    partition=table/"date=2024-01-02"
+    try:
+        partition.symlink_to(target,target_is_directory=True)
+    except OSError:
+        pytest.skip("symlink permission unavailable")
+    day=date(2024,1,2)
+    with pytest.raises(TiveloError):
+        date_partition_files(table,day,day)
+    partition.unlink()
+    partition.mkdir()
+    (partition/"part.parquet").symlink_to(target/"part.parquet")
+    with pytest.raises(TiveloError):
+        date_partition_files(table,day,day)
