@@ -26,7 +26,7 @@ from app.indicators.chan_strokes import BiStandard
 from app.indicators.gann_original import calibrated_chart_cell, calibrated_chart_price, fit_chart_grid, format_grid_price
 from app.indicators.levels import compute_levels, summarize_levels
 from app.market_time import cn_now, cn_today
-from app.services import stock_reports, theory_overview, theory_screener
+from app.services import stock_reports, theory_forward_ledger, theory_overview, theory_screener
 from app.services.ndjson_heartbeat import with_heartbeat
 from app.services.stock_analyzer import analyze_stock_stream
 from app.services.three_theories import (
@@ -226,6 +226,15 @@ class TheoryOverviewBatchRequest(BaseModel):
     symbols: list[Annotated[str, Field(pattern=r"^[0-9]{6}\.(SH|SZ|BJ)$")]] = Field(
         ..., min_length=1, max_length=theory_overview.MAX_SYMBOLS)
     as_of: date | None = None
+
+
+@router.get("/theories/forward-ledger")
+def get_theories_forward_ledger(request: Request):
+    """F1 前向账本计数: 已登记样本与各 horizon 已回填数, 均为描述性计数。
+
+    账本文件不存在 (尚未有收盘快照登记) 时返回零值, 不报错。
+    """
+    return theory_forward_ledger.summary(request.app.state.repo)
 
 
 @router.post("/theories/overview-batch")

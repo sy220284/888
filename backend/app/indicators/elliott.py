@@ -402,7 +402,7 @@ def _record(points: Sequence[Pivot], shape: Shape, bars: Sequence[dict], radius:
     score = 2 * end / len(bars) + magnitude / scale + (0 if shape.developing else 0.25)
     return {
         "pattern": shape.name, "radius": radius, "status": "形成中" if shape.developing else "价格形态候选",
-        "degree": {"bars": end - start, "pivot_radius": radius},
+        "span": {"bars": end - start, "pivot_radius": radius},
         "direction": "上行" if points[1].high else "下行",
         "as_of": bars[confirmation]["date"], "score": round(score, 6),
         "invalidation": invalid, "targets": targets,
@@ -666,8 +666,9 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
             record["pattern"], points, [p["label"] for p in record["points"]], bars,
             record["radius"] // 2, fine_by_radius, budget=budget, memo=subdivision_memo,
         )
-        # Relative wave degree (framework 5.2): the legacy "degree" field
-        # above is span metadata, so the degree lives under its own key.
+        # Relative wave degree (framework 5.2): the "span" field above is
+        # span metadata (bars / pivot radius), so the degree lives under
+        # its own key and the two can no longer be confused.
         record["wave_degree"] = describe_degree(period)
         for row in record["subdivision"]:
             row["wave_degree"] = describe_degree(period, 1)

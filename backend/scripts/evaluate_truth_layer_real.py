@@ -48,6 +48,7 @@ from app.services.theory_truth_metrics import (
     evaluate_elliott_ranks,
     evaluate_gann_time_windows,
     forward_excursion,
+    main_table_fdr,
     sample_medians,
     significant_swing_events,
     truth_counters,
@@ -346,6 +347,11 @@ def main():
                 stream.write(json.dumps(row, ensure_ascii=False) + "\n")
         result["gann_ab"] = {"scope":"directional_research_h5_same_denominator", "events":len(pairs),
                              "by_cell":summarize_evidence_pairs(pairs) if args.shards==1 else None}
+    # FDR belongs on the merged tables, not on one shard: a sharded run
+    # leaves it to merge_truth_layer_real.py.
+    if args.shards == 1:
+        result["truth_fdr"] = main_table_fdr(
+            {name: result["segments"][name]["rates"] for name in ("tuning", "holdout")})
     Path(args.output).write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps({"evaluated": coverage["observations_evaluated"],
                       "errors": len(errors), "adopted_tolerance": adopted,

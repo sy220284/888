@@ -455,6 +455,7 @@ export interface TheoryForecastCandidate {
   targets: number[]
   invalidation: number | null
   scope: string
+  trigger?: { date: string; price: number | null } | null
   duration_reference: { basis: string; elapsed_closed_bars: number; min_remaining_bars: number; max_remaining_bars: number } | null
   pattern?: string
   radius?: number
@@ -469,6 +470,7 @@ export interface TheoryForecast {
   origin_date: string
   origin_close: number
   period: TheoryPeriod
+  elliott_selection_status?: 'primary' | 'tied' | 'unavailable'
   chan: TheoryForecastCandidate[]
   elliott: TheoryForecastCandidate[]
   gann: TheoryForecastCandidate[]
@@ -488,6 +490,12 @@ export interface TheoryOverviewItem {
   as_of: string | null
   latest_bar: string | null
   error?: string
+}
+export interface ForwardLedgerSummary {
+  registered: number
+  pending: number
+  resolved: { h5: number; h10: number; h20: number }
+  hits: { h5: number; h10: number; h20: number }
 }
 export interface TheoryResult {
   chart_reused?: boolean
@@ -516,6 +524,13 @@ export interface TheoryResult {
     sell_points: { dt: string; type: number; price: number; basis: string }[]
     trend_bc: unknown[]
     pan_bc: unknown[]
+    divergence?: {
+      verdict: string
+      primary: { calibre: string; verdict: string; level: string | null; evaluated: number; divergent: number; directions: string[] }
+      corroboration: { calibre: string; verdict: string; directions: string[]; count: number; agrees: boolean | null }[]
+      corroboration_count: number
+      corroboration_total: number
+    } | null
     quasi_points?: { kind: string; status: 'candidate'; scope: string; center_index: number; leave_start_dt: string; leave_end_dt: string; leave_end_price: number; missing: string }[]
     center_expansions?: { prev_index: number; index: number; relation: string; status: string; expanded: { zd: number; zg: number; gg: number; dd: number; start_dt: string; end_dt: string } | null }[]
     auxiliary?: {
@@ -556,7 +571,7 @@ export interface TheoryResult {
     recognition_scope?: "coarse_geometry_only"; skipped_pivots?: number
     radius_stability?: {status:"stable"|"param_sensitive"|"untested"; neighbors: Record<string,string>; scope:string}
     pattern: string; direction: string; status: string; as_of: string
-    degree: { bars: number; pivot_radius: number }; points: TheoryPoint[]
+    span: { bars: number; pivot_radius: number }; points: TheoryPoint[]
     invalidation: number | null; active_leg: string | null; targets: { ratio: number; price: number }[]
     subdivision: WaveSubdivision[]
     extension_leg?: number | null
@@ -5276,6 +5291,8 @@ export const api = {
     request<{ items: TheoryOverviewItem[] }>('/api/stock-analysis/theories/overview-batch', {
       method: 'POST', body: JSON.stringify({ symbols, as_of: asOf }), quiet: true,
     }),
+  getForwardLedger: () =>
+    request<ForwardLedgerSummary>('/api/stock-analysis/theories/forward-ledger', { quiet: true }),
   stockAnalysisLevels: (symbol: string, days = 120, includeInput = false) =>
     request<StockLevels>(`/api/stock-analysis/levels?symbol=${encodeURIComponent(symbol)}&days=${days}${includeInput ? '&include_input=true' : ''}`),
 

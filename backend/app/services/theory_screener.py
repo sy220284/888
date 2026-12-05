@@ -1,4 +1,6 @@
 """Closed-session market screening using the same production theory service."""
+import logging
+import sqlite3
 from datetime import date,timedelta
 from pathlib import Path
 from typing import Literal
@@ -12,6 +14,8 @@ from app.services.daily_trade_status import _path as status_path
 from app.services.engine_jobs.theory_index import direction_value, strategy_evidence_grade
 from app.services.shared_work import WorkBusyError
 from app.services.theory_batch import analyze_market,CHUNK_SIZE
+from app.services.theory_forward_ledger import backfill as backfill_forward_ledger
+from app.services.theory_forward_ledger import register_points as register_forward_ledger_points
 from app.services.theory_structure_store import code_version
 from app.services.today_research import closed_through
 from app.services.three_theories import theory_response_section
@@ -224,6 +228,12 @@ def submit(repo,request,on_submit, *, bypass_snapshot=False):
                 record_error(symbol, str(exc))
             else:
                 admit(symbol)["rows"].append(row)
+                # Forward ledger: register newly confirmed F1 points from
+                # this snapshot.  A ledger failure must never fail a scan.
+                try:
+                    register_forward_ledger_points(repo, symbol, payload, cutoff)
+                except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+                    logging.getLogger(__name__).warning("前向账本登记失败 (%s): %s", symbol, exc)
         if handle.cancel_requested():
             handle.fail("扫描已取消", status_code=409)
             return
@@ -240,6 +250,12 @@ def submit(repo,request,on_submit, *, bypass_snapshot=False):
                 "errors": {symbol: error for chunk in staged.values() for symbol, error in chunk["errors"].items()},
                 "total": total, "processed": total, "absent": [], "done": True, "complete": True, "error": None,
             }, validate=verify_source)
+            # Forward ledger: resolve matured h5/h10/h20 horizons once the
+            # verified close snapshot is durable.  Never fail publication.
+            try:
+                backfill_forward_ledger(repo, cutoff)
+            except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+                logging.getLogger(__name__).warning("前向账本回填失败: %s", exc)
         has_errors = any(chunk["errors"] for chunk in staged.values())
         has_rows = any(chunk["rows"] for chunk in staged.values())
         if request.symbols is None and not has_errors:

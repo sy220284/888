@@ -43,6 +43,29 @@ export function moveKindName(kind: string): string {
   return moveKindNames[kind] ?? kind
 }
 
+// 预测候选的证据等级（scope）：分数与等级都不是概率。
+const forecastScopeNames: Record<string, string> = {
+  continuation_proxy: '延续参考', structure_watch: '仅观察', active_conditional: '进行中条件',
+  trend_state_proxy: '趋势状态参考', geometry_level_only: '几何参考', observed_pen_candidate: '笔级候选',
+}
+export function forecastScopeName(scope: string): string {
+  if (scope.startsWith('conditional_f1_')) return `F1 条件确认（${scope.slice('conditional_f1_'.length)}）`
+  return forecastScopeNames[scope] ?? scope
+}
+
+// 江恩时间窗家族：固定周期 / 时价方正 / 周年。
+export function gannTimeFamily(method: string): 'fixed_cycle' | 'price_time' | 'anniversary' {
+  if (method.startsWith('price_time_')) return 'price_time'
+  if (method.startsWith('anniversary_')) return 'anniversary'
+  return 'fixed_cycle'
+}
+const gannTimeFamilyNames: Record<string, string> = {
+  fixed_cycle: '固定周期', price_time: '时价方正', anniversary: '周年',
+}
+export function gannTimeFamilyName(family: string): string {
+  return gannTimeFamilyNames[family] ?? family
+}
+
 // 三理论预测方法的展示名（缠论递归点、波浪进行中浪、江恩时间/方正）。
 const forecastMethodNames: Record<string, string> = {
   f1_first_points: '递归一类点候选', f1_second_points: '递归二类点候选', f1_third_points: '递归三类点候选',
@@ -137,6 +160,15 @@ export function waveDegreeLabel(index: number | null | undefined, label: string)
     return corrective.replace(base, base === 'a' ? label.toLowerCase() : label)
   }
   return label
+}
+
+// 波浪主选治理状态：平票弃权（tied）与证据不足（unavailable）是两种
+// 不同的无主选原因，展示时必须区分。
+const elliottSelectionStatusNames: Record<string, string> = {
+  primary: '治理主选已定', tied: '平票弃权', unavailable: '暂无主选',
+}
+export function elliottSelectionStatusName(status: string): string {
+  return elliottSelectionStatusNames[status] ?? status
 }
 
 // 软指引评分分量名。
@@ -278,6 +310,21 @@ const chanPointKindNames: Record<string, string> = {
 }
 export function chanPointKindName(kind: string): string {
   return chanPointKindNames[kind] ?? kind
+}
+
+// 背驰主判定与佐证口径：主判定为 F1 分区 MACD 面积口径，其余三套只作佐证。
+const chanDivergenceVerdictNames: Record<string, string> = {
+  divergence: '背驰', no_divergence: '无背驰', insufficient_evidence: '证据不足',
+}
+export function chanDivergenceVerdictName(verdict: string): string {
+  return chanDivergenceVerdictNames[verdict] ?? verdict
+}
+const chanDivergenceCalibreNames: Record<string, string> = {
+  f1_partition_macd_area: 'F1 分区 MACD 面积', macd_area: 'MACD 面积',
+  ma_area: '均线面积', unit_travel_proxy: '单元行程代理',
+}
+export function chanDivergenceCalibreName(calibre: string): string {
+  return chanDivergenceCalibreNames[calibre] ?? calibre
 }
 
 // 级别代码 L1/L2… 展示为第 N 级。

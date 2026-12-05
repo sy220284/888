@@ -24,6 +24,12 @@ def test_merge_uses_sufficient_statistics_not_average_of_rates():
     assert result["coverage"]["observations_evaluated"]==4
     assert result["segments"]["holdout"]["rates"]["elliott_rank_primary"]["target_first_rate"]==1/3
     assert result["gann_ab"]["events"]==0 and rows==[]
+    # The merged tables carry BH-FDR q values, computed on the merged
+    # counters (one cell here: 1/1 resolved target-first, q 0.5).
+    assert result["truth_fdr"]["threshold"]==0.05
+    assert [c["cell"] for c in result["truth_fdr"]["cells"]]==["holdout/elliott_rank_primary"]
+    assert result["truth_fdr"]["cells"][0]["q_value"]==pytest.approx(0.5)
+    assert result["truth_fdr"]["cells"][0]["passes"] is False
 
 
 @pytest.mark.parametrize("field",["commit","cutoffs","symbols","coverage"])

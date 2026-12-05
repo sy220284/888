@@ -44,7 +44,7 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
                 "observed_at":observed_at,"origin_date":origin["date"],"origin_close":close,"period":period,
                 "chan":[],"elliott":[],"gann":[],"gann_geometry":[],"gann_time":[],
                 "selected":{"chan":None,"elliott":None,"gann":None},"agreement":{"directions":{},"status":"insufficient"}}
-    def result(source,method,direction,anchor,known,*,targets=(),invalidation=None,scope="conditional",duration=None):
+    def result(source,method,direction,anchor,known,*,targets=(),invalidation=None,scope="conditional",duration=None,trigger=None):
         if direction not in ("up","down") or not anchor or not known or not moment(anchor) <= moment(known) <= observed:
             return None
         d=1 if direction=="up" else -1
@@ -53,7 +53,8 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
             return None
         return {"source":source,"method":method,"direction":direction,"anchor_date":anchor,
                 "evidence_known_at":known,"observed_at":observed_at,"origin_close":close,
-                "targets":clean,"invalidation":invalidation,"scope":scope,"duration_reference":duration}
+                "targets":clean,"invalidation":invalidation,"scope":scope,"duration_reference":duration,
+                "trigger":trigger}
     chan=payload.get("chan") or {}
     candidates=[]
     # Strict F1 ancestry point chains have actual confirmation timestamps;
@@ -81,7 +82,8 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
                 if not still_valid(direction,point["dt"],point["price"]):
                     continue
                 candidate=result("chan","f1_"+kind,direction,str(point["dt"]),str(known),
-                                 invalidation=point["price"],scope="conditional_f1_"+str(level["level"]))
+                                 invalidation=point["price"],scope="conditional_f1_"+str(level["level"]),
+                                 trigger={"date":str(known),"price":point["price"]})
                 if candidate:
                     candidates.append(candidate)
     # Ordinary pen points have no independent first-confirmation ledger.
@@ -90,7 +92,8 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
         for point in chan.get(key,[]):
             if moment(point["dt"])>=earliest and still_valid(direction,point["dt"],point["price"]):
                 candidate=result("chan","pen_point_"+str(point["type"]),direction,str(point["dt"]),observed_at,
-                                 invalidation=point["price"],scope="observed_pen_candidate")
+                                 invalidation=point["price"],scope="observed_pen_candidate",
+                                 trigger={"date":observed_at,"price":point["price"]})
                 if candidate:
                     candidates.append(candidate)
     candidates.sort(key=lambda r:(r["scope"].startswith("conditional_f1"),moment(r["evidence_known_at"]),moment(r["anchor_date"])),reverse=True)
@@ -115,7 +118,8 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
         item = active[index]
         candidate=result("elliott","active_"+item["active_leg"],item["forecast_direction"],item["points"][-1]["date"],
                          item["known_from"],targets=[x["price"] for x in item["targets"]],invalidation=item["invalidation"],
-                         scope="active_conditional",duration=item["duration_reference"])
+                         scope="active_conditional",duration=item["duration_reference"],
+                         trigger={"date":item["known_from"],"price":item["points"][-1]["price"]})
         if candidate and candidate["targets"]:
             wave={**candidate,"pattern":item["pattern"],"radius":item["radius"],
                           "points":item["points"],"structural_boundary":item["structural_boundary"]}
@@ -155,14 +159,16 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
             if state=="structural_break_direction":
                 event=next((b for b in reversed(indicator["breaks"]) if b["direction"]==direction),None)
                 known=event["date"] if event else None
+                trigger={"date":event["date"],"price":event["level"]} if event else None
             else:
                 known=indicator["direction_known_at"]
+                trigger={"date":known,"price":last_turn["price"]} if known else None
             # The protection anchor may be newer than the original state event.
             # Publish the first time the *complete* candidate was observable.
             if known and opposite and moment(opposite["confirmed_at"]) > moment(known):
                 known=opposite["confirmed_at"]
             item=result("gann",name+"_"+state,direction,(opposite or last_turn)["date"],known,
-                        invalidation=invalid,scope="trend_state_proxy")
+                        invalidation=invalid,scope="trend_state_proxy",trigger=trigger)
             if item:
                 gs.append(item)
     # Do not manufacture agreement by converting level-only geometry to a

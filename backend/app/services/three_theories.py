@@ -58,6 +58,7 @@ from app.services.theory_minute import read_minutes
 from app.services.theory_rulebook import rulebook_provenance
 from app.services.shared_work import SharedWork
 from app.services.theory_checkpoints import daily_f1_checkpoint, cached_gann_swing, wave_proof_checkpoint
+from app.services.theory_forward_ledger import extract_f1_points
 from app.services.theory_structure_store import cached_structure, code_version, read_structure
 from app.repository import RawDailyUnavailable
 from app.polars_guard import guarded_collect
@@ -766,8 +767,10 @@ def _calculate_chan(repo, symbol, period, end, bi_standard, price_basis, prepare
                   "last_observed_at": f1_inputs[-1]["dt"].isoformat(),
                   "origin_limit": origin_limit, "calendar_prefix_unverified": f1_coverage["calendar_prefix_unverified"]}
     if not screen_only:
+        from app.indicators.chan_divergence import divergence_summary
         from app.indicators.chan_early_warning import early_warning
         from app.indicators.chan_origin_review import review_origins
+        chan["divergence"] = divergence_summary(chan)
         chan["early_warning"]=early_warning(inputs,chan_result,[row.get("volume") for row in rows])
         if not f1.get("levels") and f1.get("segments"):
             chan["f1"]["origin_review"]=review_origins(f1["segments"],f1_inputs)
@@ -1083,4 +1086,8 @@ def _screen_projection(payload):
     return {**{k:payload[k] for k in ("symbol","period","cutoff","latest_bar","daily_coverage","provenance")},
             "overview":{k:summary["overview"][k] for k in ("f1_count","elliott_count","cross_status","adjacent_status")},
             "section":"screen",
+            # Newly confirmed F1 points only: the close-snapshot job
+            # registers them into the forward ledger.  The full F1 chain
+            # stays out of the projection.
+            "f1_points":extract_f1_points(payload),
             "forecast":{k:forecast[k] for k in ("status","observed_at","origin_date","selected","agreement") if k in forecast}}

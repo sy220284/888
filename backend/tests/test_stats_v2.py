@@ -13,11 +13,14 @@ import pytest
 from app.backtest.stats_v2 import (
     _normal_ppf,
     bh_fdr_qvalues,
+    binomial_sf,
     deflated_sharpe_psr,
     expected_max_sharpe,
     naive_t,
     newey_west_t,
+    normal_one_sided_p,
     normal_two_sided_p,
+    two_proportion_one_sided_p,
 )
 
 
@@ -108,3 +111,45 @@ def test_deflated_sharpe_psr() -> None:
     deflated = deflated_sharpe_psr(0.1, 2500, 0.0, 3.0, expected_max_sharpe=0.08)
     assert deflated < probability
     assert deflated_sharpe_psr(0.1, 3) is None  # 样本不足
+
+
+def test_binomial_sf_matches_direct_sum() -> None:
+    # Independent second implementation: explicit summation.
+    from math import comb
+
+    def direct(k: int, n: int, p0: float) -> float:
+        return sum(comb(n, i) * p0 ** i * (1 - p0) ** (n - i) for i in range(k, n + 1))
+
+    for k, n, p0 in ((15, 30, 0.5), (16, 36, 0.5), (0, 10, 0.3),
+                     (10, 10, 0.5), (3, 7, 0.2), (1, 5, 0.9)):
+        assert binomial_sf(k, n, p0) == pytest.approx(direct(k, n, p0), abs=1e-12)
+    assert binomial_sf(15, 30, 0.5) == pytest.approx(0.5722322240, abs=1e-9)
+    assert binomial_sf(0, 10, 0.3) == pytest.approx(1.0)
+    assert binomial_sf(10, 10, 0.5) == pytest.approx(0.0009765625)
+    assert binomial_sf(3, 0, 0.5) is None
+    assert binomial_sf(3, 5, 0.0) is None
+    assert binomial_sf(3, 5, 1.0) is None
+
+
+def test_binomial_sf_large_n_matches_normal_approximation() -> None:
+    # Gann-scale cell: exact value must sit near the normal approximation.
+    p = binomial_sf(15913, 16338, 0.9740545)
+    assert p is not None
+    z = (15913 - 0.5 - 16338 * 0.9740545) / math.sqrt(16338 * 0.9740545 * (1 - 0.9740545))
+    assert p == pytest.approx(normal_one_sided_p(z), abs=0.005)
+    # A clear effect is tiny, a null effect is ~0.5.
+    assert binomial_sf(15913, 16338, 0.90) < 1e-9
+
+
+def test_two_proportion_governance_discrimination() -> None:
+    # Real archived counts: tuning primary 396/802 vs co-leader 784/1969.
+    p = two_proportion_one_sided_p(396, 802, 784, 1969)
+    assert p is not None
+    assert p == pytest.approx(1.964e-06, rel=0.01)
+    # Symmetric split is exactly chance.
+    assert two_proportion_one_sided_p(50, 100, 50, 100) == pytest.approx(0.5)
+    # Reversed direction is a large p value, not a small one.
+    assert two_proportion_one_sided_p(784, 1969, 396, 802) > 0.99
+    # Degenerate inputs are untestable, not zero.
+    assert two_proportion_one_sided_p(0, 0, 5, 10) is None
+    assert two_proportion_one_sided_p(10, 10, 10, 10) is None

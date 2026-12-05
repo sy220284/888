@@ -422,9 +422,9 @@ def _shift_nodes(nodes, shift):
     if not shift:
         return nodes
     def shift_node(node):
-        degree = node["degree"]
-        return {**node, "degree": {**degree, "first_index": degree["first_index"] + shift,
-                                  "last_index": degree["last_index"] + shift},
+        span = node["span"]
+        return {**node, "span": {**span, "first_index": span["first_index"] + shift,
+                                  "last_index": span["last_index"] + shift},
                 "children": [shift_node(child) for child in node["children"]]}
     return tuple(shift_node(node) for node in nodes)
 
@@ -598,7 +598,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         return {"family":kind,"status":result["status"],"subtype":result["subtype"],
                 **compound_identity(kind, len(indices)-1),
                 "score":score,"own_score":own,"child_score":child_score,
-                "degree": {"first_index":points[0].index,"last_index":points[-1].index,"pivot_span":indices[-1]-indices[0]},
+                "span": {"first_index":points[0].index,"last_index":points[-1].index,"pivot_span":indices[-1]-indices[0]},
                 "confirmed_at":max([date_label(bars[max(x.confirmed_at for x in points)]["date"]),
                                     *[child["confirmed_at"] for child in children]]),
                 "direction":result["direction"],
@@ -668,7 +668,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
 
     def rank(candidate):
         return (candidate["status"]!="recursive_pass",candidate["status"]=="review_only",
-                -candidate["score"],-candidate["degree"]["last_index"],candidate["degree"]["first_index"])
+                -candidate["score"],-candidate["span"]["last_index"],candidate["span"]["first_index"])
 
     def beam_rank(identity, status, score):
         return status != "recursive_pass", status == "review_only", -score, identity
@@ -901,8 +901,8 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         # available slots, without letting them displace other observed ranges.
         groups = {}
         for candidate in candidates:
-            degree = candidate["degree"]
-            groups.setdefault((degree["first_index"], degree["last_index"]), candidate)
+            span = candidate["span"]
+            groups.setdefault((span["first_index"], span["last_index"]), candidate)
         displayed = list(groups.values())[:12]
         selected = {id(row) for row in displayed}
         displayed.extend([row for row in candidates if id(row) not in selected][:12 - len(displayed)])

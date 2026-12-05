@@ -86,7 +86,7 @@ def test_grammar_beam_is_ranked_deterministic_and_budgeted():
     assert result["candidates"]
     def rank(c):
         return (c["status"]!="recursive_pass",c["status"]=="review_only",-c["score"],
-                -c["degree"]["last_index"],c["degree"]["first_index"])
+                -c["span"]["last_index"],c["span"]["first_index"])
     assert result["candidates"] == sorted(result["candidates"],key=rank)
     assert all(0<=c["score"]<=1 for c in result["candidates"])
     bounded = parse_wave_grammar(bars,budget=1)

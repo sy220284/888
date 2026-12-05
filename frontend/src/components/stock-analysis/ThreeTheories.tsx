@@ -10,11 +10,12 @@ import { AnalysisKChart, type LevelType, type PriceLevel } from './AnalysisKChar
 import type { KlineRow, LevelSeries } from '@/lib/api'
 import { api, type TheoryPeriod, type TheoryResult, type TheoryRequest, type WaveSubdivision, type TheoryForecast, type TheoryForecastCandidate } from '@/lib/api'
 import {
-  adjacentStatusName, chanBollStateName, chanDiseaseStageName, chanF1OriginLimitName, chanF1StatusName,
+  adjacentStatusName, chanBollStateName, chanDiseaseStageName, chanDivergenceCalibreName, chanDivergenceVerdictName, chanF1OriginLimitName, chanF1StatusName,
   chanFractalPhaseName, chanFxPowerName, chanGapStatusName, chanLevelName, chanMaBreakName,
   chanMaPointKindName, chanMaWarningStatusName, chanPointKindName, chanPointName,
   classicChannelKindName, classicChannelStatusName, connectorProofStatusName,
-  crossPeriodReasonName, crossPeriodStatusName, directionName, elliottFamilyName,
+  crossPeriodReasonName, crossPeriodStatusName, directionName, elliottFamilyName, elliottSelectionStatusName,
+  forecastScopeName, gannTimeFamily, gannTimeFamilyName,
   doubleRetracementStatusName, extensionRelationName, forecastMethodName,
   gannAnchorEventKindName, gannAngleEventKindName, gannAnglePositionName, gannIntradayStatusName,
   gannSquareKindName, gannWindowStatusName,
@@ -24,9 +25,10 @@ import {
 import type { PlotSeries } from '@/lib/lightweight-model'
 import type { PlotDrawing } from '@/lib/custom-chart-indicators'
 import { QK } from '@/lib/queryKeys'
+import { forwardLedgerLabel, gannWindowCaveat, governanceDiscriminationCopy } from '@/lib/truthFdr'
 import { StrictChanEvidence } from './StrictChanEvidence'
 import { ResearchBadge, TheoryStatus } from './TheoryStatus'
-import { TheoryWatch } from './TheoryWatch'
+import { TheoryWatch, watchDistances } from './TheoryWatch'
 
 type Tab = 'chan' | 'elliott' | 'gann'
 type Point = { date: string; price: number }
@@ -52,8 +54,9 @@ function geometryName(method:string) {
 function ForecastRow({row}: {row:TheoryForecastCandidate}) {
   return <div className="rounded-md border border-border/60 p-2 space-y-1">
     <p className="font-medium">{row.pattern ?? methodName(row.method)} · {row.direction==='up'?'向上':'向下'}{row.scope==='structure_watch'?'情景':''}</p>
-    <p className="text-muted">锚点 {row.anchor_date} · 证据确认 {row.evidence_known_at}</p>
+    <p>触发 {row.trigger ? `${row.trigger.date} · ${formatPrice(row.trigger.price)}` : '无单一触发价'} · 锚点 {row.anchor_date} · 证据确认 {row.evidence_known_at}</p>
     <p>目标 {row.targets.length?row.targets.slice(0,4).map(formatPrice).join(' / '):'未给出价格目标'} · 失效/重数边界 {formatPrice(row.invalidation)}</p>
+    <p>证据等级 {forecastScopeName(row.scope)}</p>
     {row.structural_boundary!=null && <p>结构限制 {formatPrice(row.structural_boundary)}</p>}
     {row.duration_reference && <p>时长参考：剩余 {row.duration_reference.min_remaining_bars}–{row.duration_reference.max_remaining_bars} 根（浪间比例指引）</p>}
     {row.scope==='continuation_proxy' && <p className="text-muted">仅方向延续参考</p>}
@@ -66,17 +69,29 @@ function ForecastPanel({forecast,tab,joint}:{forecast:TheoryForecast;tab:Tab;joi
   return <section className="space-y-2 rounded-md border border-border/60 p-3 text-xs" aria-label="当前走势条件研判">
     <header className="flex flex-wrap items-center justify-between gap-1"><h3 className="font-medium text-sm">当前走势条件研判</h3>{joint && <span className="text-muted">{status[forecast.agreement.status]??'待证'}</span>}</header>
     <p className="text-muted">观察 {forecast.origin_date} · 截面价 {formatPrice(forecast.origin_close)} · 历史形态与当前候选独立；规则得分未经概率校准。</p>
+    {tab === 'elliott' && forecast.elliott_selection_status && <p>波浪主选 {elliottSelectionStatusName(forecast.elliott_selection_status)}{forecast.elliott_selection_status === 'tied' ? '：同区间多组主选证据打平，系统主动弃权，未指定主选情景。' : forecast.elliott_selection_status === 'unavailable' ? '：当前证据不足以指定主选。' : '。'}</p>}
     {joint && <dl className="grid grid-cols-3 gap-2">{(Object.keys(tabs) as Tab[]).map(key=><div key={key}><dt className="text-muted">{tabs[key]}</dt><dd>{forecast.selected[key]?forecast.selected[key]!.direction==='up'?'向上':'向下':'证据不足'}</dd></div>)}</dl>}
     {forecast.selected[tab] ? <ForecastRow row={forecast.selected[tab]!}/>
       : tab==='elliott'&&forecast.elliott[0]?.scope==='structure_watch' ? <ForecastRow row={forecast.elliott[0]}/>
-      : <p className="text-muted">当前周期无符合条件的预测候选。</p>}
+      : <p className="text-muted">{tab === 'elliott' && forecast.elliott_selection_status === 'tied' ? '平票弃权：同区间多组主选证据打平，系统主动弃权，未指定主选情景。' : '当前周期无符合条件的预测候选。'}</p>}
     {forecast[tab].length>1 && <details className="space-y-2"><summary>备选证据（{forecast[tab].length-1}）</summary>{forecast[tab].slice(1).map((row,i)=><ForecastRow key={row.method+row.anchor_date+i} row={row}/>)}</details>}
     {tab==='elliott' && !!forecast.stock_wave_projections?.length && <details className="space-y-2"><summary>个股历史同尺度浪型投射（{forecast.stock_wave_projections.length}）</summary>
       {forecast.stock_wave_projections.map((row,i)=><div key={row.method+row.anchor_date+row.radius+i} className="rounded-md border border-border/60 p-2 space-y-1"><p>{methodName(row.method)} · 锚点 {row.anchor_date} · 同尺度样本 {row.sample_count}/{row.eligible_count}</p><p>历史条件目标区间 {row.target_range.map(formatPrice).join(" / ")}</p><p>{row.median_target==null?"中位目标已触及或超出硬规则":`可观察中位目标 ${formatPrice(row.median_target)}`}{row.remaining_bars&&` · 剩余 ${row.remaining_bars[0]}–${row.remaining_bars[1]} 根`}</p><p className="text-muted">历史几何候选样本 · 独立留后评价</p></div>)}
     </details>}
     {tab==='gann' && <>
       {forecast.gann_geometry.length>0 && <details className="space-y-1"><summary>各锚点独立价格参考（{forecast.gann_geometry.length}）</summary>{forecast.gann_geometry.map((row,i)=><p key={row.method+i}>{geometryName(row.method)} · {row.direction==='up'?'上方':'下方'} {row.targets.slice(0,3).map(formatPrice).join(' / ')}</p>)}</details>}
-      {forecast.gann_time.length>0 && <details className="space-y-1"><summary>未来时间观察窗口（{forecast.gann_time.length}）</summary>{forecast.gann_time.map((row,i)=><p key={row.method+row.date+i}>{methodName(row.method)} · {row.axis==='calendar_date'?'自然日':'交易日'} {row.date} · 锚点 {row.anchor_date}</p>)}</details>}
+      {(forecast.gann_time ?? []).length>0 && <details className="space-y-1"><summary>未来时间观察窗口（{(forecast.gann_time ?? []).length}）</summary>
+        <p className="text-muted">真值层历史样本未显示区分度，仅作时间提醒，不参与方向确认。</p>
+        {(['fixed_cycle', 'price_time', 'anniversary'] as const).map(family => {
+          const rows = (forecast.gann_time ?? []).filter(row => gannTimeFamily(row.method) === family)
+          if (!rows.length) return null
+          return <div key={family} className="space-y-0.5">
+            <p className="font-medium">{gannTimeFamilyName(family)} · {rows.length} 个窗口</p>
+            {rows.slice(0, 4).map((row, i) => <p key={row.method + row.date + i}>{methodName(row.method)} · {row.axis === 'calendar_date' ? '自然日' : '交易日'} {row.date} · 锚点 {row.anchor_date}</p>)}
+            {rows.length > 4 && <p className="text-muted">另有 {rows.length - 4} 个窗口</p>}
+          </div>
+        })}
+      </details>}
       <p className="text-muted">价位与时间分开核对。时间窗仅供观察，不参与方向确认。</p>
     </>}
   </section>
@@ -260,6 +275,12 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
   })
   const response = active && !(locked && result.isError) ? result.data : undefined
   const data = result.isPlaceholderData ? undefined : response
+  // F1 前向账本: 全市场收盘快照登记的已确认 F1 点累计数, 与当前个股截面无关。
+  const ledger = useQuery({
+    queryKey: QK.forwardLedger,
+    queryFn: () => api.getForwardLedger(),
+    staleTime: 60_000,
+  })
   const drawData = data
   const observation = useMutation({
     mutationFn: api.createResearchObservation,
@@ -286,7 +307,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
       status: rangeVariant.skipped ? '跨小拐点 · 细分待确认' : '细粒度 · 细分待确认', recognition_scope: 'coarse_geometry_only',
       skipped_pivots: rangeVariant.skipped,
       as_of: data.bars[Math.max(...at.map(([, known]) => known))].date,
-      degree: { bars: rangeGroup.end - rangeGroup.start, pivot_radius: Math.max(...at.map(([idx, known]) => known - idx)) },
+      span: { bars: rangeGroup.end - rangeGroup.start, pivot_radius: Math.max(...at.map(([idx, known]) => known - idx)) },
       points: at.map(([idx, known], i) => ({ date: data.bars[idx].date, confirmed_at: data.bars[known].date,
         label: labels[i], price: (i % 2 === 1) === up ? data.bars[idx].high : data.bars[idx].low })),
       subdivision: [], targets: [], active_leg: null, invalidation: null,
@@ -459,6 +480,8 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
   // 检查器「研究」页签：研究层与规则层物理分区，研究数字不进入结论条。
   const researchPane = <div className="space-y-3 text-xs">
     <p className="flex items-center gap-2 text-muted"><ResearchBadge />研究层证据仅供人工核查，不进入结论条与规则层判断。</p>
+    {ledger.data ? <p>{forwardLedgerLabel(ledger.data.registered, ledger.data.resolved)}</p>
+      : ledger.isError ? <p className="text-muted">前向账本暂不可用。</p> : null}
     {!!data?.elliott_grammar?.review_candidates?.length && <details className="space-y-2">
       <summary className="cursor-pointer font-medium">波浪特殊浪型 · 研究待核 {data.elliott_grammar.review_candidate_count ?? data.elliott_grammar.review_candidates.length} <ResearchBadge /></summary>
       <p className="text-muted">子型待定和顺势平台等形态仅供人工核查，不计入普通候选或跨周期确认。</p>
@@ -561,10 +584,10 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
       {data?.elliott_governance && <details className="space-y-2 text-xs">
         <summary>同区间结构候选治理（{data.elliott_governance.groups.length} 组）</summary>
         <p className="text-muted">同方向、同起止区间、同相对浪级内比较。组内主选和当前活动预测分别判定。</p>
-        <p className="text-muted">真值层真实样本回放中，主选情景先达目标的比例高于并列主选（调参段 +9.6 个百分点、留后段 +12.1 个百分点）。这是治理排序的区分度证据，不是胜率或概率。</p>
+        <p className="text-muted">{governanceDiscriminationCopy()}</p>
         <div className="max-h-64 overflow-auto space-y-2">
           {data.elliott_governance.groups.map(({group,primary,co_leaders,ranking}, i) => <div key={i} className="rounded border border-border/60 p-2">
-            <p>{group.start}—{group.end} · {group.direction} · 相对浪级 {group.degree_index ?? '待定'}</p>
+            <p>{group.start}—{group.end} · {directionName(group.direction)} · 相对浪级 {group.degree_index ?? '待定'}</p>
             <p>{primary ? '组内主选 '+primary.pattern : '并列主选 '+co_leaders.map(row=>row.pattern).join(' / ')}</p>
             {ranking.map((row,j)=><p key={j}>{row.pattern} · 证据 {row.evidence_score}/4 · 研究标记 {row.research_marks} · 组成 {row.component_count}{row.invalidation != null && ` · 失效 ${formatPrice(row.invalidation)}`}{!!row.targets?.length && ` · 目标 ${row.targets.map(price=>formatPrice(price)).join(' / ')}`}</p>)}
           </div>)}
@@ -789,17 +812,37 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
                   {(() => { const latest = [...chan.buy_points.map(s => ({ ...s, side: 'buy' as const })), ...chan.sell_points.map(s => ({ ...s, side: 'sell' as const }))].sort((a, b) => b.dt.localeCompare(a.dt))[0]
                     return latest ? <p className="text-muted">最新买卖点 {chanPointName(latest.type, latest.side)}候选 · {formatPrice(latest.price)} · {latest.dt.slice(0, 10)}</p> : <p className="text-muted">暂无买卖点候选</p> })()}
                   {chan.f1 && <p className="text-muted">{chanF1StatusName(chan.f1.status)}</p>}
+                  {chan.divergence && <p className="text-muted">背驰 {chanDivergenceVerdictName(chan.divergence.verdict)}{chan.divergence.verdict !== 'insufficient_evidence' && ` · 佐证 ${chan.divergence.corroboration_count}/${chan.divergence.corroboration_total}`}</p>}
+                  {data.forecast?.selected.chan && (() => {
+                    const row = data.forecast!.selected.chan!
+                    const distance = watchDistances(row, data.forecast!.origin_close)
+                    if (!distance) return null
+                    return <p className="text-muted">盯盘 最近目标 {formatPrice(distance.target)} · 失效 {formatPrice(row.invalidation)}{distance.remaining != null && distance.adverse != null ? ` · 距目标 ${formatPrice(distance.remaining)} / 距失效 ${formatPrice(distance.adverse)}` : ''}</p>
+                  })()}
                 </> : <p className="text-muted">{data.overview ? `${data.overview.f1_count} 段最低层走势（摘要）` : '切到缠论页签查看结构'}</p>}
               </div>
               <div className="space-y-1 rounded-md border border-border/60 p-3 text-xs">
                 <p className="text-sm font-medium">波浪</p>
                 {data.elliott.length > 0 ? <>
-                  <p>主情景 {data.elliott[0].pattern} · {data.elliott[0].direction} · {data.elliott[0].status}</p>
+                  <p>主情景 {data.elliott[0].pattern} · {directionName(data.elliott[0].direction)} · {data.elliott[0].status}</p>
+                  {data.forecast?.elliott_selection_status && <p className="text-muted">治理 {elliottSelectionStatusName(data.forecast.elliott_selection_status)}{data.forecast.elliott_selection_status === 'tied' ? '：多组主选并列，暂不指定主选' : data.forecast.elliott_selection_status === 'unavailable' ? '：证据不足' : ''}</p>}
                   {(() => { const count = data.elliott_top_down?.counts.find(c => c.period === options.period)
                     return count?.wave_path
                       ? <p>浪位路径 <span className="font-medium">{count.wave_path}</span> · <TheoryStatus kind={count.wave_path_basis === 'reconciled' ? 'confirmed' : 'pending'}>{wavePathBasisName(count.wave_path_basis ?? 'reconciled')}</TheoryStatus></p>
                       : <p className="text-muted">浪位路径 —（无父结构，不显示）</p> })()}
                   <p className="text-muted">失效位 {formatPrice(data.elliott[0].invalidation)}</p>
+                  {data.elliott_governance && (() => {
+                    const groups = data.elliott_governance!.groups
+                    const primaries = groups.map(g => g.primary?.pattern).filter((p): p is string => !!p)
+                    const tiedGroups = groups.filter(g => !g.primary).length
+                    return <p className="text-muted">治理标记 {groups.length} 组同区间候选{primaries.length ? ` · 主选 ${primaries.slice(0, 2).join(' / ')}${primaries.length > 2 ? ` 等 ${primaries.length} 个` : ''}` : ''}{tiedGroups ? ` · 并列主选 ${tiedGroups} 组` : ''}</p>
+                  })()}
+                  {data.forecast && (() => {
+                    const row = data.forecast!.selected.elliott ?? (data.forecast!.elliott[0]?.scope === 'structure_watch' ? data.forecast!.elliott[0] : null)
+                    const distance = row && watchDistances(row, data.forecast!.origin_close)
+                    if (!row || !distance) return null
+                    return <p className="text-muted">盯盘 最近目标 {formatPrice(distance.target)} · 失效 {formatPrice(row.invalidation)}{distance.remaining != null && distance.adverse != null ? ` · 距目标 ${formatPrice(distance.remaining)} / 距失效 ${formatPrice(distance.adverse)}` : ''}</p>
+                  })()}
                   {(data.elliott_subdivision_search?.[data.period]?.exhausted || data.elliott_search_budget?.exhausted) && <p className="text-warning">部分细分搜索触及上限，未找到 ≠ 不存在（见检查器溯源）</p>}
                 </> : <p className="text-muted">{adjacentStatus === 'exact_month_week_day' ? adjacentStatusName(adjacentStatus)
                   : crossStatus ? crossPeriodStatusName(crossStatus)
@@ -814,6 +857,14 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
                       : win ? <p className="text-muted">时间窗 {win.count} 根 · {win.bar_date ?? win.session_date ?? win.calendar_date}</p>
                         : <p className="text-muted">时间窗证据待补</p> })()}
                   <p className="text-muted">时价共振 {gann.confluence.active ? '进入窗口' : '未重合'}</p>
+                  {data.forecast && (() => {
+                    const price = data.forecast!.origin_close
+                    const levels = (data.forecast!.gann_geometry ?? []).flatMap(x => x.targets).filter(p => Number.isFinite(p) && p > 0)
+                    const upper = levels.filter(p => p > price).reduce<number | null>((a, p) => a == null || p < a ? p : a, null)
+                    const lower = levels.filter(p => p < price).reduce<number | null>((a, p) => a == null || p > a ? p : a, null)
+                    if (upper == null && lower == null) return null
+                    return <p className="text-muted">盯盘 上方最近参考位 {formatPrice(upper)} · 下方最近参考位 {formatPrice(lower)}</p>
+                  })()}
                 </> : <p className="text-muted">{gannAnchor ? `锚点 ${gannAnchor.date} · ${formatPrice(gannAnchor.price)}（摘要）` : '窗口证据待补'}</p>}
               </div>
               <div className="space-y-1 rounded-md border border-border/60 p-3 text-xs">
@@ -912,6 +963,12 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
               ).map(point => point && <p key={point.group_date}>合并组 {point.group_date} · 原 K {point.source_dates.join('、') || '坐标待核'}</p>)}
             </details>}
             <p>趋势背驰 {chan.trend_bc.length} · 盘整背驰 {chan.pan_bc.length} · 买卖点候选 {chan.buy_points.length + chan.sell_points.length}</p>
+            {chan.divergence && <div className="space-y-1 rounded-md border border-border/60 p-2 text-xs">
+              <p className="font-medium">背驰主判定 · {chanDivergenceCalibreName(chan.divergence.primary.calibre)}</p>
+              <p>{chanDivergenceVerdictName(chan.divergence.verdict)}{chan.divergence.primary.level ? ` · ${chanLevelName(chan.divergence.primary.level)}扫描 ${chan.divergence.primary.evaluated} 项，其中背驰 ${chan.divergence.primary.divergent} 项` : ''}{chan.divergence.primary.directions.length ? ` · ${chan.divergence.primary.directions.map(directionName).join(' / ')}` : ''}</p>
+              {chan.divergence.verdict !== 'insufficient_evidence' && <p className="text-muted">佐证 {chan.divergence.corroboration_count}/{chan.divergence.corroboration_total} · 其余三套口径只作佐证，不改主判定</p>}
+              {chan.divergence.corroboration.map(row => <p key={row.calibre} className="text-muted">{chanDivergenceCalibreName(row.calibre)} · {chanDivergenceVerdictName(row.verdict)}{row.directions.length ? ` · ${row.directions.map(directionName).join(' / ')}` : ''}{row.agrees == null ? ' · 待主判定' : row.agrees ? ' · 与主判定一致' : ' · 与主判定不一致'}{row.count ? `（${row.count}）` : ''}</p>)}
+            </div>}
             {([...chan.buy_points, ...chan.sell_points]).length > 0 && <div className="space-y-1 text-xs">
               <p className="font-medium text-sm">买卖点候选清单（笔级）</p>
               <ul className="divide-y divide-border/50 rounded-md border border-border/60">
@@ -1034,14 +1091,14 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
                   className={`space-y-0.5 rounded-md border p-2.5 text-left text-xs ${!rangeWave && i === scenario ? 'border-violet-400/60 bg-violet-400/10' : 'border-border/60 text-muted'}`}>
                   <span className="block font-medium text-foreground">{item.recognition_scope ? (item.skipped_pivots ? '跨小拐点备选' : '细粒度备选') : i === 0 ? '排序首选' : `备选 ${i}`}</span>
                   <span className="block">{item.pattern}</span>
-                  <span className="block">{item.direction} · {item.status}{item.guidelines?.score != null ? ` · 排序分 ${(item.guidelines.score * 100).toFixed(1)}（非概率）` : ''}</span>
+                  <span className="block">{directionName(item.direction)} · {item.status}{item.guidelines?.score != null ? ` · 排序分 ${(item.guidelines.score * 100).toFixed(1)}（非概率）` : ''}</span>
                 </button>)}
               </div>
               <p className="text-xs text-muted">{wave.recognition_scope ? (wave.skipped_pivots ? `已核对跨过的 ${wave.skipped_pivots} 个小拐点及其间 K 线，只画形态，子浪待确认。` : "已核对相邻确认拐点及其间 K 线，只画形态，子浪待确认。") : "排序首选紫色实线，备选情景灰色虚线同图对照；组内治理见证据页。"}</p>
               {wave.radius_stability && <p className="text-xs text-muted">相邻拐点尺度 · {
                 wave.radius_stability.status==='stable'?'端点一致':
                 wave.radius_stability.status==='param_sensitive'?'对尺度敏感':'等待确认或搜索未测完'}</p>}
-              <p>{wave.active_leg && `当前推演 ${wave.active_leg} 浪 · `}拐点确认 {wave.as_of} · 跨 {wave.degree.bars} 根 K 线 · 失效边界 {formatPrice(wave.invalidation)}{waveDegreeName(wave.wave_degree) && ` · 浪级 ${waveDegreeName(wave.wave_degree)}（相对浪级）`}</p>
+              <p>{wave.active_leg && `当前推演 ${wave.active_leg} 浪 · `}拐点确认 {wave.as_of} · 跨 {wave.span.bars} 根 K 线 · 失效边界 {formatPrice(wave.invalidation)}{waveDegreeName(wave.wave_degree) && ` · 浪级 ${waveDegreeName(wave.wave_degree)}（相对浪级）`}</p>
               {wave.extension_leg && <p>第 {wave.extension_leg} 浪 · {wave.extension?.basis === 'subdivision_confirmed' ? '细分已证实延长' : '延长幅度候选，细分待证'}{wave.extension && ` · 幅度比 ${wave.extension.amplitude_ratio.toFixed(2)}`}</p>}
               {wave.double_retracement && <details className="space-y-1 text-xs">
                 <summary>延长五浪双重回撤 · {doubleRetracementStatusName(wave.double_retracement.status)}</summary>
@@ -1137,6 +1194,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
                   <thead><tr><th>步长</th><th>自然日</th><th>交易日</th><th>第 N 根</th></tr></thead>
                   <tbody>{gann.time_windows.map(row => <tr key={row.count}><td>{row.count}</td><td>{row.calendar_date ?? "—"}</td><td>{row.session_date ?? (row.session_status ? gannWindowStatusName(row.session_status) : '—')}</td><td>{row.bar_date ?? '—'}</td></tr>)}</tbody>
                 </table>
+                {gannWindowCaveat() && <p className="text-xs text-muted">{gannWindowCaveat()}</p>}
               </div>
               {!!gann.original_squares?.length && <details className="space-y-2 text-xs">
                 <summary className="cursor-pointer font-medium">原版三种时价方正</summary>

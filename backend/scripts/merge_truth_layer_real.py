@@ -10,7 +10,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from app.services.theory_archive import Archive, archive_symbol
 from app.services.theory_market_benchmark import sample_symbols
 from app.services.theory_paired_evidence import summarize_evidence_pairs
-from app.services.theory_truth_metrics import truth_counters, truth_rates, sample_medians
+from app.services.theory_truth_metrics import main_table_fdr, sample_medians, truth_counters, truth_rates
 from scripts.evaluate_truth_layer_real import month_end_cutoffs, rank_summary
 
 SEGMENTS=("tuning","holdout")
@@ -73,9 +73,9 @@ def merge_reports(reports, expected_symbols, expected_cutoffs, commit, archive_s
         events.extend(pairs)
     if any(segment_counts[name]<=0 for name in SEGMENTS):
         raise ValueError("调参或留后区间没有有效观察")
-    return {
+    merged = {
         "schema":3,"commit":commit,"archive_sha256":archive_sha,
-        "scope":"real qfq day observations; main rates descriptive; paired block inference separate",
+        "scope":"real qfq day observations; main rates descriptive with BH-FDR q values; paired block inference separate",
         "manual_label_status":"not_evaluated_by_this_replay",
         "symbols":expected_symbols,"evaluated_symbols":sorted(evaluated),
         "cutoffs":expected_cutoffs,"stride":stride,"split_date":split,"shifts":shifts,
@@ -86,7 +86,10 @@ def merge_reports(reports, expected_symbols, expected_cutoffs, commit, archive_s
                          for t,v in sorted(trials.items(),key=lambda pair:float(pair[0]))],
         "gann_ab":{"events":len(events),"by_cell":summarize_evidence_pairs(events),
                    "scope":"same denominator h5, abstention=0; block/BY exploratory"},
-    },events
+    }
+    merged["truth_fdr"] = main_table_fdr(
+        {name: merged["segments"][name]["rates"] for name in SEGMENTS})
+    return merged, events
 
 
 def main():

@@ -361,3 +361,98 @@ def test_matched_market_outcomes_stop_at_the_split_and_at_price_basis_breaks(mon
     assert [b["close"] for b in path_from(daily, factors, 0, 5, "qfq", through=days[2])] == [102.0, 104.0]
     assert [b["close"] for b in path_from(daily, factors, 0, 5, "qfq")][-3:] == [104.0, 106.0, 108.0]
     assert [b["close"] for b in path_from(daily, factors, 0, 5, "raw")] == [102.0, 104.0]
+
+
+def _fdr_rates(*, chan_hits=16, chan_n=36, primary=(396, 802, 374),
+               co_leader=(784, 1969, 1029), gann=None):
+    """Hand-built truth_rates-shaped rows for main_table_fdr tests."""
+    chan = {}
+    for h in (5, 10, 20):
+        chan[f"h{h}_n"] = chan_n
+        chan[f"h{h}_hit"] = chan_hits
+    rates = {
+        "chan_pen_type3": chan,
+        "elliott_rank_primary": {"eligible": primary[1], "target_first": primary[0],
+                                 "invalidation_first": primary[2],
+                                 "target_first_rate": primary[0] / primary[1]},
+        "elliott_rank_co_leader": {"eligible": co_leader[1], "target_first": co_leader[0],
+                                   "invalidation_first": co_leader[2],
+                                   "target_first_rate": co_leader[0] / co_leader[1]},
+        "gann_time_price_time_square": gann or {
+            "windows": 16338, "hits": 15913, "matched_windows": 16000,
+            "matched_hits": 15580, "baseline_hits": 293093,
+            "baseline_trials": 300900,
+            "baseline_rate": 293093 / 300900},
+    }
+    return rates
+
+
+def test_main_table_fdr_cells_qvalues_and_threshold():
+    from app.services.theory_truth_metrics import main_table_fdr
+
+    out = main_table_fdr({"tuning": _fdr_rates()})
+    assert out["threshold"] == 0.05
+    assert "BH" in out["method"] and "tuning + holdout" in out["family"]
+    by_cell = {c["cell"]: c for c in out["cells"]}
+    # 3 chan horizons + 2 elliott ranks + 1 gann family + 1 discrimination.
+    assert len(out["cells"]) == 7
+    disc = by_cell["tuning/elliott/primary_vs_co_leader"]
+    assert disc["p_value"] == pytest.approx(1.964e-06, rel=0.01)
+    assert disc["passes"] is True
+    assert disc["rate"] == pytest.approx(396 / 802 - 784 / 1969)
+    # A null-like chan cell fails; q values never exceed 1.
+    assert by_cell["tuning/chan/chan_pen_type3/h5"]["passes"] is False
+    assert all(0.0 <= c["q_value"] <= 1.0 for c in out["cells"])
+    # Untestable rows (n=0) add no cell and do not enter m.
+    empty = main_table_fdr({"tuning": {"chan_pen_type3": {"h5_n": 0, "h5_hit": 0}}})
+    assert empty["cells"] == []
+    assert main_table_fdr({})["cells"] == []
+
+
+def test_main_table_fdr_gann_prefers_matched_and_falls_back():
+    from app.services.theory_truth_metrics import main_table_fdr
+
+    matched = main_table_fdr({"tuning": _fdr_rates()})
+    cell = next(c for c in matched["cells"] if c["table"] == "gann")
+    assert cell["matched"] is True
+    assert cell["n"] == 16000 and cell["k"] == 15580
+    legacy = _fdr_rates(gann={"windows": 16338, "hits": 15913,
+                              "baseline_hits": 293093, "baseline_trials": 300900,
+                              "baseline_rate": 293093 / 300900})
+    cell = next(c for c in main_table_fdr({"tuning": legacy})["cells"]
+                if c["table"] == "gann")
+    assert cell["matched"] is False
+    assert cell["n"] == 16338 and cell["k"] == 15913
+
+
+def test_main_table_fdr_archived_real_data_verdicts():
+    """Pin the UI-facing verdicts from the archived real-data run.
+
+    Counts copied from ~/workspace/code-review/truth-real.json
+    (sample150, 2025-06 -> 2026-09, archive sha c8f8a21d...):
+    governance discrimination passes FDR in both segments, while the
+    Gann time-window rows do not — the UI keeps the governance sentence
+    and must carry the Gann caveat.  A fresh rerun that changes these
+    counts must update this test and the UI copy together.
+    """
+    from app.services.theory_truth_metrics import main_table_fdr
+
+    tuning = _fdr_rates(
+        chan_hits=16, chan_n=36,
+        primary=(396, 802, 374), co_leader=(784, 1969, 1029),
+        gann={"windows": 16338, "hits": 15913,
+              "baseline_hits": 293093, "baseline_trials": 300900,
+              "baseline_rate": 293093 / 300900})
+    holdout = _fdr_rates(
+        chan_hits=7, chan_n=16,
+        primary=(281, 488, 187), co_leader=(480, 1055, 463),
+        gann={"windows": 8310, "hits": 8185,
+              "baseline_hits": 121370, "baseline_trials": 123605,
+              "baseline_rate": 121370 / 123605})
+    out = main_table_fdr({"tuning": tuning, "holdout": holdout})
+    by_cell = {c["cell"]: c for c in out["cells"]}
+    assert by_cell["tuning/elliott/primary_vs_co_leader"]["passes"] is True
+    assert by_cell["holdout/elliott/primary_vs_co_leader"]["passes"] is True
+    assert by_cell["tuning/gann_time_price_time_square"]["passes"] is False
+    assert by_cell["holdout/gann_time_price_time_square"]["passes"] is False
+    assert by_cell["tuning/chan/chan_pen_type3/h5"]["passes"] is False

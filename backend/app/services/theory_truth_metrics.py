@@ -17,10 +17,102 @@ from bisect import bisect_left
 from collections import Counter, defaultdict
 from statistics import median
 
+from app.backtest.stats_v2 import (
+    bh_fdr_qvalues,
+    binomial_sf,
+    two_proportion_one_sided_p,
+)
 from app.services.theory_benchmark_metrics import day, extrema
 from app.services.theory_forward_metrics import evaluate_wave_invalidation
 
 HORIZONS = (5, 10, 20)
+FDR_THRESHOLD = 0.05
+
+
+def main_table_fdr(segments_rates):
+    """BH-FDR q values over the three main truth tables.
+
+    One pooled family: every displayed main-table cell with a testable
+    null, across both segments.  Nulls are the claim each table row
+    already carries next to its rate — no new hypothesis is invented:
+    - Chan: direction-signed hit rate vs chance 0.5, per bucket x horizon.
+    - Elliott rank: target-first share among resolved outcomes
+      (target-first vs invalidation-first) vs 0.5.
+    - Elliott discrimination: primary vs co-leader target-first rates,
+      pooled two-proportion z test — the governance claim shown in the UI.
+    - Gann: matched hits vs the matched shifted baseline rate.  Rows
+      written before the matched counters existed fall back to all-window
+      hits vs the same baseline rate, flagged matched=False.
+    Cells that cannot be tested carry p_value/q_value None and do not
+    enter m.  Rates stay descriptive; only the q column judges whether a
+    row survives multiple-testing correction at FDR_THRESHOLD.
+    """
+    cells = []
+    for segment in sorted(segments_rates):
+        rates = segments_rates[segment] or {}
+        for bucket in sorted(rates):
+            row = rates[bucket]
+            if bucket.startswith("chan_"):
+                for horizon in HORIZONS:
+                    n = row.get(f"h{horizon}_n", 0)
+                    if not n:
+                        continue
+                    k = row.get(f"h{horizon}_hit", 0)
+                    cells.append({"cell": f"{segment}/chan/{bucket}/h{horizon}",
+                                  "table": "chan", "segment": segment,
+                                  "n": n, "k": k, "rate": k / n, "null": 0.5,
+                                  "test": "binomial_hit_vs_chance",
+                                  "p_value": binomial_sf(k, n, 0.5)})
+            elif bucket.startswith("elliott_rank_"):
+                resolved = row.get("target_first", 0) + row.get("invalidation_first", 0)
+                if not resolved:
+                    continue
+                k = row.get("target_first", 0)
+                cells.append({"cell": f"{segment}/{bucket}",
+                              "table": "elliott", "segment": segment,
+                              "n": resolved, "k": k, "rate": k / resolved,
+                              "display_rate": row.get("target_first_rate"),
+                              "null": 0.5,
+                              "test": "binomial_target_first_vs_chance",
+                              "p_value": binomial_sf(k, resolved, 0.5)})
+            elif bucket.startswith("gann_time_"):
+                matched = row.get("matched_windows", 0)
+                if matched:
+                    k, n, is_matched = row.get("matched_hits", 0), matched, True
+                elif row.get("windows", 0):
+                    k, n, is_matched = row.get("hits", 0), row["windows"], False
+                else:
+                    continue
+                null = row.get("baseline_rate")
+                if null is None:
+                    continue
+                cells.append({"cell": f"{segment}/{bucket}",
+                              "table": "gann", "segment": segment,
+                              "n": n, "k": k, "rate": k / n if n else None,
+                              "null": null, "matched": is_matched,
+                              "test": "binomial_hit_vs_shifted_baseline",
+                              "p_value": binomial_sf(k, n, null)})
+        primary, co_leader = rates.get("elliott_rank_primary"), rates.get("elliott_rank_co_leader")
+        if primary is not None and co_leader is not None:
+            k1, n1 = primary.get("target_first", 0), primary.get("eligible", 0)
+            k2, n2 = co_leader.get("target_first", 0), co_leader.get("eligible", 0)
+            p_value = two_proportion_one_sided_p(k1, n1, k2, n2)
+            if p_value is not None:
+                cells.append({"cell": f"{segment}/elliott/primary_vs_co_leader",
+                              "table": "elliott", "segment": segment,
+                              "n": n1 + n2, "k": None, "n1": n1, "n2": n2,
+                              "k1": k1, "k2": k2,
+                              "rate": (k1 / n1 - k2 / n2) if n1 and n2 else None,
+                              "null": 0.0,
+                              "test": "two_proportion_primary_vs_co_leader",
+                              "p_value": p_value})
+    for cell, q in zip(cells, bh_fdr_qvalues([c["p_value"] for c in cells]), strict=True):
+        cell["q_value"] = q
+        cell["passes"] = q is not None and q < FDR_THRESHOLD
+    return {"family": "main truth tables (chan x elliott x gann, tuning + holdout pooled)",
+            "method": "BH step-up over exact binomial / pooled two-proportion one-sided p-values",
+            "threshold": FDR_THRESHOLD,
+            "cells": cells}
 
 
 def forward_excursion(bars, entry, direction, horizon):

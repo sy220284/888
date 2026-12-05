@@ -7,8 +7,8 @@ import type { TheoryRequest, TheoryResult } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { ThreeTheories, matchesPriceLayer } from './ThreeTheories'
 
-const { fetchTheories, plot, plotProps } = vi.hoisted(() => ({ fetchTheories: vi.fn(), plot: vi.fn(), plotProps: vi.fn() }))
-vi.mock('@/lib/api', () => ({ api: { stockTheories: fetchTheories } }))
+const { fetchTheories, fetchLedger, plot, plotProps } = vi.hoisted(() => ({ fetchTheories: vi.fn(), fetchLedger: vi.fn(), plot: vi.fn(), plotProps: vi.fn() }))
+vi.mock('@/lib/api', () => ({ api: { stockTheories: fetchTheories, getForwardLedger: fetchLedger } }))
 vi.mock('@/components/charts/FinancialPlot', () => ({
   FinancialPlot: (props: { series: { id: string }[]; onPointSelect?: (point: { time: string; price: number | null }) => void }) => {
     plot(props.series.map(series => series.id))
@@ -24,7 +24,7 @@ const response: TheoryResult = {
   chan: null,
   elliott: [{
     pattern: '锯齿 C 浪候选', direction: '下行', status: '形成中', as_of: date,
-    points: [{date: '2026-11-19', price: 12, label:'A', confirmed_at: date}, { date, price: 9, label: 'B', confirmed_at: date }], degree: { bars: 6, pivot_radius: 2 },
+    points: [{date: '2026-11-19', price: 12, label:'A', confirmed_at: date}, { date, price: 9, label: 'B', confirmed_at: date }], span: { bars: 6, pivot_radius: 2 },
     invalidation: 12, active_leg: 'C', targets: [{ ratio: 1.618, price: 8 }], subdivision: [],
   }],
   gann: null,
@@ -64,6 +64,37 @@ it('queries a separate period and opens the requested theory with the same marke
       await act(async () => {})
       expect(host.textContent).toContain('暂无可确认的锚点')
     })
+  } finally {
+    await act(async () => root.unmount())
+    client.clear()
+    host.remove()
+  }
+})
+
+it('shows the F1 forward-ledger accumulation label in the research tab', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  fetchTheories.mockImplementation(async (_symbol: string, options: TheoryRequest) => ({
+    ...response, period: options.period,
+  }))
+  fetchLedger.mockResolvedValue({
+    registered: 42, pending: 28,
+    resolved: { h5: 10, h10: 4, h20: 0 }, hits: { h5: 6, h10: 2, h20: 0 },
+  })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}>
+      <ThreeTheories symbol="600000.SH" />
+    </QueryClientProvider>))
+    await vi.waitFor(() => expect(host.textContent).toContain('锯齿 C 浪候选'))
+    const button = (name: string) => [...host.querySelectorAll('button')].find(el => el.textContent === name)!
+    await act(async () => button('研究').click())
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain('F1 前向样本积累中 n=42')
+    })
+    expect(host.textContent).toContain('h5/h10/h20 已回填 10/4/0')
+    expect(host.textContent).toContain('满 100 后出首份期望报告')
   } finally {
     await act(async () => root.unmount())
     client.clear()
@@ -188,7 +219,7 @@ it('exposes the original-course decomposition, extension and square evidence', a
     expect(host.textContent).toContain('同区间结构候选治理')
     expect(host.textContent).toContain('并列主选')
     expect(host.textContent).toContain('治理排序的区分度证据，不是胜率或概率')
-    expect(host.textContent).toContain('+9.6 个百分点')
+    expect(host.textContent).toContain('+8.8 个百分点')
     expect(host.textContent).toContain('失效 12.5')
     expect(host.textContent).toContain('目标 8 / 6.5')
     expect(host.textContent).toContain('尚未到达观察根数')
@@ -203,6 +234,8 @@ it('exposes the original-course decomposition, extension and square evidence', a
       const props = plotProps.mock.calls.at(-1)![0] as { series: { id: string }[] }
       expect(props.series.some(series => series.id === 'hist-angle-m123:price_per_time=2/1')).toBe(true)
     })
+    expect(host.textContent).toContain('约 1 个百分点')
+    expect(host.textContent).toContain('价格时间平方格未通过')
     await click('研究')
     expect(host.textContent).toContain('次日开盘模拟 · 收益 1.00%')
     expect(host.textContent).toContain('原版三种时价方正')
@@ -259,9 +292,15 @@ it('links chart point selection to wave pivot and center details in the inspecto
 
 it('shows independent current forecast and alternative evidence',async()=>{
   const row={source:'elliott' as const,method:'active_3',direction:'up' as const,anchor_date:date,evidence_known_at:date,
-    observed_at:date,origin_close:11,targets:[15],invalidation:9,scope:'active_conditional',duration_reference:null,pattern:'进行中第三浪'}
+    observed_at:date,origin_close:11,targets:[15],invalidation:9,scope:'active_conditional',duration_reference:null,pattern:'进行中第三浪',
+    trigger:{date,price:11}}
   const expanded: TheoryResult={...response,forecast:{version:'forward-evidence-v1',status:'available',observed_at:date,
-    origin_date:date,origin_close:11,period:'day',chan:[],elliott:[row],gann:[],gann_geometry:[],gann_time:[],
+    origin_date:date,origin_close:11,period:'day',chan:[],elliott:[row],gann:[],gann_geometry:[],
+    gann_time:[
+      {method:'fixed_cycle',axis:'calendar_date',date:'2026-12-01',anchor_date:date,evidence_known_at:date,observed_at:date},
+      {method:'price_time_high',axis:'calendar_date',date:'2026-12-05',anchor_date:date,evidence_known_at:date,observed_at:date},
+      {method:'anniversary_calendar_years',axis:'calendar_date',date:'2026-12-10',anchor_date:date,evidence_known_at:date,observed_at:date},
+    ],
     selected:{chan:null,elliott:row,gann:null},agreement:{directions:{elliott:'up'},status:'insufficient'}}}
   fetchTheories.mockResolvedValue(expanded)
   const client=new QueryClient()
@@ -274,8 +313,37 @@ it('shows independent current forecast and alternative evidence',async()=>{
     await act(async()=>button.click())
     expect(host.textContent).toContain('当前走势条件研判')
     expect(host.textContent).toContain('进行中第三浪')
+    expect(host.textContent).toContain('触发 2026-11-20 · 11')
     expect(host.textContent).toContain('目标 15')
     expect(host.textContent).toContain('失效/重数边界 9')
+    expect(host.textContent).toContain('证据等级 进行中条件')
+    const gannButton=[...host.querySelectorAll('button')].find(el=>el.textContent==='江恩理论')!
+    await act(async()=>gannButton.click())
+    await vi.waitFor(() => expect(host.textContent).toContain('固定周期 · 1 个窗口'))
+    expect(host.textContent).toContain('时价方正 · 1 个窗口')
+    expect(host.textContent).toContain('周年 · 1 个窗口')
+    expect(host.textContent).toContain('真值层历史样本未显示区分度，仅作时间提醒，不参与方向确认。')
+  }finally{await act(async()=>root.unmount());client.clear();host.remove()}
+})
+
+it('distinguishes a tied elliott abstention from insufficient evidence',async()=>{
+  const expanded: TheoryResult={...response,forecast:{version:'forward-evidence-v1',status:'available',observed_at:date,
+    origin_date:date,origin_close:11,period:'day',chan:[],elliott:[],gann:[],gann_geometry:[],gann_time:[],
+    elliott_selection_status:'tied',
+    selected:{chan:null,elliott:null,gann:null},agreement:{directions:{},status:'insufficient'}}}
+  fetchTheories.mockResolvedValue(expanded)
+  const client=new QueryClient()
+  client.setQueryData(QK.stockTheories('600000.SH',{period:'day',section:'elliott',detail_only:true}),expanded)
+  const host=document.body.appendChild(document.createElement('div'))
+  const root=createRoot(host)
+  try{
+    await act(async()=>root.render(<QueryClientProvider client={client}><ThreeTheories symbol="600000.SH"/></QueryClientProvider>))
+    await vi.waitFor(() => expect(host.textContent).toContain('锯齿 C 浪候选'))
+    expect(host.textContent).toContain('治理 平票弃权：多组主选并列，暂不指定主选')
+    const button=[...host.querySelectorAll('button')].find(el=>el.textContent==='波浪理论')!
+    await act(async()=>button.click())
+    expect(host.textContent).toContain('波浪主选 平票弃权：同区间多组主选证据打平，系统主动弃权，未指定主选情景。')
+    expect(host.textContent).not.toContain('当前周期无符合条件的预测候选。')
   }finally{await act(async()=>root.unmount());client.clear();host.remove()}
 })
 
