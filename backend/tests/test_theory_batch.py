@@ -650,3 +650,36 @@ def test_repository_reuses_verified_batch_for_detail_and_new_partition(tmp_path,
         assert calls==[1,1,1]
     finally:
         store.close()
+
+
+def test_one_source_panel_supplies_three_compute_chunks(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services import memory_budget, theory_batch
+
+    symbols = tuple(f"{600000+i}.SH" for i in range(150))
+    now = datetime(2025, 1, 24, 16, tzinfo=ZoneInfo("Asia/Shanghai"))
+    reads, computes = [], []
+    monkeypatch.setattr(memory_budget, "memory_budget", lambda: memory_budget.MemoryBudget(8*1024**3, 4*1024**3))
+
+    def read(members, *args, **kwargs):
+        reads.append(tuple(members))
+        return pl.DataFrame()
+
+    def calculate(chunk, members, *args):
+        computes.append(tuple(members))
+        assert tuple(chunk.assets) == tuple(members)
+        yield from ((symbol, "day", {"symbol": symbol}, None) for symbol in members)
+
+    repo = SimpleNamespace(resolve_asset_type=lambda _: "stock", get_backtest_raw_daily=read)
+    monkeypatch.setattr(theory_batch, "_calculate_chunk", calculate)
+    actual = list(analyze_market(repo, symbols, ("day",), now, workers=1))
+    assert reads == [symbols]
+    assert list(map(len, computes)) == [64, 64, 22]
+    assert [s for s, _, _ in actual] == list(symbols)
+
+    reads.clear()
+    computes.clear()
+    monkeypatch.setattr(memory_budget, "memory_budget", lambda: memory_budget.MemoryBudget(1024**3, 512*1024**2))
+    assert list(analyze_market(repo, symbols, ("day",), now, workers=1)) == actual
+    assert list(map(len, reads)) == [64, 64, 22]

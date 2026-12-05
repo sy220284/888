@@ -389,6 +389,32 @@ def _partition_extension_possible(kind, prefix, terminal):
     return True
 
 
+
+def _retracement_prefix_possible(kind, prefix, prices, interval):
+    """Reject only an already impossible reaction on the Zigzag swing path.
+
+    Use the actual intervening OHLC, not just the swing endpoints. The rule
+    is necessary for these families; platforms, triangles and combinations
+    deliberately retain their full separate search space.
+    """
+    size = len(prefix)
+    if kind not in ("I", "L", "E", "Z") or size not in (3, 5):
+        return True
+    if size == 5 and kind == "Z":
+        return True
+    sign = 1 if prices[prefix[1]] > prices[prefix[0]] else -1
+    low, high = interval(prefix[-2], prefix[-1])
+    reaction_low = low if sign > 0 else -high
+    if reaction_low <= sign * prices[prefix[-3]]:
+        return False
+    if size == 5 and kind == "I":
+        low, high = interval(prefix[0], prefix[1])
+        first_high = high if sign > 0 else -low
+        if reaction_low <= first_high:
+            return False
+    return True
+
+
 def validate_pattern(kind, prices, children, parent_role=None, times=None, extrema=None, final=True):
     result=geometry(kind,prices,times,extrema)
     if result["status"]=="invalid":
@@ -661,7 +687,8 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             if not count:
                 continue
             partial=(*prefix,mid)
-            if not _partition_extension_possible(kind, partition_prices(partial), prices[b]):
+            if (not _partition_extension_possible(kind, partition_prices(partial), prices[b])
+                    or not _retracement_prefix_possible(kind, partial, prices, interval)):
                 yield None,count
                 continue
             yield from partitions(kind,mid,b,n-1,min_leg,prefix)

@@ -26,24 +26,59 @@ class Pivot:
     confirmed_at: int
 
 
+class WaveSwingLattice:
+    """One causal multi-scale Zigzag lattice for discovery and grammar proof.
+
+    A scale is a confirmation radius, not a price-percentage filter. Retain
+    raw extrema as well as alternating swings: exact endpoint and compound
+    searches must never be restricted to the coarse discovery path.
+    """
+    def __init__(self, axis, bars):
+        self.axis = axis
+        self.bars = bars
+        self._events = {}
+        self._swings = {}
+
+    def events(self, radius):
+        if radius not in self._events:
+            self._events[radius] = tuple(
+                Pivot(int(i), self.bars[int(i)]["high" if top else "low"],
+                      bool(top), int(i) + radius)
+                for i, top in self.axis.pivots(radius)
+            )
+        return self._events[radius]
+
+    def swings(self, radius):
+        if radius not in self._swings:
+            self._swings[radius] = tuple(consolidate_pivots(iter(self.events(radius))))
+        return self._swings[radius]
+
+
+def swing_lattice(bars):
+    axis = price_axis(bars)
+    # An axis owns immutable prices. No mutable lattice is shared between
+    # observations, and callers only receive immutable pivot tuples.
+    if axis.wave_lattice is None:
+        axis.wave_lattice = WaveSwingLattice(axis, bars)
+    return axis.wave_lattice
+
+
 def pivot_events(bars: Sequence[dict], radius: int) -> Iterator[Pivot]:
     """Yield each confirmed extremum before same-side consolidation."""
-    for index, is_top in price_axis(bars).pivots(radius):
-        i, top = int(index), bool(is_top)
-        yield Pivot(i, bars[i]["high" if top else "low"], top, i + radius)
+    return iter(swing_lattice(bars).events(radius))
 
 
 def confirmed_pivots(bars: Sequence[dict], radius: int) -> list[Pivot]:
-    return consolidate_pivots(pivot_events(bars, radius))
+    return list(swing_lattice(bars).swings(radius))
 
 
-def endpoint_pivot_query(bars, events):
+def endpoint_pivot_query(bars, events, *, proof_graph=None):
     """Reuse raw events and exact endpoint lookups for queries on this chart."""
     def date_label(value):
         return value.isoformat() if hasattr(value, "isoformat") else value
 
     return {"confirmed_lattice": (), "confirmed_events": events,
-            "proof_graph": WaveProofGraph(bars),
+            "proof_graph": proof_graph if proof_graph is not None else WaveProofGraph(bars),
             "event_coordinates": {(date_label(bars[p.index]["date"]), p.price): p for p in events},
             "event_indices": [p.index for p in events]}
 
@@ -461,7 +496,7 @@ def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, dia
 
 
 def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], bars: Sequence[dict],
-                 radius: int, fine_by_radius: dict[int, list[Pivot]], *,
+                 radius: int, fine_by_radius: dict[int, Sequence[Pivot]], *,
                  budget: SearchBudget | None = None, memo=None, observed_prefix=False) -> list[dict]:
     expected = _SUBDIVISIONS.get(pattern)
     if pattern == "终结倾斜三角":
@@ -572,11 +607,11 @@ def _connector_evidence(record, bars, budget, cache, fine_query):
 def wave_geometry_seed(bars):
     """Only closed-axis geometry; reusable when the later suffix changes."""
     scenarios = []
-    fine_events = list(pivot_events(bars, 1))
-    fine_by_radius = {1: consolidate_pivots(iter(fine_events)),
-                      **{radius: confirmed_pivots(bars, radius) for radius in (2, 4, 8)}}
+    lattice = swing_lattice(bars)
+    fine_events = lattice.events(1)
+    fine_by_radius = {radius: lattice.swings(radius) for radius in (1, 2, 4, 8, 16)}
     for radius in (2, 4, 8, 16):
-        pivots = fine_by_radius[radius] if radius in fine_by_radius else confirmed_pivots(bars, radius)
+        pivots = fine_by_radius[radius]
         for end in range(max(3, len(pivots) - 10), len(pivots) + 1):
             for count in (3, 4, 5, 6, 8, 10, 12, 14):
                 if end < count:
@@ -621,7 +656,7 @@ def wave_geometry_seed(bars):
 
 def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: Sequence[dict] = (),
                    subdivision_budget: int = 60_000, period: str | None = None,
-                   selection_only: bool = False, geometry_seed=None) -> dict:
+                   selection_only: bool = False, geometry_seed=None, proof_graph_factory=None) -> dict:
     """Compute the same candidates and votes; defer chart-only enrichment for a scan."""
     from app.indicators.elliott_market_guidelines import market_guidelines, momentum_series, scenario_zones, triangle_volume_evidence
 
@@ -742,7 +777,8 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
         for record in candidates:
             if any(p["label"] == "X" for p in record["points"]):
                 if fine_query is None:
-                    fine_query = endpoint_pivot_query(bars, fine_events)
+                    fine_query = endpoint_pivot_query(
+                        bars, fine_events, proof_graph=proof_graph_factory() if proof_graph_factory else None)
                 record["connector_evidence"] = _connector_evidence(record, bars, budget, connector_cache, fine_query)
         # Framework 5.3 governance: personality needs bar volumes, which only
         # this layer owns; the governance module itself stays data-free.

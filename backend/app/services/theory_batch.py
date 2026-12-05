@@ -18,6 +18,7 @@ from app.services.theory_checkpoints import cache_write_batch
 from app.services.resident_compute_pool import ResidentComputePool
 
 CHUNK_SIZE = 64
+MAX_READ_PANEL = 3 * CHUNK_SIZE
 RAW_SCHEMA = {"date":pl.Date, **{f"raw_{k}":pl.Float64 for k in ("open","high","low","close","volume")}}
 FACTOR_SCHEMA = {"trade_date":pl.Date,"ex_factor":pl.Float64}
 
@@ -282,13 +283,25 @@ def _wait_shard(future, cancelled):
                 return future.result()
 
 
+def _read_panel_size(chunk_size, days):
+    """Amortize archive selection across compute chunks within memory headroom."""
+    from app.services.memory_budget import memory_budget
+
+    # A conservative calendar-day bound: raw OHLCV, date, symbol and temporary
+    # copies during partitioning/IPC. Keep at least 1 GiB for the server.
+    per_symbol = max(1, days) * 64 * 3
+    headroom = max(0, memory_budget().available_bytes - 1024**3)
+    slots = headroom // per_symbol
+    return min(MAX_READ_PANEL, max(chunk_size, slots // chunk_size * chunk_size))
+
+
 def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw", bi_standard="81",
-                   chunk_size=CHUNK_SIZE, cancelled=None, on_error=None, on_error_record=None,
+                   chunk_size=None, cancelled=None, on_error=None, on_error_record=None,
                    screen_only=False, wave_observations=False, workers=None):
     """Bounded matrix batches with independent, ordered process shards.
 
-    Each source chunk is read once by the owner. Workers receive only frozen
-    columns, never a live repository. Store-owned processes survive sequential scans.
+    A memory-bounded read panel supplies several compute chunks from one
+    verified archive read. Workers receive only frozen columns. Store-owned processes survive sequential scans.
     Results retain symbol/period order; cancellation drains all tasks before unmapping.
     """
     def report(record, original=None):
@@ -305,53 +318,61 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
         raise ValueError("证券范围必须非空且唯一")
     if not periods or len(set(periods)) != len(periods) or set(periods) - {"day", "week", "month"}:
         raise ValueError("批量分析仅接受唯一的日周月周期")
+    default_panel = chunk_size is None
+    chunk_size = CHUNK_SIZE if default_panel else chunk_size
     if not 1 <= chunk_size <= 128:
         raise ValueError("批量大小须为1至128")
     end = as_of or svc.closed_through(now)
     if end > svc.closed_through(now):
         raise ValueError("分析日期必须已收盘")
     start = (end - timedelta(days=9000)).replace(day=1)
+    read_size = _read_panel_size(chunk_size, (end - start).days + 1) if default_panel else chunk_size
     calendar_now = min(now, datetime.combine(end, svc.CLOSE_READY, tzinfo=now.tzinfo)) if as_of else now
     count = _worker_count(len(symbols), workers)
     args = (periods, now, as_of, start, end, calendar_now, price_basis,
             bi_standard, screen_only, wave_observations)
     with structure_cache_session(repo), _market_executor(repo, count, cancelled) as executor:
-        for offset in range(0, len(symbols), chunk_size):
+        for offset in range(0, len(symbols), read_size):
             if cancelled and cancelled():
                 return
-            members = symbols[offset:offset + chunk_size]
+            panel_members = symbols[offset:offset + read_size]
             try:
-                chunk = MarketChunk(repo, members, start, end, price_basis)
+                panel = MarketChunk(repo, panel_members, start, end, price_basis)
             except MemoryError:
                 raise
             except Exception as exc:
-                for symbol in members:
+                for symbol in panel_members:
                     report(TheoryBatchError(symbol, type(exc).__name__, str(exc)), exc)
                 continue
-            if executor is None:
-                with cache_write_batch(chunk):
-                    for symbol, period, payload, exc in _calculate_chunk(chunk, members, *args, cancelled):
-                        if exc is not None:
-                            report(TheoryBatchError(symbol, type(exc).__name__, str(exc), period=period), exc)
-                        else:
-                            yield symbol, period, payload
-                continue
-            # More shards than workers balance dense and sparse Elliott trees.
-            width = max(1, min(4, (len(members) + count - 1) // count))
-            groups = [members[i:i + width] for i in range(0, len(members), width)]
-            with mapped_market_chunk(chunk) as shard:
-                try:
-                    futures = [executor.submit(_run_shard, shard(group), group, *args) for group in groups]
-                    for future in futures:
-                        rows = _wait_shard(future, cancelled)
-                        if rows is None:
-                            return
-                        for symbol, period, payload, error in rows:
-                            if cancelled and cancelled():
-                                return
-                            if error is not None:
-                                report(TheoryBatchError(symbol, *error, period=period))
+            for suboffset in range(0, len(panel_members), chunk_size):
+                if cancelled and cancelled():
+                    return
+                members = panel_members[suboffset:suboffset + chunk_size]
+                chunk = panel.shard(members)
+                if executor is None:
+                    with cache_write_batch(chunk):
+                        for symbol, period, payload, exc in _calculate_chunk(chunk, members, *args, cancelled):
+                            if exc is not None:
+                                report(TheoryBatchError(symbol, type(exc).__name__, str(exc), period=period), exc)
                             else:
                                 yield symbol, period, payload
-                finally:
-                    executor.drain()
+                    continue
+                # More shards than workers balance dense and sparse Elliott trees.
+                width = max(1, min(4, (len(members) + count - 1) // count))
+                groups = [members[i:i + width] for i in range(0, len(members), width)]
+                with mapped_market_chunk(chunk) as shard:
+                    try:
+                        futures = [executor.submit(_run_shard, shard(group), group, *args) for group in groups]
+                        for future in futures:
+                            rows = _wait_shard(future, cancelled)
+                            if rows is None:
+                                return
+                            for symbol, period, payload, error in rows:
+                                if cancelled and cancelled():
+                                    return
+                                if error is not None:
+                                    report(TheoryBatchError(symbol, *error, period=period))
+                                else:
+                                    yield symbol, period, payload
+                    finally:
+                        executor.drain()

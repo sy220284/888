@@ -169,6 +169,7 @@ class PriceAxis:
         self.low = market.low[:, 0] if market is not None else np.asarray([b["low"] for b in bars], dtype=np.float64)
         self._extrema = None
         self._pivot_results = {}
+        self.wave_lattice = None
         self.batch = None
         self.column = None
         self.incremental_identity = None
@@ -243,6 +244,7 @@ class TheoryScope:
         if axis is not None:
             axis = copy(axis)
             axis._pivot_results = {}
+            axis.wave_lattice = None
             axis.incremental_identity, axis.dates = identity, tuple(str(b['date']) for b in bars)
             self.axes[id(bars)] = axis
             # Retain the concrete list: otherwise CPython may reuse its id.

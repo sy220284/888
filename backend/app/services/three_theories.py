@@ -105,6 +105,19 @@ def _shared_chart(bars, kind, calculate, *options, selection_only=False, chart_d
     return _CHART_WORK.run(key, calculate, ttl_s=300)
 
 
+
+def _shared_wave_grammar(repo, bars, chart_digest, budget, calculate, *, durable=True):
+    """A scan and detail view share the exact same certified chart structure.
+
+    The input digest includes the complete closed chart, while cached_structure
+    adds the transitive rule version. An appended/revised chart must use the
+    interval proof checkpoint instead of reusing an obsolete report.
+    """
+    key = _content_digest(("wave-grammar-report-v1", chart_digest, budget))
+    return _shared_chart(bars, "grammar", lambda: cached_structure(repo, key, calculate)
+                         if durable else calculate(), budget, chart_digest=chart_digest)
+
+
 def _cached_daily_f1(inputs, standard, repo=None, symbol=None, price_basis=None):
     # Key the whole observed prefix, including revisions, volume and standard.
     key = (standard, sha256(json.dumps(inputs, default=str, sort_keys=True).encode()).hexdigest())
@@ -891,56 +904,65 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
     active_counts = {}
     forecast_context = None
     if want_elliott:
-        period_counts = {}
-        subdivision_search = {}
-        targets = (period, *other_periods)
-        ledger = SearchLedger(60_000 * len(targets) + 18_000
-                              + 24_000 * {"week": 1, "month": 2}.get(period, 0))
-        for target in targets:
-            _, chart = get_chart(target)
-            suffix = closed_suffix(chart)
-            intraday = period == "minute"
-            lane = ledger.reserve(f"subdivision:{target}", 60_000)
-            chart_digest = chart_identity(target)
+        with ExitStack() as proof_stack:
+            period_counts = {}
+            subdivision_search = {}
+            targets = (period, *other_periods)
+            ledger = SearchLedger(60_000 * len(targets) + 18_000
+                                  + 24_000 * {"week": 1, "month": 2}.get(period, 0))
+            graph = None
+            def current_graph():
+                nonlocal graph
+                if graph is None:
+                    graph = proof_stack.enter_context(wave_proof_checkpoint(repo, symbol, price_basis, period, bars))
+                return graph
 
-            def scenarios_for_observation():
-                seed = _shared_chart(chart, "wave_geometry_seed", lambda: wave_geometry_seed(chart),
-                                     chart_digest=chart_digest)
-                return wave_scenarios(chart, intraday=intraday, post_bars=suffix,
-                                      subdivision_budget=lane.limit, period=target,
-                                      selection_only=screen_only, geometry_seed=seed)
+            for target in targets:
+                _, chart = get_chart(target)
+                suffix = closed_suffix(chart)
+                intraday = period == "minute"
+                lane = ledger.reserve(f"subdivision:{target}", 60_000)
+                chart_digest = chart_identity(target)
 
-            scenarios = _shared_chart(chart, "wave_scenarios", scenarios_for_observation,
-                intraday, _content_digest(suffix), lane.limit, target,
-                selection_only=screen_only, chart_digest=chart_digest)
-            period_counts[target], active_counts[target] = scenarios["recognition"], scenarios["active"]
-            if target == period:
-                payload["elliott_projection_coverage"] = scenarios.get("projection_coverage")
+                def scenarios_for_observation(chart=chart, chart_digest=chart_digest, intraday=intraday,
+                                              suffix=suffix, lane=lane, target=target):
+                    seed = _shared_chart(chart, "wave_geometry_seed", lambda: wave_geometry_seed(chart),
+                                         chart_digest=chart_digest)
+                    return wave_scenarios(chart, intraday=intraday, post_bars=suffix,
+                                          subdivision_budget=lane.limit, period=target,
+                                          selection_only=screen_only, geometry_seed=seed,
+                                          proof_graph_factory=current_graph if target == period and chart is bars else None)
+
+                scenarios = _shared_chart(chart, "wave_scenarios", scenarios_for_observation,
+                    intraday, _content_digest(suffix), lane.limit, target,
+                    selection_only=screen_only, chart_digest=chart_digest)
+                period_counts[target], active_counts[target] = scenarios["recognition"], scenarios["active"]
+                if target == period:
+                    payload["elliott_projection_coverage"] = scenarios.get("projection_coverage")
+                    if not screen_only:
+                        payload["elliott_governance"] = scenarios["governance"]
+                        payload["elliott_fib_time_windows"] = scenarios["fib_time_windows"]
+                if "subdivision_search" in scenarios:
+                    report = scenarios["subdivision_search"]
+                    lane.record(report["spent"], report["exhausted"])
+                    subdivision_search[target] = report
+            payload["elliott_subdivision_search"] = subdivision_search
+            payload["elliott"] = period_counts[period]
+            lane = ledger.reserve("grammar", 18_000)
+            def grammar_for_observation():
+                return parse_wave_grammar(bars, budget=lane.limit, proof_graph=current_graph())
+
+            grammar = _shared_wave_grammar(repo, bars, chart_identity(period), lane.limit,
+                                           grammar_for_observation, durable=period != "minute")
+            payload["elliott_grammar"] = grammar
+            lane.record(grammar.get("partitions_examined", 0) + grammar.get("combinations_examined", 0),
+                        grammar.get("budget_exhausted", False))
+            if other_periods:
                 if not screen_only:
-                    payload["elliott_governance"] = scenarios["governance"]
-                    payload["elliott_fib_time_windows"] = scenarios["fib_time_windows"]
-            if "subdivision_search" in scenarios:
-                report = scenarios["subdivision_search"]
-                lane.record(report["spent"], report["exhausted"])
-                subdivision_search[target] = report
-        payload["elliott_subdivision_search"] = subdivision_search
-        payload["elliott"] = period_counts[period]
-        lane = ledger.reserve("grammar", 18_000)
-        def grammar_for_observation():
-            with wave_proof_checkpoint(repo, symbol, price_basis, period, bars) as graph:
-                return parse_wave_grammar(bars, budget=lane.limit, proof_graph=graph)
-
-        grammar = _shared_chart(bars, "grammar", grammar_for_observation,
-                                lane.limit, chart_digest=chart_identity(period))
-        payload["elliott_grammar"] = grammar
-        lane.record(grammar.get("partitions_examined", 0) + grammar.get("combinations_examined", 0),
-                    grammar.get("budget_exhausted", False))
-        if other_periods:
-            if not screen_only:
-                payload["elliott_top_down"] = top_down_analysis(period_counts)
-            forecast_context = top_down_analysis(active_counts)
-            _cross_period_wave(payload, period, symbol, price_basis, prepared, ledger, repo=repo)
-        payload["elliott_search_budget"] = ledger.snapshot()
+                    payload["elliott_top_down"] = top_down_analysis(period_counts)
+                forecast_context = top_down_analysis(active_counts)
+                _cross_period_wave(payload, period, symbol, price_basis, prepared, ledger, repo=repo)
+            payload["elliott_search_budget"] = ledger.snapshot()
 
     if want_gann:
         _calculate_gann(payload, repo, symbol, period, now, anchor, side, unit, price_basis,
