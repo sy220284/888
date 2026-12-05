@@ -494,6 +494,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
   // 检查器「证据」页签：随当前理论页签切换的规则层证据。
   const evidencePane = <div className="space-y-3">
     {tab === 'chan' && <>
+      {chan?.early_warning && <p className="text-xs">潜在{chan.early_warning.direction==="up"?"底部":"顶部"} · {chan.early_warning.status==="strengthening"?"回撤证据增强":"力度衰减观察"} · MACD 均值比 {(chan.early_warning.macd_rate_ratio*100).toFixed(0)}% · 失效边界 {formatPrice(chan.early_warning.invalidation)}</p>}
       {chan?.f1?.point_readiness && <p className="text-xs text-muted">
         高级别点位：{({ no_completed_base_movement:'尚无闭合走势', insufficient_completed_units:'闭合走势不足',
           chain_unconfirmed:'点位链待确认', confirmed_points:'已有条件点位' } as Record<string,string>)[chan.f1.point_readiness.status]}
@@ -912,7 +913,8 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
               <summary className="cursor-pointer font-medium">自动完整走势与级别递归</summary>
               <p className="text-muted">已完成线段 {chan.f1.segments.length}{chan.f1.observed_bars ? ` · 回放 ${chan.f1.observed_bars} 根` : ""} · {chanF1StatusName(chan.f1.status)}</p>
               {chan.f1.first_observed_at && <p>回放 {chan.f1.first_observed_at.slice(0, 10)}—{chan.f1.last_observed_at?.slice(0, 10) ?? data.latest_bar}{chan.f1.origin_limit && ` · ${chanF1OriginLimitName(chan.f1.origin_limit)}`}</p>}
-              <ChanF1Timeline levels={chan.f1.levels} />
+              {chan.f1.origin_review && <details className="space-y-1"><summary>多起点条件复核 · {chan.f1.origin_review.evaluated_origins}/{chan.f1.origin_review.eligible_origins} 个起点</summary><p>共同闭合走势 {chan.f1.origin_review.consensus_levels[0]?.movements.length??0} 段</p>{chan.f1.origin_review.candidates.map(row=><p key={row.origin} className="text-muted">{row.origin.slice(0,10)} · 条件闭合 {row.movement_count} 段</p>)}</details>}
+               <ChanF1Timeline levels={chan.f1.levels} />
               {chan.f1.levels.map(level => <details key={level.level} open>
                 <summary>{chanLevelName(level.level)} · 完整走势 {level.movements.length}</summary>
                 {level.next_level_scan && <p>上一级结构与 MACD 力度支持 {level.next_level_scan.results.filter(r => r.status === 'confirmed').length} 项</p>}

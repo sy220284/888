@@ -121,6 +121,12 @@ def evaluate_forward(payload, future, target_path, all_daily, metrics, origin_cl
     if not forecast:
         return
     assess_layers(payload,metrics)
+    chan=payload.get("chan") or {}
+    review=(chan.get("f1") or {}).get("origin_review")
+    if review:
+        m=metrics["research_chan_origins"]
+        m["observations"]+=1
+        m["common_conditional_closed"]+=int(bool(review.get("consensus_levels")))
     if forecast.get("status")!="available":
         for theory in ("chan","elliott","gann"):
             direction_eval(metrics["forecast_"+theory],0,payload["bars"],future,origin_close)
@@ -146,6 +152,9 @@ def evaluate_forward(payload, future, target_path, all_daily, metrics, origin_cl
                               "equal_distance_forecast_hit":int(any((b["high"]>=target if d==1 else b["low"]<=target) for b in target_path))})
         return d
     selected=forecast["selected"]
+    warning=chan.get("early_warning")
+    early_direction={"up":1,"down":-1}.get(warning["direction"],0) if warning and warning["status"]=="strengthening" else 0
+    direction_eval(metrics["research_chan_early_warning"],early_direction,bars,future,origin_close)
     evaluate_wave_duration(selected["elliott"], future, metrics["research_elliott_duration"], history=bars)
     evaluate_wave_invalidation(selected["elliott"], target_path, metrics["research_elliott_invalidation"])
     ds={name:score("forecast_"+name,selected[name]) for name in ("chan","elliott","gann")}

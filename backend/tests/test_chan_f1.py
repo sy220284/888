@@ -596,3 +596,37 @@ def test_upper_partition_and_lineage_checkpoint_exact_append_batch_revision(monk
     with prepared_causal_partition(revised,revised[-1].confirmed_dt,"L2",state):
         assert confirm_level_up(revised,revised[-1].confirmed_dt,"L2")==expected
     assert calls==[len(revised)]
+
+
+def test_origin_review_replays_original_arrival_batches():
+    from app.indicators.chan_origin_review import review_origins
+    items=segments([10,20,12,18,25,22,15,19,14,25,20,10,14])
+    batches=[(s.evidence_dt,items[:i+1]) for i,s in enumerate(items)]
+    _,evidence,_=freeze_f1(batches)
+    start=items[0].start_dt
+    inputs=[{"dt":start+timedelta(days=i),"open":20.,"high":21.,"low":19.,"close":20.}
+            for i in range(len(items)+2)]
+    review=review_origins(evidence,inputs)
+    assert review["evaluated_origins"]==len(items)-2
+    for i,row in enumerate(review["candidates"]):
+        moves,_,_=freeze_f1([(s.evidence_dt,items[i:j+1]) for j,s in enumerate(items) if j>=i])
+        assert row["movement_count"]==len(moves)
+    assert review["scope"]=="conditional_origin_hypotheses"
+
+
+def test_early_warning_uses_weaker_same_side_macd_before_strict_confirmation():
+    from app.indicators.chan_early_warning import compare_legs
+    start=datetime(2025,1,1)
+    bars=[{"dt":start+timedelta(days=i),"high":11.,"low":9.,"close":10.} for i in range(40)]
+    bars[25].update(high=20.,close=19.)
+    bars[36].update(high=21.,close=20.)
+    bars[-1]["close"]=19.
+    hist=[2.]*40
+    for i in range(31,37):
+        hist[i]=.5
+    warning=compare_legs(bars,hist,20,25,30,1,[100.]*40)
+    assert warning["direction"]=="down"
+    assert warning["status"]=="strengthening"
+    assert warning["invalidation"]==21.
+    assert warning["macd_rate_ratio"]==.25
+    assert compare_legs(bars,[2.]*40,20,25,30,1,[100.]*40) is None

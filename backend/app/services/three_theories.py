@@ -766,6 +766,11 @@ def _calculate_chan(repo, symbol, period, end, bi_standard, price_basis, prepare
                   "last_observed_at": f1_inputs[-1]["dt"].isoformat(),
                   "origin_limit": origin_limit, "calendar_prefix_unverified": f1_coverage["calendar_prefix_unverified"]}
     if not screen_only:
+        from app.indicators.chan_early_warning import early_warning
+        from app.indicators.chan_origin_review import review_origins
+        chan["early_warning"]=early_warning(inputs,chan_result,[row.get("volume") for row in rows])
+        if not f1.get("levels") and f1.get("segments"):
+            chan["f1"]["origin_review"]=review_origins(f1["segments"],f1_inputs)
         chan["segment_decomposition"] = {
             "basis": "已完成线段",
             "same_level": [move.to_dict() for move in same_level_decompose(confirmed_segments)],
