@@ -232,12 +232,24 @@ def govern_scenarios(records, personalities=None):
                 "basis": "framework_volume_personality"},
         }
         score = sum(1 for item in evidence.values() if item["state"] == "pass")
+        target_prices = []
+        for target in record.get("targets") or []:
+            price = target.get("price") if isinstance(target, dict) else target
+            if isinstance(price, (int, float)) and price > 0:
+                target_prices.append(price)
         groups.setdefault(key, []).append({
             "identity": _identity(record), "pattern": record["pattern"],
             "evidence_score": score, "evidence": evidence,
             "research_marks": _research_marks(record),
             "component_count": _component_count(record),
             "alternation_dimensions": _alternation_dimensions(record),
+            # Carry the record's own structural invalidation and projection
+            # targets through governance so the evidence page can show, for
+            # every ranked candidate, where it is wrong and what it projects.
+            # Values are copied verbatim from the record; governance never
+            # recomputes or invents them.
+            "invalidation": record.get("invalidation"),
+            "targets": target_prices,
         })
     result = []
     for (direction, start, end, degree), rows in sorted(

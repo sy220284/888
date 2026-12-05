@@ -546,7 +546,7 @@ export interface TheoryResult {
       recursive_levels: { level: number; count: number; moves: ChanDecompositionMove[] }[]
     }
   } | null
-  elliott_governance?: { version: string; basis: string; groups: { group: { direction: string; start: string; end: string; degree_index: number | null }; primary: {pattern: string; points: string[]} | null; co_leaders: {pattern: string; points: string[]}[]; ranking: { identity: {pattern: string; points: string[]}; pattern: string; evidence_score: number; research_marks: number; component_count: number }[] }[] } | null
+  elliott_governance?: { version: string; basis: string; groups: { group: { direction: string; start: string; end: string; degree_index: number | null }; primary: {pattern: string; points: string[]} | null; co_leaders: {pattern: string; points: string[]}[]; ranking: { identity: {pattern: string; points: string[]}; pattern: string; evidence_score: number; research_marks: number; component_count: number; invalidation: number | null; targets: number[] }[] }[] } | null
   elliott_fib_time_windows?: { anchor_date: string | null; basis: string; windows: { offset_bars: number; date: string | null; status: 'within_data' | 'beyond_data' }[] } | null
   elliott_projection_coverage?: { groups:number; structural_candidates:number; projectable:number; comparable_groups:number } | null
   elliott_coarse?: TheoryResult["elliott"] | null

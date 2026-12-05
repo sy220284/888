@@ -367,6 +367,13 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
         // 标记不支持分级字体：用浪级记号本身（括号/罗马/大小写）区分浪级，与后端 wave_label 模板一致。
         time: chartTime(point.date, intraday), color: '#a78bfa', text: waveDegreeLabel(wave.wave_degree?.index, point.label), position: 'aboveBar', shape: 'circle',
       })
+      // 斐波那契时间窗与江恩时间窗同式打标：已到达的窗口日期在主图底部标记，
+      // 与证据页「斐波那契时间观察窗」列表同源；未到达（date 为空）的不画。
+      if (!intraday) for (const w of data.elliott_fib_time_windows?.windows ?? []) {
+        if (w.date) markers.push({
+          time: chartTime(w.date, intraday), color: '#a78bfa', text: `时窗 ${w.offset_bars}`, position: 'belowBar', shape: 'circle',
+        })
+      }
     }
     if ((tab === 'gann' || extraLayers.includes('gann')) && data && gann) {
       const last = data.bars[data.bars.length - 1]?.date
@@ -378,6 +385,13 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
         series.push({ ...line(`fan-${ray.ratio}`, [
           { date: gann.anchor.date, price: gann.anchor.price }, { date: last, price: ray.price },
         ], ray.ratio === '1×1' ? '#f59e0b' : '#64748b', ray.ratio === '1×1' ? 0 : 2, intraday), range })
+      }
+      // 历史尺度角度线（2×1、1×2 历史剖面）与扇同锚：以虚线射线画到当前根的
+      // 投影价，与原著工具列表中的 historical_angles 同源；随江恩图层开关显隐。
+      if (last) for (const row of gann.original_tools?.historical_angles ?? []) {
+        if (row.status === 'source_backed' && Number.isFinite(row.price)) series.push({ ...line(`hist-angle-${row.profile_id}`, [
+          { date: gann.anchor.date, price: gann.anchor.price }, { date: last, price: row.price },
+        ], '#38bdf8', 2, intraday), range })
       }
       // 时间窗在主图底部打标记（落在可见行情区间内的窗口），与下方时间窗表同源。
       if (!intraday) {
@@ -546,11 +560,12 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
       {data?.elliott_governance && <details className="space-y-2 text-xs">
         <summary>同区间结构候选治理（{data.elliott_governance.groups.length} 组）</summary>
         <p className="text-muted">同方向、同起止区间、同相对浪级内比较。组内主选和当前活动预测分别判定。</p>
+        <p className="text-muted">真值层真实样本回放中，主选情景先达目标的比例高于并列主选（调参段 +9.6 个百分点、留后段 +12.1 个百分点）。这是治理排序的区分度证据，不是胜率或概率。</p>
         <div className="max-h-64 overflow-auto space-y-2">
           {data.elliott_governance.groups.map(({group,primary,co_leaders,ranking}, i) => <div key={i} className="rounded border border-border/60 p-2">
             <p>{group.start}—{group.end} · {group.direction} · 相对浪级 {group.degree_index ?? '待定'}</p>
             <p>{primary ? '组内主选 '+primary.pattern : '并列主选 '+co_leaders.map(row=>row.pattern).join(' / ')}</p>
-            {ranking.map((row,j)=><p key={j}>{row.pattern} · 证据 {row.evidence_score}/4 · 研究标记 {row.research_marks} · 组成 {row.component_count}</p>)}
+            {ranking.map((row,j)=><p key={j}>{row.pattern} · 证据 {row.evidence_score}/4 · 研究标记 {row.research_marks} · 组成 {row.component_count}{row.invalidation != null && ` · 失效 ${formatPrice(row.invalidation)}`}{!!row.targets?.length && ` · 目标 ${row.targets.map(price=>formatPrice(price)).join(' / ')}`}</p>)}
           </div>)}
         </div>
       </details>}

@@ -35,6 +35,22 @@ def test_evidence_score_counts_each_family_once():
     assert out["groups"][0]["primary"] == row["identity"]
 
 
+def test_ranking_rows_carry_record_invalidation_and_target_prices():
+    rec = record("五浪推动", IMPULSE)
+    rec["invalidation"] = 95.0
+    rec["targets"] = [{"price": 180.0, "ratio": 1.0}, {"price": 210.5},
+                      {"price": -3.0}, {"ratio": 0.618}, "junk"]
+    row = govern_scenarios([rec])["groups"][0]["ranking"][0]
+    assert row["invalidation"] == 95.0
+    assert row["targets"] == [180.0, 210.5]
+
+
+def test_ranking_rows_default_invalidation_none_and_targets_empty():
+    row = govern_scenarios([record("五浪推动", IMPULSE)])["groups"][0]["ranking"][0]
+    assert row["invalidation"] is None
+    assert row["targets"] == []
+
+
 def test_same_family_children_fail_alternation_and_missing_data_stays_unknown():
     rec = record("五浪推动", IMPULSE,
                  subdivision=[leg("2", "锯齿调整"), leg("4", "锯齿调整")])

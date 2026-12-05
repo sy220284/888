@@ -101,9 +101,9 @@ it('exposes the original-course decomposition, extension and square evidence', a
     elliott_governance: {version:'wave-governance-v1',basis:'framework_5_3_three_key',groups:[{
       group:{direction:'下行',start:'2026-11-19',end:date,degree_index:2},primary:null,
       co_leaders:[{pattern:'锯齿 C 浪候选',points:['2026-11-19',date]}],
-      ranking:[{identity:{pattern:'锯齿 C 浪候选',points:['2026-11-19',date]},pattern:'锯齿 C 浪候选',evidence_score:1,research_marks:1,component_count:2}],
+      ranking:[{identity:{pattern:'锯齿 C 浪候选',points:['2026-11-19',date]},pattern:'锯齿 C 浪候选',evidence_score:1,research_marks:1,component_count:2,invalidation:12.5,targets:[8,6.5]}],
     }]},
-    elliott_fib_time_windows:{anchor_date:date,basis:'fibonacci_bar_counts_list_only',windows:[{offset_bars:5,date:null,status:'beyond_data'}]},
+    elliott_fib_time_windows:{anchor_date:date,basis:'fibonacci_bar_counts_list_only',windows:[{offset_bars:1,date:'2026-11-19',status:'within_data'},{offset_bars:5,date:null,status:'beyond_data'}]},
     elliott_subdivision_search: {day:{budget:100,spent:100,exhausted:true}},
     elliott_grammar: {
       partial_candidate_count: 2,
@@ -139,13 +139,18 @@ it('exposes the original-course decomposition, extension and square evidence', a
       },
     },
     gann: {
-      anchor: { date, price: 12 }, time_count_modes: {bar:'anchor_excluded'}, scale: 0.7, elapsed_bars: 0, fan: [], square_of_nine: [],
+      anchor: { date: '2026-11-19', price: 12 }, time_count_modes: {bar:'anchor_excluded'}, scale: 0.7, elapsed_bars: 0, fan: [], square_of_nine: [],
       time_windows: [], range_divisions: [], price_time_square: { price: 12 }, confluence: { active: false },
       original_squares: [{
         kind: 'high', anchor_date: date, price_points: 12, period: 'day', breached_at: null,
         windows: [{ multiple: 1, exact_periods: 12, whole_periods: 12, date: null,
           calendar_date: '2026-12-01', session_date: null }],
       }],
+      original_tools: {
+        profile_id: 'test', anniversaries: [], divisions: null, anchor_events: [], hex_ring_ends: [],
+        source_unverified: [], point_swing: { direction: null, turns: [] }, point_swing_scope: 'test',
+        historical_angles: [{ profile_id: 'm123:price_per_time=2/1', status: 'source_backed', price: 12.7 }],
+      },
     },
   }
   fetchTheories.mockResolvedValue(expanded)
@@ -175,9 +180,17 @@ it('exposes the original-course decomposition, extension and square evidence', a
     expect(host.textContent).toContain('部分子浪已有证据，整组待确认')
     expect(host.textContent).toContain('月线端点与该周真实极值不一致')
     expect(host.textContent).toContain('第 3 浪 · 延长幅度候选，细分待证')
+    await vi.waitFor(() => {
+      const props = plotProps.mock.calls.at(-1)![0] as { markers?: { text: string }[] }
+      expect(props.markers?.some(marker => marker.text === '时窗 1')).toBe(true)
+    })
     await click('证据')
     expect(host.textContent).toContain('同区间结构候选治理')
     expect(host.textContent).toContain('并列主选')
+    expect(host.textContent).toContain('治理排序的区分度证据，不是胜率或概率')
+    expect(host.textContent).toContain('+9.6 个百分点')
+    expect(host.textContent).toContain('失效 12.5')
+    expect(host.textContent).toContain('目标 8 / 6.5')
     expect(host.textContent).toContain('尚未到达观察根数')
     await click('研究')
     expect(host.textContent).toContain('平台 · 子型待定 · 研究待核')
@@ -186,6 +199,10 @@ it('exposes the original-course decomposition, extension and square evidence', a
     expect(host.textContent).toContain('候选 0')
     expect(host.textContent).not.toContain('可用父位')
     await click('江恩理论')
+    await vi.waitFor(() => {
+      const props = plotProps.mock.calls.at(-1)![0] as { series: { id: string }[] }
+      expect(props.series.some(series => series.id === 'hist-angle-m123:price_per_time=2/1')).toBe(true)
+    })
     await click('研究')
     expect(host.textContent).toContain('次日开盘模拟 · 收益 1.00%')
     expect(host.textContent).toContain('原版三种时价方正')
