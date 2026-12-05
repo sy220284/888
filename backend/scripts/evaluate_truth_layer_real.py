@@ -187,6 +187,7 @@ def main():
                 "observations_evaluated": 0, "ineligible_cutoffs": 0,
                 "stale_daily": 0, "analysis_error": 0}
     evaluated_symbols = []
+    evaluated_by_segment = {"tuning": 0, "holdout": 0}
     pairs = [] if args.gann_ab else None
 
     for source in sources:
@@ -236,6 +237,7 @@ def main():
                                "error": str(exc)[:200]})
                 continue
             coverage["observations_evaluated"] += 1
+            evaluated_by_segment[segment] += 1
             symbol_evaluated = True
             evaluate_chan_points(payload, all_bars, metrics[segment], seen,
                                  samples[segment], after=args.split if segment == "holdout" else None)
@@ -320,7 +322,8 @@ def main():
                   "evaluated_symbols": evaluated_symbols,
                   "cutoffs": [c.isoformat() for c in cutoffs],
                   "split_date": args.split.isoformat(),
-                  "coverage": coverage, "errors": errors},
+                  "coverage": coverage, "evaluated_by_segment": evaluated_by_segment,
+                  "errors": errors},
         "segments": {name: {"rates": truth_rates(metrics[name]),
                             "chan_medians": sample_medians(samples[name])}
                      for name in ("tuning", "holdout")},
