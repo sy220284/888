@@ -619,3 +619,34 @@ def test_fused_raw_validation_matches_independent_previous_path(asset):
                     closed_dates=closed,quarantined_dates=q)) == capture(
             lambda e,q:_raw_validation_reference(frame.rename({f"raw_{k}":k for k in
                   ("open","high","low","close","volume")}),start,end,asset,e,closed,q))
+
+
+def test_repository_reuses_verified_batch_for_detail_and_new_partition(tmp_path, monkeypatch):
+    from app.repository import DataStore, KlineRepository
+    store=DataStore(tmp_path,defer_database=True)
+    repo=KlineRepository(store)
+    symbols=["600000.SH","600001.SH"]
+    days=[date(2025,1,2),date(2025,1,3)]
+    def write(day,value):
+        folder=tmp_path/"kline_daily"/f"date={day.isoformat()}"
+        folder.mkdir(exist_ok=True)
+        pl.DataFrame({"symbol":symbols,"date":[day,day],"volume":[100.,100.],
+            **{name:[value,value+1] for name in ("open","high","low","close")}}).write_parquet(folder/"part.parquet")
+    write(days[0],10.)
+    original=repo._scan_raw_daily_files
+    calls=[]
+    def scan(files,*args):
+        calls.append(len(files))
+        return original(files,*args)
+    monkeypatch.setattr(repo,"_scan_raw_daily_files",scan)
+    try:
+        assert repo.get_theory_raw_daily(symbols,days[0],days[0]).height==2
+        assert repo.get_theory_raw_daily(symbols[:1],days[0],days[0])["raw_close"].to_list()==[10.]
+        write(days[1],12.)
+        assert repo.get_theory_raw_daily(symbols[:1],days[0],days[1]).sort("date")["raw_close"].to_list()==[10.,12.]
+        assert calls==[1,1]
+        write(days[0],9.)
+        assert repo.get_theory_raw_daily(symbols[:1],days[0],days[1]).sort("date")["raw_close"].to_list()==[9.,12.]
+        assert calls==[1,1,1]
+    finally:
+        store.close()

@@ -1753,16 +1753,31 @@ class KlineRepository:
             if not files:
                 raise RawDailyUnavailable("回测区间没有本地原始日 K，请先同步行情")
             prior = None
+            exact_prior = None
             if reuse:
                 with self._theory_daily_lock:
-                    prior = self._theory_daily_windows.get(cache_key)
+                    exact_prior = prior = self._theory_daily_windows.get(cache_key)
                     if prior is not None:
                         self._theory_daily_windows.move_to_end(cache_key)
+                    elif symbols:
+                        # A verified batch window can also supply its subsets.
+                        requested=set(symbols)
+                        shared=next((key for key in reversed(self._theory_daily_windows)
+                                     if key[0]==table and key[2]==fields
+                                     and (not key[1] or requested.issubset(key[1]))),None)
+                        if shared is not None:
+                            prior=self._theory_daily_windows[shared]
+                            self._theory_daily_windows.move_to_end(shared)
+                if prior is not None and exact_prior is None:
+                    manifest,frame,size=prior
+                    prior=manifest,frame.filter(pl.col("symbol").is_in(symbols)),size
             if prior is None:
                 prices = self._scan_raw_daily_files(files, symbols, fields)
             else:
                 existing, previous, _ = prior
                 if existing == files:
+                    if previous.is_empty():
+                        raise RawDailyUnavailable("所选标的没有本地原始日 K，请先同步行情")
                     return previous.clone()
                 # An entire partition is the unit of replacement. Re-read all
                 # of its files when one part is revised, added or removed.
@@ -1784,7 +1799,7 @@ class KlineRepository:
             budget = 64 * 1024**2
             if size <= budget:
                 with self._theory_daily_lock:
-                    if self._theory_daily_windows.get(cache_key) is prior:
+                    if self._theory_daily_windows.get(cache_key) is exact_prior:
                         self._theory_daily_windows[cache_key] = files, prices.clone(), size
                         self._theory_daily_windows.move_to_end(cache_key)
                         total = sum(entry[2] for entry in self._theory_daily_windows.values())
