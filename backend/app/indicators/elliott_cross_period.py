@@ -236,14 +236,14 @@ def reconcile_period(parent, period, daily_bars, searcher=None, *, mapped=None, 
     return result
 
 
-def reconcile_candidates(candidates,period,daily_bars,budget=24000):
+def reconcile_candidates(candidates,period,daily_bars,budget=24000, *, proof_graph=None):
     """Rank every displayed parent, using a shared lattice, cache and budget."""
     if budget<1:
         raise ValueError("跨周期搜索预算必须为正")
     if not candidates:
         return None
     shared = SearchBudget(budget)
-    search = _shared_search(daily_bars, shared)
+    search = _shared_search(daily_bars, shared, proof_graph=proof_graph)
     evaluated=[]
     groups = _groups(daily_bars, period)
     for i,parent in enumerate(candidates):
@@ -273,8 +273,10 @@ def reconcile_candidates(candidates,period,daily_bars,budget=24000):
     return best
 
 
-def _shared_search(bars, budget):
+def _shared_search(bars, budget, *, proof_graph=None):
     fine_query = endpoint_pivot_query(bars, list(pivot_events(bars, 1)))
+    if proof_graph is not None:
+        fine_query["proof_graph"] = proof_graph
     scales = {}
     cache = {}
 
@@ -321,7 +323,7 @@ def _shared_search(bars, budget):
     return search
 
 
-def reconcile_month_through_weeks(candidates, daily_bars, weekly_bars, budget=24000):
+def reconcile_month_through_weeks(candidates, daily_bars, weekly_bars, budget=24000, *, day_graph=None, week_graph=None):
     """Test adjacent-period grammar, requiring each week extreme to share its daily source."""
     if budget < 1:
         raise ValueError("跨周期搜索预算必须为正")
@@ -332,8 +334,8 @@ def reconcile_month_through_weeks(candidates, daily_bars, weekly_bars, budget=24
     daily_by_month = _groups(daily_bars, "month")
     week_budget = SearchBudget(budget // 2)
     day_budget = SearchBudget(budget - budget // 2)
-    week_search = _shared_search(weekly_bars, week_budget)
-    day_search = _shared_search(daily_bars, day_budget)
+    week_search = _shared_search(weekly_bars, week_budget, proof_graph=week_graph)
+    day_search = _shared_search(daily_bars, day_budget, proof_graph=day_graph)
 
     def finer_proof(candidate, final):
         proof = reconcile_period(candidate, "week", daily_bars, searcher=day_search, final=final, shared_budget=day_budget,

@@ -2,6 +2,7 @@
 
 import json
 from copy import deepcopy
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from hashlib import sha256
@@ -56,7 +57,7 @@ from app.indicators.gann_original import original_analysis, reverse_swing_observ
 from app.services.theory_minute import read_minutes
 from app.services.theory_rulebook import rulebook_provenance
 from app.services.shared_work import SharedWork
-from app.services.theory_checkpoints import daily_f1_checkpoint, cached_gann_swing
+from app.services.theory_checkpoints import daily_f1_checkpoint, cached_gann_swing, wave_proof_checkpoint
 from app.services.theory_structure_store import cached_structure, code_version, read_structure
 from app.repository import RawDailyUnavailable
 from app.polars_guard import guarded_collect
@@ -774,25 +775,29 @@ def _calculate_chan(repo, symbol, period, end, bi_standard, price_basis, prepare
     return {**chan, "bi_standard": bi_standard, "signal_mode": "笔级候选"}
 
 
-def _cross_period_wave(payload, period, symbol, price_basis, prepared, ledger):
+def _cross_period_wave(payload, period, symbol, price_basis, prepared, ledger, *, repo=None):
     if period != "day" and payload["elliott_grammar"]["candidates"]:
         daily = prepared.cross_axis("day")
         daily_axis, axis_coverage = daily.bars, daily.coverage
         bind_axis(daily_axis, symbol, (symbol, 'cross-day', price_basis))
         candidates = payload["elliott_grammar"]["candidates"]
         lane = ledger.reserve("cross:direct", 24_000)
-        cross = reconcile_candidates(candidates, period, daily_axis, budget=lane.limit)
-        lane.record(cross["search_evaluations"], cross["budget_exhausted"])
-        cross["price_basis"] = price_basis
-        cross["daily_axis"] = {**axis_coverage, "start": daily_axis[0]["date"] if daily_axis else None,
-                               "end": daily_axis[-1]["date"] if daily_axis else None}
-        if period == "month":
-            weekly_axis = prepared.cross_axis("week").bars
-            bind_axis(weekly_axis, symbol, (symbol, 'cross-week', price_basis))
-            lane = ledger.reserve("cross:adjacent", 24_000)
-            adjacent = reconcile_month_through_weeks(candidates, daily_axis, weekly_axis, budget=lane.limit)
-            lane.record(adjacent["search_evaluations"], adjacent["budget_exhausted"])
-            cross["adjacent_period"] = adjacent
+        with ExitStack() as stack:
+            day_graph = stack.enter_context(wave_proof_checkpoint(repo, symbol, price_basis, "cross-day", daily_axis))
+            cross = reconcile_candidates(candidates, period, daily_axis, budget=lane.limit, proof_graph=day_graph)
+            lane.record(cross["search_evaluations"], cross["budget_exhausted"])
+            cross["price_basis"] = price_basis
+            cross["daily_axis"] = {**axis_coverage, "start": daily_axis[0]["date"] if daily_axis else None,
+                                   "end": daily_axis[-1]["date"] if daily_axis else None}
+            if period == "month":
+                weekly_axis = prepared.cross_axis("week").bars
+                bind_axis(weekly_axis, symbol, (symbol, 'cross-week', price_basis))
+                lane = ledger.reserve("cross:adjacent", 24_000)
+                week_graph = stack.enter_context(wave_proof_checkpoint(repo, symbol, price_basis, "cross-week", weekly_axis))
+                adjacent = reconcile_month_through_weeks(candidates, daily_axis, weekly_axis, budget=lane.limit,
+                                                          day_graph=day_graph, week_graph=week_graph)
+                lane.record(adjacent["search_evaluations"], adjacent["budget_exhausted"])
+                cross["adjacent_period"] = adjacent
         payload["elliott_cross_period"] = cross
 
 
@@ -913,7 +918,11 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
         payload["elliott_subdivision_search"] = subdivision_search
         payload["elliott"] = period_counts[period]
         lane = ledger.reserve("grammar", 18_000)
-        grammar = _shared_chart(bars, "grammar", lambda: parse_wave_grammar(bars, budget=lane.limit),
+        def grammar_for_observation():
+            with wave_proof_checkpoint(repo, symbol, price_basis, period, bars) as graph:
+                return parse_wave_grammar(bars, budget=lane.limit, proof_graph=graph)
+
+        grammar = _shared_chart(bars, "grammar", grammar_for_observation,
                                 lane.limit, chart_digest=chart_identity(period))
         payload["elliott_grammar"] = grammar
         lane.record(grammar.get("partitions_examined", 0) + grammar.get("combinations_examined", 0),
@@ -922,7 +931,7 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
             if not screen_only:
                 payload["elliott_top_down"] = top_down_analysis(period_counts)
             forecast_context = top_down_analysis(active_counts)
-            _cross_period_wave(payload, period, symbol, price_basis, prepared, ledger)
+            _cross_period_wave(payload, period, symbol, price_basis, prepared, ledger, repo=repo)
         payload["elliott_search_budget"] = ledger.snapshot()
 
     if want_gann:

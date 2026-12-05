@@ -386,3 +386,38 @@ def test_shared_proof_dag_preserves_exact_budget_and_depth_across_overlapping_qu
                 assert parse_wave_grammar(bars,**kwargs,**query) == parse_wave_grammar(bars,**kwargs,**independent)
     assert graph.replayed > 0
     assert graph.weight <= graph.max_weight
+
+
+def test_persistent_proof_graph_rebases_and_invalidates_exact_interval_evidence():
+    import json
+    from datetime import date, timedelta
+    from random import Random
+    from app.indicators.elliott import endpoint_pivot_query, pivot_events
+    from app.indicators.elliott_grammar import WaveProofGraph, parse_wave_grammar
+
+    rng = Random(88)
+    bars = [{"date": (date(2025, 1, 1) + timedelta(days=i)).isoformat(),
+             "high": p + .1, "low": p - .1, "close": p}
+            for i in range(74) for p in [100 + (-1)**i*rng.randrange(2, 38)]]
+    initial = bars[:-2]
+    events = list(pivot_events(initial, 1))
+    endpoints = tuple({"date": initial[p.index]["date"], "price": p.price}
+                      for p in (events[8], events[25]))
+
+    def check(axis, graph):
+        query = endpoint_pivot_query(axis, list(pivot_events(axis, 1)))
+        query.pop("proof_graph")
+        for depth in (None, 0, 1):
+            for budget in (18000, 47, 700):
+                kwargs = dict(endpoint_query=endpoints, max_depth=depth, budget=budget, **query)
+                assert parse_wave_grammar(axis, proof_graph=graph, **kwargs) == parse_wave_grammar(axis, **kwargs)
+
+    graph = WaveProofGraph(initial)
+    check(initial, graph)
+    checkpoint = json.loads(json.dumps(graph.checkpoint(), allow_nan=False))
+    for axis in (bars, bars[3:], [{**b, "low": b["low"] - .5} if i == 15 else b
+                                  for i, b in enumerate(bars[3:])]):
+        restored = WaveProofGraph(axis, checkpoint=checkpoint)
+        check(axis, restored)
+        assert restored.replayed > 0
+        assert restored.weight <= restored.max_weight

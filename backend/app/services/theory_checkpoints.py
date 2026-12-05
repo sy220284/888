@@ -311,3 +311,30 @@ def cached_gann_swing(bars, reversal, identity, orders=None, *, repo=None):
         except _CACHE_ERRORS as exc:
             _cache_unavailable(retry_key, exc)
     return result
+
+
+@contextmanager
+def wave_proof_checkpoint(repo, symbol, price_basis, period, bars):
+    """Persist exact interval proofs using the existing versioned state store."""
+    from app.indicators.elliott_grammar import WaveProofGraph
+    root = getattr(getattr(repo, "store", None), "data_dir", None)
+    if root is None:
+        yield WaveProofGraph(bars)
+        return
+    key = _checkpoint_key(("elliott-proof-v1", symbol, price_basis, period))
+    retry_key = (str(root), symbol, "elliott-proof", period)
+    if _cooling_down(retry_key):
+        yield WaveProofGraph(bars)
+        return
+    try:
+        saved = _read_checkpoint(root, key)
+    except _CACHE_ERRORS as exc:
+        _cache_unavailable(retry_key, exc)
+        saved = {}
+    graph = WaveProofGraph(bars, checkpoint=saved)
+    yield graph
+    if graph.changed:
+        try:
+            _write_checkpoint(root, key, graph.checkpoint())
+        except _CACHE_ERRORS as exc:
+            _cache_unavailable(retry_key, exc)

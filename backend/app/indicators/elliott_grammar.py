@@ -5,6 +5,7 @@ memoizes interval/family states (NexusHero WaveGrammarParser approach).
 The root is conditional until its parent position is supplied.
 """
 from bisect import bisect_left, bisect_right
+from collections import OrderedDict
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
@@ -414,6 +415,18 @@ class _CellProof:
     combinations: int
     beam_pruned: bool
     depth_limited: bool
+    origin: int
+
+
+def _shift_nodes(nodes, shift):
+    if not shift:
+        return nodes
+    def shift_node(node):
+        degree = node["degree"]
+        return {**node, "degree": {**degree, "first_index": degree["first_index"] + shift,
+                                  "last_index": degree["last_index"] + shift},
+                "children": [shift_node(child) for child in node["children"]]}
+    return tuple(shift_node(node) for node in nodes)
 
 
 class WaveProofGraph:
@@ -423,26 +436,54 @@ class WaveProofGraph:
     separately. Replaying a proof walks dependencies in their original order
     and charges only cells not yet present in the current logical search.
     This preserves finite budgets, candidate ordering and coverage reports.
-    The graph owns one immutable chart, not a moving or revised chart.
+    The graph owns one immutable chart. Checkpoints carry interval evidence,
+    not the chart object; absolute pivot dates and exact adjacent extrema
+    distinguish revised intervals, and nodes are rebased on replay.
     """
-    def __init__(self, bars, max_cells=4096, max_weight=8*1024**2):
+    def __init__(self, bars, max_cells=4096, max_weight=8*1024**2, *, checkpoint=None):
         self.bars = bars
-        self.cells = {}
+        self.cells = OrderedDict()
         self.max_cells = max_cells
         self.max_weight = max_weight
         self.weight = 0
         self.replayed = 0
+        self.changed = False
+        if checkpoint:
+            def freeze(value):
+                return tuple(map(freeze, value)) if isinstance(value, (tuple, list)) else value
+            for key, nodes, deps, partitions, combinations, pruned, limited, origin in checkpoint["cells"]:
+                self.put(freeze(key), _CellProof(tuple(nodes), freeze(deps), partitions,
+                                                combinations, pruned, limited, origin))
+            self.changed = False
+
+    @staticmethod
+    def cell_weight(key, proof):
+        return 256 + 160*len(key[-1]) + 128*len(proof.dependencies) + 2048*len(proof.nodes)
+
+    def get(self, key):
+        proof = self.cells.get(key)
+        if proof is not None:
+            self.cells.move_to_end(key)
+        return proof
 
     def put(self, key, proof):
         if key in self.cells:
+            self.cells.move_to_end(key)
             return
-        # Nodes reference child proofs; charge their direct endpoint/metadata
-        # containers and the dependency keys, not repeated recursive copies.
-        weight = 256 + 64*len(key[-1]) + 128*len(proof.dependencies) + 2048*len(proof.nodes)
-        if len(self.cells) < self.max_cells and self.weight + weight <= self.max_weight:
-            self.cells[key] = proof
-            self.weight += weight
+        weight = self.cell_weight(key, proof)
+        if weight > self.max_weight or self.max_cells < 1:
+            return
+        while self.cells and (len(self.cells) >= self.max_cells or self.weight + weight > self.max_weight):
+            old_key, old_proof = self.cells.popitem(last=False)
+            self.weight -= self.cell_weight(old_key, old_proof)
+        self.cells[key] = proof
+        self.weight += weight
+        self.changed = True
 
+    def checkpoint(self):
+        return {"cells": [(key, proof.nodes, proof.dependencies, proof.partitions, proof.combinations,
+                           proof.beam_pruned, proof.depth_limited, proof.origin)
+                          for key, proof in self.cells.items()]}
 
 def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True, beam_width=4,
                        confirmed_lattice=None, confirmed_events=None, event_coordinates=None, event_indices=None,
@@ -530,9 +571,15 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     exhausted=False
     graph = proof_graph if proof_graph is not None and proof_graph.bars is bars else None
     frames = []
-    # A graph is local to a declared immutable observation. Include exact
-    # pivot metadata and parser options in every interval identity.
-    lattice = tuple((p.index, p.price, p.high, p.confirmed_at) for p in pivots) if graph is not None else ()
+    # The proof depends on pivot metadata, exact interval extrema, relative
+    # elapsed bars and parser options. Absolute window indices are output
+    # coordinates, not evidence. Include BOTH sides of each pivot bar because
+    # an intermediate pivot may lie inside a larger hard-rule interval.
+    lattice = tuple((date_label(bars[p.index]["date"]), p.price, p.high,
+                     date_label(bars[p.confirmed_at]["date"]),
+                     units(_exact_price(bars[p.index]["low"])),
+                     units(_exact_price(bars[p.index]["high"])))
+                    for p in pivots) if graph is not None else ()
     @lru_cache(maxsize=8192)
     def own_score(kind, indices, subtype, child_families):
         points=[pivots[i] for i in indices]
@@ -570,6 +617,10 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         lo, hi = axis.interval(x.index+1,y.index-1)
         return (min(prices[a], prices[b], units(_exact_price(lo))),
                 max(prices[a], prices[b], units(_exact_price(hi))))
+
+    @lru_cache(None)
+    def proof_edge(i):
+        return (bar_indices[i+1] - bar_indices[i], *interval(i, i+1))
 
     @lru_cache(maxsize=8192)
     def partition_prices(indices):
@@ -655,7 +706,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
 
     def graph_key(kind,a,b,final,depth):
         return (kind, final, None if max_depth is None else max_depth-depth,
-                beam_width, scale, lattice[a:b+1])
+                beam_width, scale, tuple(proof_edge(i) for i in range(a,b)), lattice[a:b+1])
 
     def replay(kind,a,b,final,depth):
         # First construct a bounded transaction against the local memo.
@@ -670,7 +721,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             key = local_key(kind,x,y,final,depth)
             if key in complete_cells or key in pending:
                 return True
-            proof = graph.cells.get(graph_key(kind,x,y,final,depth))
+            proof = graph.get(graph_key(kind,x,y,final,depth))
             if proof is None:
                 return False
             p_cost += proof.partitions
@@ -680,7 +731,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             for family,left,right,child_final,delta in proof.dependencies:
                 if not visit(family,x+left,x+right,child_final,depth+delta):
                     return False
-            pending[key] = proof.nodes
+            pending[key] = _shift_nodes(proof.nodes, pivots[x].index - proof.origin)
             pruned |= proof.beam_pruned
             limited |= proof.depth_limited
             return True
@@ -728,7 +779,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                 graph.put(gkey, _CellProof(cell,tuple(frame["deps"]),
                           examined-before_p-frame["child_p"],
                           combinations-before_c-frame["child_c"],
-                          frame["beam"],frame["limited"]))
+                          frame["beam"],frame["limited"],pivots[a].index))
         if parent is not None:
             parent["child_p"] += examined-before_p
             parent["child_c"] += combinations-before_c
