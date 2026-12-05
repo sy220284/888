@@ -247,6 +247,16 @@ def test_batch_matches_cold_individual_and_one_bulk_read(monkeypatch):
     assert {p: builds.count(p) for p in periods} == {"day": 4, "week": 2, "month": 2}
     assert repo.reads==repo.factor_reads==1
     assert screen_row(actual[symbols[0],"day"],cutoff)["symbol"]==symbols[0]
+    from app.services.three_theories import theory_response_section
+    for value in expected.values():
+        if not value["bars"]:
+            continue
+        assert value["elliott_governance"]["version"] == "wave-governance-v1"
+        assert value["elliott_fib_time_windows"]["basis"] == "fibonacci_bar_counts_list_only"
+        assert all(row["date"] is None for row in value["elliott_fib_time_windows"]["windows"]
+                   if row["status"] == "beyond_data")
+        assert theory_response_section(value,"elliott")["elliott_governance"] == value["elliott_governance"]
+        assert theory_response_section(value,"summary")["elliott_governance"] is None
     _ANALYSIS_WORK.clear();_CHART_WORK.clear()
     compact={(s,p):v for s,p,v in analyze_market(repo,symbols,periods,now,cutoff,price_basis="qfq",screen_only=True)}
     assert {k:screen_row(v,cutoff) for k,v in compact.items()}=={k:screen_row(v,cutoff) for k,v in expected.items()}

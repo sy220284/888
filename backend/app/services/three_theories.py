@@ -902,6 +902,9 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
             period_counts[target], active_counts[target] = scenarios["recognition"], scenarios["active"]
             if target == period:
                 payload["elliott_projection_coverage"] = scenarios.get("projection_coverage")
+                if not screen_only:
+                    payload["elliott_governance"] = scenarios["governance"]
+                    payload["elliott_fib_time_windows"] = scenarios["fib_time_windows"]
             if "subdivision_search" in scenarios:
                 report = scenarios["subdivision_search"]
                 lane.record(report["spent"], report["exhausted"])

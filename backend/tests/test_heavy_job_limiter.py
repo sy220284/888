@@ -15,6 +15,32 @@ from app.services.heavy_job_limiter import (
 from app.services.shared_work import WorkBusyError
 
 
+@pytest.fixture(autouse=True)
+def deterministic_memory_admission(monkeypatch):
+    from app.services import heavy_job_limiter as limiter_module
+    from app.services import memory_budget as budget_module
+    monkeypatch.setattr(limiter_module, "_HEAVY_MIN_AVAILABLE_BYTES", 100)
+    monkeypatch.setattr(budget_module, "memory_budget", lambda: budget_module.MemoryBudget(1000, 500))
+
+
+def test_low_memory_admission_and_idle_release(monkeypatch):
+    from app.services import heavy_job_limiter as limiter_module
+    from app.services import memory_budget as budget_module
+    from app.services import resident_compute_pool
+    available = [50]
+    monkeypatch.setattr(budget_module, "memory_budget", lambda: budget_module.MemoryBudget(1000, available[0]))
+    monkeypatch.setattr(resident_compute_pool, "release_idle_compute_pools", lambda: 0)
+    assert not limiter_module._memory_admission_ok()
+    def release():
+        available[0] = 150
+        return 1
+    monkeypatch.setattr(resident_compute_pool, "release_idle_compute_pools", release)
+    assert limiter_module._memory_admission_ok()
+    available[0] = 50
+    monkeypatch.setattr(resident_compute_pool, "release_idle_compute_pools", lambda: 1)
+    assert not limiter_module._memory_admission_ok()
+
+
 def test_weighted_capacity_and_timeout() -> None:
     limiter = HeavyJobLimiter(capacity=2)
 

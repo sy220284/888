@@ -112,7 +112,8 @@ from chan.lineage import (CenterEvent, CenterLineage, CenterVersion,
 from chan.causal_graph import causal_graph_dot
 from chan.rounds import Round, RoundChain, track_rounds
 
-__version__ = "1.2.6"
+__upstream_version__ = "1.2.6"
+__version__ = __upstream_version__ + "+tivelo.1"
 
 __all__ = [
     "FirstPoint", "FirstPointScan", "find_first_points", "scan_first_points", "PointContext", "PointChain",
@@ -208,5 +209,5 @@ __all__ = [
     # chan.causal_graph 可视因果图(§11.7 R4)
     "causal_graph_dot",
     # 版本号
-    "__version__",
+    "__version__", "__upstream_version__",
 ]

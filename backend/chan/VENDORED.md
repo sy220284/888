@@ -18,9 +18,17 @@ an external pip dependency.
   consumes the exact completion index from one causal scan, preserving
   batched arrival evidence. Local changes use inline
   `# VENDORED-LOCAL-CHANGE:` comments.
-- Version identity: `chan.__version__` remains `"1.2.6"`; runtime version
-  fingerprints (theory checkpoints / algorithm digest) include the local
-  theory changes through their source hashes.
-- Upgrading: replace the `.py` files wholesale with the new upstream release,
-  bump this note, and re-run the full theory test suite (the local adapters
-  use some upstream private helpers such as `chan.bi._touch_ma5`).
+- Additional local changes: `recurse.py` / `lineage.py` maintain an incremental
+  partition cursor; `strength.py`, `sector.py`, `ma_points.py`, `zhongyin.py`
+  reuse exact common feature calculations; `analysis.py` exposes a shared
+  pen-evidence core for report and selection. See repository history for the
+  complete source diff; these files are not byte-identical to upstream.
+- Version identity: `chan.__upstream_version__` is `1.2.6`, and
+  `chan.__version__` identifies the local derivative as `1.2.6+tivelo.1`.
+  Runtime checkpoint/algorithm fingerprints include the actual source hashes.
+- Upgrading: obtain the pinned old and new upstream sources, compare both with
+  the local tree, reapply or deliberately retire each local change, and update
+  the upstream/local version and this inventory. Check private adapters
+  (including `chan.bi._touch_ma5` and `chan.recurse.CausalPartitionCursor`),
+  then run independent prefix, complete-output, and same-runner performance
+  gates. Do not replace the modified tree wholesale.

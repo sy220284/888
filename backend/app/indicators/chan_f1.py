@@ -24,7 +24,7 @@ from chan import (
     travel_force,
     validate_bars,
 )
-from chan.recurse import CausalPartitionCursor, _level_up_traced, _unit_dir
+from chan.recurse import CausalPartitionCursor, _unit_dir
 
 from app.indicators.chan_macd_evidence import MacdEvidence, consolidation_macd, macd_scan_payload, nested_macd, scan_macd
 from app.indicators.chan_strokes import advance_stroke
@@ -222,7 +222,10 @@ def analyze_movement_levels(base, inputs, max_levels=8):
 
 
 def _reference_structure_prefixes(raw, standard, *, changed_only=False):
-    """Update the unstable tail using the pinned upstream inclusion and fractal rules."""
+    """Independent Python reference for tests of compiled prefix transitions.
+
+    Keep this oracle independent of the production compiled implementation.
+    """
     groups, fractals, aligned_ma = [], [], []
     strokes = []
     checkpoints = [(None, 0, None)]

@@ -1,7 +1,8 @@
 """Versioned Gann research operators from PR #8 framework, sections 3–12.
 
-These are separate original-chart arithmetic, conditional observations and risk
-simulation. No price is silently converted to a chart cell or trading order.
+These operators implement original-chart arithmetic and conditional observations.
+Position sizing and risk simulation belong to the strategy research layer.
+No price is silently converted to a chart cell or trading order.
 """
 from calendar import monthrange
 from datetime import date, timedelta

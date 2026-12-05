@@ -515,6 +515,8 @@ export interface TheoryResult {
     sell_points: { dt: string; type: number; price: number; basis: string }[]
     trend_bc: unknown[]
     pan_bc: unknown[]
+    quasi_points?: { kind: string; status: 'candidate'; scope: string; center_index: number; leave_start_dt: string; leave_end_dt: string; leave_end_price: number; missing: string }[]
+    center_expansions?: { prev_index: number; index: number; relation: string; status: string; expanded: { zd: number; zg: number; gg: number; dd: number; start_dt: string; end_dt: string } | null }[]
     auxiliary?: {
       ma_points?: { kind: string; dt: string; price: number; confirmed_dt: string }[]
       ma_warning?: { status: string; kind: string | null; reasons: string[] } | null
@@ -542,6 +544,8 @@ export interface TheoryResult {
       recursive_levels: { level: number; count: number; moves: ChanDecompositionMove[] }[]
     }
   } | null
+  elliott_governance?: { version: string; basis: string; groups: { group: { direction: string; start: string; end: string; degree_index: number | null }; primary: {pattern: string; points: string[]} | null; co_leaders: {pattern: string; points: string[]}[]; ranking: { identity: {pattern: string; points: string[]}; pattern: string; evidence_score: number; research_marks: number; component_count: number }[] }[] } | null
+  elliott_fib_time_windows?: { anchor_date: string | null; basis: string; windows: { offset_bars: number; date: string | null; status: 'within_data' | 'beyond_data' }[] } | null
   elliott_projection_coverage?: { groups:number; structural_candidates:number; projectable:number; comparable_groups:number } | null
   elliott_coarse?: TheoryResult["elliott"] | null
   elliott_coarse_ranges?: { family: "I" | "Z"; start: number; end: number; paths: { up: boolean; at: [number, number][]; skipped: number }[] }[] | null
@@ -554,6 +558,8 @@ export interface TheoryResult {
     invalidation: number | null; active_leg: string | null; targets: { ratio: number; price: number }[]
     subdivision: WaveSubdivision[]
     extension_leg?: number | null
+    extension?: {leg: number; amplitude_ratio: number; basis: 'subdivision_confirmed' | 'amplitude_only'; status: string} | null
+    double_retracement?: {status: string; basis: string; extension_leg: number; extension_start: {date: string; price: number}; extension_extreme: {date: string; price: number}; first_pass: {direction: string; extreme_price: number; date: string} | null; bounce: {direction: string; extreme_price: number; date: string; same_bar?: boolean} | null; second_pass: {direction: string; extreme_price: number; date: string} | null; abc_formed: boolean} | null
     guidelines?: { score?: number; components?: Record<string, number> }
     market_guidelines?: { volume?: { status: string; legs: Record<string, number | null> }; momentum?: { status: string; reference_rsi: number | null; final_rsi: number | null } }
     fib_zones?: { low: number; high: number; score: number; kind: string; contributions: { label: string; ratio: number }[] }[]
@@ -628,7 +634,7 @@ export interface TheoryResult {
     range_divisions: { ratio: number; price: number }[]
     price_time_square: { price: number }
     scale_mode?: 'manual' | 'median_recent_swing'
-    fan_calibration?: { basis: string; scope: string; unit: string }
+    fan_calibration?: { basis: string; scope: string; unit: string; swing_iqr?: {status: 'available' | 'insufficient_anchors'; known_at: string; sample_size: number; low?: number; high?: number} }
     time_count_modes?: Record<string, string>
     square_of_nine_profile?: string
     research_atr_fans?: Record<string, { status: string; known_at: string; anchor_date: string; unit: number | null; lookback: number }>
