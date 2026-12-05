@@ -250,9 +250,9 @@ jobs:
             {
               echo '### 三理论样本外历史实测（2021年以来 / 日线 / 截止日复权 / 5日）'
               jq -r '"覆盖标的数: \(.assigned_symbols)\n\n执行统计: \(.coverage)"' benchmark-summary.json
-              echo '| 模块 | 拐点精确率 | 拐点召回率 | 方向正确率 | 动量基线 | 目标命中率 |'
-              echo '| --- | ---: | ---: | ---: | ---: | ---: |'
-              jq -r '.primary_holdout_daily_qfq_h5 | to_entries[] | select(.key == "chan" or .key == "elliott" or .key == "gann" or (.key | startswith("forecast_"))) | "| \(.key) | \(.value.point_precision // "无样本") | \(.value.point_recall // "无样本") | \(.value.direction_accuracy // "无样本") | \(.value.momentum_accuracy // "无样本") | \(.value.target_hit_rate // "无样本") |"' benchmark-summary.json
+              echo '| 模块 | 拐点精确率 | 拐点召回率 | 定位误差（K线） | 确认延迟（K线） | 方向正确率 | 动量基线 | 目标命中率 |'
+              echo '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
+              jq -r '.primary_holdout_daily_qfq_h5 | to_entries[] | select(.key == "chan" or .key == "elliott" or .key == "gann" or (.key | startswith("forecast_"))) | "| \(.key) | \(.value.point_precision // "无样本") | \(.value.point_recall // "无样本") | \(.value.mean_point_time_error_bars // "无样本") | \(.value.mean_confirm_delay_bars // "无样本") | \(.value.direction_accuracy // "无样本") | \(.value.momentum_accuracy // "无样本") | \(.value.target_hit_rate // "无样本") |"' benchmark-summary.json
               jq -r '.gann_raw_qfq_paired["retrospective_holdout|day|5"] // {} | "江恩留后日线配对：共同截面 \(.common_observations // 0)，排除除权截面 \(.excluded_corporate_action // 0)，无除权共同截面 \(.action_free_common // 0)"' benchmark-summary.json
               echo '方向为明确目标或延续研究代理；形态双标验收以报告中的有效数量与留痕摘要为准，历史实际行情版本与分钟行情未自动确认。'
             } >> "$GITHUB_STEP_SUMMARY"

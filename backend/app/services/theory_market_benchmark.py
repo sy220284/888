@@ -15,6 +15,7 @@ from app.services.theory_archive import Archive, ReplayRepo, archive_symbol
 from app.services.three_theories import analyze_three_theories
 from app.services.theory_benchmark_metrics import counters, evaluate, rates
 from app.services.theory_forward_metrics import evaluate_forward
+from app.services.theory_recognition_diagnostics import recognition_diagnostics, local_regime, instrument_group
 
 QUICK=("SH600519","SZ000001","SZ300750","SH688981","BJ920002","SH000300")
 PERIODS=("day","week","month")
@@ -236,6 +237,7 @@ def run(args):
     if not dates:
         raise ValueError("no observation dates in requested range")
     groups=defaultdict(counters)
+    diagnostics=defaultdict(lambda: defaultdict(Counter))
     coverage=Counter()
     clusters=defaultdict(counters)
     errors=[]
@@ -317,6 +319,10 @@ def run(args):
                         if case_labels and basis=="qfq" and split(cutoff)=="retrospective_holdout":
                             for name in case_labels:
                                 coverage["labeled_qfq_holdout_"+name]+=1
+                        if basis == "qfq" and period == "day":
+                            diagnostic_key = f"{cutoff.year}|{instrument_group(source)}|{local_regime(payload['bars'])}"
+                            for name, values in recognition_diagnostics(payload).items():
+                                diagnostics[diagnostic_key][name].update(values)
                         for horizon in HORIZONS:
                             key=f"{split(cutoff)}|{period}|{basis}|{horizon}|{source[:2]}|{regime}"
                             metrics=counters()
@@ -370,6 +376,7 @@ def run(args):
     result={"schema":4,"profile":args.profile,"start_year":args.start_year,"end_year":args.end_year,"shard":args.shard,"shards":args.shards,"archive_sha256":args.archive_sha,
             "commit":args.commit,"coverage":dict(coverage),"assigned_symbols":len(assigned),"sample_symbols":assigned,"attempted_grid":attempted_grid,
             "gann_basis_pairs":{k:dict(v) for k,v in gann_pairs.items()},
+            "recognition_diagnostics_v1":{k:{n:dict(v) for n,v in g.items()} for k,g in diagnostics.items()},
             "label_records":len(labels),"label_sha256":label_sha,"label_receipt_sha256":receipt_sha,"market_regime_reference":market_symbol,"metrics":{k:{name:dict(m) for name,m in v.items()} for k,v in groups.items()},
             "clusters":{s:{k:dict(m) for k,m in values.items()} for s,values in clusters.items()},"errors":errors[:100],"scope":"retrospective current archive; no historical publication vintages; no intraday"}
     Path(args.output).write_text(json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2)+"\n")
@@ -406,6 +413,11 @@ def merge(args):
         for key,value in r["metrics"].items():
             for name,m in value.items():
                 groups[key][name].update(m)
+    diagnostics=defaultdict(lambda: defaultdict(Counter))
+    for report in reports:
+        for key, group in report.get('recognition_diagnostics_v1', {}).items():
+            for name, values in group.items():
+                diagnostics[key][name].update(values)
     merged_pairs = defaultdict(Counter)
     for report in reports:
         for key, counts in report.get("gann_basis_pairs", {}).items():
@@ -463,6 +475,7 @@ def merge(args):
          "holdout_qfq_by_horizon":{k:{name:rates(v) for name,v in g.items()} for k,g in sorted(by_horizon.items())},
          "sample_symbols":sorted(s for r in reports for s in r.get("sample_symbols",[])),
          "gann_raw_qfq_paired":{key:dict(value) for key,value in sorted(merged_pairs.items())},
+         "recognition_diagnostics_v1":{key:{name:rates(v) for name,v in group.items()} for key,group in sorted(diagnostics.items())},
          "manual_shape_labels":first["label_records"],"label_receipt_sha256":first.get("label_receipt_sha256"),
          "manual_shape_label_coverage":manual_label_coverage(coverage,getattr(args,"min_manual_labels",None) or 1),"errors":[e for r in reports for e in r["errors"]][:100]}
     Path(args.output).write_text(json.dumps(out,ensure_ascii=False,allow_nan=False,indent=2)+"\n")

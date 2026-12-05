@@ -265,6 +265,10 @@ def rates(m):
     for k,n,d in (
         ("point_precision","point_matched","point_predicted"),("point_recall","point_matched","point_reference"),
         ("mean_point_time_error_bars","point_time_abs_sum","point_matched"),
+        ("control_precision","control_matches","control_predicted"),
+        ("control_observed_precision","control_observed_matches","control_observed_predicted"),
+        ("mean_control_tail_fraction","control_tail_sum","control_windows"),
+        ("mean_reference_radius","radius_sum","observations"),
         ("mean_point_price_relative_error","point_price_relative_abs_sum","point_matched"),
         ("mean_confirm_delay_bars","confirmation_delay_sum","confirmation_delay_count"),
         ("mean_cycle_interval_error_bars","cycle_interval_error_sum","cycle_interval_n"),
@@ -294,6 +298,8 @@ def rates(m):
         ("unanimous_accuracy","unanimous_correct","unanimous_n"),
         ("unanimous_coverage","unanimous_n","paired_n")):
         result[k]=ratio(n,d)
+    total=m.get("point_predicted",0)+m.get("point_reference",0)
+    result["point_f1"]=2*m.get("point_matched",0)/total if total else None
     return result
 
 

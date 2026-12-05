@@ -206,3 +206,31 @@ def test_wave_duration_includes_first_two_future_bars(direction, history, future
     evaluate_wave_duration(item, bars(future), missing, history=[])
     assert missing["window_outcome_unavailable"] == 1
     assert missing["window_eligible"] == 0
+
+
+def test_recognition_phase_control_matches_dp_and_preserves_counts():
+    from app.services.theory_recognition_diagnostics import circular_control, match_count
+    from app.services.theory_benchmark_metrics import match_points
+    p=[(9,"top",10,1),(13,"top",11,1),(16,"bottom",5,1)]
+    r=[(10,"top",10),(14,"top",11),(17,"bottom",5)]
+    got=circular_control(p,r,8,20)
+    assert got["control_trials"] == 11
+    assert got["control_predicted"] == 33
+    assert got["control_observed_matches"] == len(match_points(p,r)) == 3
+    assert got["control_matches"] == sum(len(match_points(
+        [(8+(i-8+s)%12,k,v,d) for i,k,v,d in p],r)) for s in range(1,12))
+    assert match_count([1,3,5],[3,4,6]) == 3
+    assert 0 < got["control_tail_sum"] <= 1
+
+
+def test_adaptive_radius_and_local_regime_are_scale_invariant():
+    from app.services.theory_recognition_diagnostics import adaptive_radius, local_regime, instrument_group
+    bars=[{"close":100+i,"high":101+i,"low":99+i} for i in range(121)]
+    volatile=[*bars[:-20], *[{**b,"high":b["close"]+10,"low":b["close"]-10} for b in bars[-20:]]]
+    scaled=[{k:v*5 for k,v in b.items()} for b in volatile]
+    assert adaptive_radius(volatile) < adaptive_radius(bars)
+    assert adaptive_radius(volatile) == adaptive_radius(scaled)
+    assert local_regime(bars) == "up"
+    assert local_regime(bars[:20]) == "unknown"
+    assert instrument_group("SH000300") == "known_index"
+    assert instrument_group("BJ920002") == "bj_archive"
