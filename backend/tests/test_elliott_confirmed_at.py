@@ -83,3 +83,19 @@ def test_active_projection_rejects_unobservable_or_reversed_confirmation():
     result = active_projection(record, bars)
     assert result["known_from"] == bars[9]["date"]
     assert result["duration_reference"]["elapsed_closed_bars"] == 1
+
+
+def test_stock_wave_analogue_excludes_overlapping_and_future_labels():
+    from app.indicators.elliott_personality import analogue_summary, feature_reader, quantile
+    samples=[{"confirmed":i,"amplitude":2.,"duration":10,"scale":.02,"activity":1.}
+             for i in range(1,11)]
+    assert analogue_summary(samples,(.01,1.),8) is None
+    summary=analogue_summary(samples,(.01,1.),9)
+    assert summary["sample_count"]==8
+    assert summary["amplitudes"]==[.02,.02,.02]
+    assert summary["durations"]==[10,10,10]
+    assert quantile([1,3],.5)==2
+    bars=[{"close":10.,"high":11.,"low":9.,"volume":100.} for _ in range(21)]
+    assert feature_reader(bars)(20)==(.2,1.)
+    bars[-1]["volume"]=None
+    assert feature_reader(bars)(20)==(.2,None)

@@ -474,6 +474,7 @@ export interface TheoryForecast {
   gann: TheoryForecastCandidate[]
   gann_geometry: TheoryForecastCandidate[]
   gann_time: {method:string; axis:string; date:string; anchor_date:string; evidence_known_at:string; observed_at:string; anchor_profile?:string}[]
+  stock_wave_projections?: {method:string; anchor_date:string; radius:number; sample_count:number; eligible_count:number; target_range:number[]; median_target:number|null; remaining_bars:[number,number]|null; status:string; volume_activity:number|null; role_sample_counts:Record<string,number>}[]
   selected: Record<'chan' | 'elliott' | 'gann', TheoryForecastCandidate | null>
   agreement: { directions: Partial<Record<'chan' | 'elliott' | 'gann', 'up' | 'down'>>; status: string }
 }

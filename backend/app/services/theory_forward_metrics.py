@@ -160,6 +160,31 @@ def evaluate_forward(payload, future, target_path, all_daily, metrics, origin_cl
             methods.setdefault(item["method"],item)
         for method,item in methods.items():
             score("method_"+theory+"_"+method,item)
+    # Same hypothesis, horizon and invalidation; only target calibration changes.
+    seen_profiles=set()
+    for profile in forecast.get("stock_wave_projections", []):
+        key=profile["method"]
+        if key in seen_profiles:
+            continue
+        seen_profiles.add(key)
+        metric=metrics["research_stock_"+key]
+        metric["profile_n"]+=1
+        target=profile["median_target"]
+        if target is None or not target_path:
+            continue
+        direction=1 if profile["direction"]=="up" else -1
+        before=Counter()
+        after=Counter()
+        target_eval(before,profile["reference_target"],profile["invalidation"],direction,bars,target_path,origin_close)
+        target_eval(after,target,profile["invalidation"],direction,bars,target_path,origin_close)
+        if before["target_n"] and after["target_n"]:
+            metric["paired_target_n"]+=1
+            metric["reference_error_sum"]+=before["target_relative_abs_sum"]
+            metric["stock_error_sum"]+=after["target_relative_abs_sum"]
+            metric["reference_target_first"]+=before["target_before_invalid"]
+            metric["stock_target_first"]+=after["target_before_invalid"]
+            metric["reference_same_bar"]+=before["target_same_bar_unknown"]
+            metric["stock_same_bar"]+=after["target_same_bar_unknown"]
     gd=ds["gann"]
     if gd:
         for item in forecast["gann_geometry"]:

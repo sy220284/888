@@ -942,6 +942,12 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
                         for name, days in (("minor", 1), ("main", 3))}
     payload["forecast"] = build_forecast(payload, active_counts, forecast_context, suffix, gap=gap,
                                          sessions=sessions, swing_states=swing_states, include_gann=want_gann, screen_only=screen_only)
+    if want_elliott and not screen_only and period != "minute":
+        from app.indicators.elliott_personality import project_stock_waves
+        forecast=payload["forecast"]
+        calibration=prepared.cross_axis(period).bars if period in ("day","week") else bars
+        forecast["stock_wave_projections"]=project_stock_waves(
+            calibration, forecast.get("elliott", []), suffix)
     return payload
 
 

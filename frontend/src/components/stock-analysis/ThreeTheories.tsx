@@ -70,6 +70,9 @@ function ForecastPanel({forecast,tab,joint}:{forecast:TheoryForecast;tab:Tab;joi
       : tab==='elliott'&&forecast.elliott[0]?.scope==='structure_watch' ? <ForecastRow row={forecast.elliott[0]}/>
       : <p className="text-muted">当前周期无符合条件的预测候选。</p>}
     {forecast[tab].length>1 && <details className="space-y-2"><summary>备选证据（{forecast[tab].length-1}）</summary>{forecast[tab].slice(1).map((row,i)=><ForecastRow key={row.method+row.anchor_date+i} row={row}/>)}</details>}
+    {tab==='elliott' && !!forecast.stock_wave_projections?.length && <details className="space-y-2"><summary>个股历史同尺度浪型投射（{forecast.stock_wave_projections.length}）</summary>
+      {forecast.stock_wave_projections.map((row,i)=><div key={row.method+row.anchor_date+row.radius+i} className="rounded-md border border-border/60 p-2 space-y-1"><p>{methodName(row.method)} · 锚点 {row.anchor_date} · 同尺度样本 {row.sample_count}/{row.eligible_count}</p><p>历史条件目标区间 {row.target_range.map(formatPrice).join(" / ")}</p><p>{row.median_target==null?"中位目标已触及或超出硬规则":`可观察中位目标 ${formatPrice(row.median_target)}`}{row.remaining_bars&&` · 剩余 ${row.remaining_bars[0]}–${row.remaining_bars[1]} 根`}</p><p className="text-muted">历史几何候选样本 · 独立留后评价</p></div>)}
+    </details>}
     {tab==='gann' && <>
       {forecast.gann_geometry.length>0 && <details className="space-y-1"><summary>各锚点独立价格参考（{forecast.gann_geometry.length}）</summary>{forecast.gann_geometry.map((row,i)=><p key={row.method+i}>{geometryName(row.method)} · {row.direction==='up'?'上方':'下方'} {row.targets.slice(0,3).map(formatPrice).join(' / ')}</p>)}</details>}
       {forecast.gann_time.length>0 && <details className="space-y-1"><summary>未来时间观察窗口（{forecast.gann_time.length}）</summary>{forecast.gann_time.map((row,i)=><p key={row.method+row.date+i}>{methodName(row.method)} · {row.axis==='calendar_date'?'自然日':'交易日'} {row.date} · 锚点 {row.anchor_date}</p>)}</details>}
