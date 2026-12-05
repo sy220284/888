@@ -183,6 +183,116 @@ def screen_behavior_digest(rows):
     return digest([project(row) for row in rows])
 
 
+# Profile real repository requests separately from the latency acceptance runs.
+# Inclusive stages can overlap. Exclusive leaf time and full call paths are
+# emitted too; do not add nested inclusive values to estimate wall time.
+_NATIVE_STAGES = {
+    "prepare_history": ("three_theories.py", "_prepare_history"),
+    "raw_window": ("repository.py", "_read_raw_daily_window"),
+    "archive_manifest": ("repository_files.py", "date_partition_files"),
+    "raw_parquet_scan": ("repository.py", "_scan_raw_daily_files"),
+    "factor_archive": ("repository.py", "get_theory_factor_events_batch"),
+    "raw_validation": ("three_theories.py", "_read_bars"),
+    "adjustment": ("theory_price_basis.py", "project_prices_batch"),
+    "coverage": ("three_theories.py", "_complete_input"),
+    "period_aggregation": ("three_theories.py", "_aggregate"),
+    "axis_hash": ("three_theories.py", "_axis_digest"),
+    "result_key_hash": ("three_theories.py", "_content_digest"),
+    "numerical_and_assembly": ("three_theories.py", "_calculate_prepared"),
+    "chan": ("three_theories.py", "_calculate_chan"),
+    "chan_f1": ("chan_f1.py", "analyze_f1"),
+    "chan_movement_levels": ("chan_f1.py", "analyze_movement_levels"),
+    "chan_strokes": ("chan_compiled.py", "_stroke_events"),
+    "chan_auxiliary": ("three_theories.py", "chan_auxiliary"),
+    "wave_grammar": ("elliott_grammar.py", "parse_wave_grammar"),
+    "wave_geometry": ("elliott_grammar.py", "_geometry_cached"),
+    "wave_scenarios": ("elliott.py", "wave_scenarios"),
+    "wave_cross_period": ("three_theories.py", "_cross_period_wave"),
+    "gann": ("three_theories.py", "_calculate_gann"),
+    "gann_swing": ("gann.py", "gann_swing_indicator"),
+    "forecast": ("theory_forecasts.py", "build_forecast"),
+    "checkpoint_read": ("theory_checkpoints.py", "_read_checkpoint"),
+    "checkpoint_write": ("theory_checkpoints.py", "_write_checkpoint"),
+    "sqlite_batch_write": ("theory_checkpoints.py", "_persist_cache_rows"),
+    "structure_cache": ("theory_structure_store.py", "cached_structure"),
+    "json_encode": ("encoder.py", "iterencode"),
+    "json_decode": ("decoder.py", "raw_decode"),
+    "copy": ("copy.py", "deepcopy"),
+}
+
+
+def profile_stages(stats, stages=_NATIVE_STAGES):
+    result = {}
+    for stage, (filename, name) in stages.items():
+        rows = [v for (path, _, function), v in stats.items()
+                if Path(path).name == filename and function == name]
+        result[stage] = {"calls": sum(v[1] for v in rows),
+                         "self_ms": round(sum(v[2] for v in rows)*1000, 3),
+                         "inclusive_ms": round(sum(v[3] for v in rows)*1000, 3)}
+    return result
+
+
+def profile_native_queries(root, probe, previous, cutoff, analyze):
+    """Fresh real partition repository and empty durable state, then true append.
+
+    Hard-link immutable benchmark input only, leaving all database/structure
+    state in a separate temporary directory. The first six queries are never
+    included in acceptance timings. Profile overhead is reported explicitly.
+    """
+    import cProfile
+    import os
+    import pstats
+    import shutil
+    from io import StringIO
+    from app.repository import DataStore, KlineRepository
+    from app.services import three_theories
+    from app.services.theory_checkpoints import _SWING_LOCK, _SWINGS
+    from app.indicators.theory_compute import _PIVOT_PREFIXES
+    from app.indicators.elliott_grammar import _geometry_cached, _price_fraction
+
+    three_theories._ANALYSIS_WORK.clear()
+    three_theories._CHART_WORK.clear()
+    three_theories._F1_WORK.clear()
+    with _SWING_LOCK:
+        _SWINGS.clear()
+    with _PIVOT_PREFIXES.lock:
+        _PIVOT_PREFIXES.rows.clear()
+    _geometry_cached.cache_clear()
+    _price_fraction.cache_clear()
+    report = {}
+    with TemporaryDirectory(prefix="theory-native-profile-") as directory:
+        target = Path(directory)
+        for table in ("kline_daily", "adj_factor"):
+            shutil.copytree(root/table, target/table, copy_function=os.link)
+        store = DataStore(target, defer_database=True)
+        repo = KlineRepository(store)
+        try:
+            for phase, day in (("cold", previous), ("append", cutoff)):
+                report[phase] = {}
+                for period in ("day", "week", "month"):
+                    output = StringIO()
+                    profiler = cProfile.Profile()
+                    begin = perf_counter()
+                    profiler.enable()
+                    try:
+                        analyze(repo, probe, day, period)
+                    finally:
+                        profiler.disable()
+                    elapsed = perf_counter()-begin
+                    stats = pstats.Stats(profiler, stream=output)
+                    stages = profile_stages(stats.stats)
+                    stats.strip_dirs().sort_stats("cumulative").print_stats(45)
+                    report[phase][period] = {
+                        "profiled_wall_ms": round(elapsed*1000, 3),
+                        "stages": stages, "profile": output.getvalue(),
+                    }
+        finally:
+            store.close()
+    return {"symbol": probe, "source": "native_partition_repository",
+            "timing": "profiled_diagnostic_not_acceptance",
+            "inclusive_stages_overlap": True, "observations": report}
+
+
 def production(args):
     """Measure user-visible wall time and a genuinely advanced close date."""
     from app.repository import DataStore, KlineRepository
@@ -222,6 +332,7 @@ def production(args):
         cold_scan, first_rows = measure_screen(repo, symbols, previous)
         append_scan, next_rows = measure_screen(repo, symbols, cutoff)
         store.close()
+        native_profile = profile_native_queries(root, probes[0], previous, cutoff, analyze)
 
     # Rebuild the six updated charts without the durable checkpoints or cached
     # result, then compare the complete evidence, including confirmation dates.
@@ -260,6 +371,7 @@ def production(args):
         "first_screen_behavior_sha256": screen_behavior_digest(first_rows),
         "next_screen_behavior_sha256": screen_behavior_digest(next_rows),
         "next_bar_full_mismatches": differences,
+        "native_query_profile": native_profile,
     }
     # Diagnose the actual remaining cold-compute cost, outside timed samples.
     import cProfile
@@ -278,7 +390,7 @@ def production(args):
     profile = pstats.Stats(profiler, stream=report)
     stages = {
         "data_prepare": ("three_theories.py", "_prepare_history"),
-        "adjust_prices": ("theory_price_basis.py", "project_prices"),
+        "adjust_prices": ("theory_price_basis.py", "project_prices_batch"),
         "chan": ("three_theories.py", "_calculate_chan"),
         "gann": ("three_theories.py", "_calculate_gann"),
         "wave_search": ("elliott_grammar.py", "parse_wave_grammar"),
@@ -293,6 +405,7 @@ def production(args):
     }
     profile.strip_dirs().sort_stats("cumulative").print_stats(30)
     summary["cold_cpu_profile"] = report.getvalue()
+    summary["cold_cpu_profile_source"] = "in_memory_replay_not_native_repository"
     summary["failed_performance_targets"] = production_performance_failures(summary)
     Path(args.output).write_text(json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps(summary, ensure_ascii=False, indent=2))

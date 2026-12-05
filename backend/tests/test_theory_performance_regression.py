@@ -24,3 +24,14 @@ def test_same_runner_rejects_different_behavior_and_append():
     changed["next_bar_full_mismatches"]=[{"symbol":"x"}]
     with pytest.raises(ValueError,match="独立重算"):
         compare(old,[changed,report(10)])
+
+
+def test_profile_stage_aggregation_distinguishes_inclusive_and_self_time():
+    from scripts.benchmark_theory_batch import profile_stages
+    stats = {("/x/repository.py",10,"_read_raw_daily_window"):(1,3,.003,.080,{}),
+             ("/x/repository.py",20,"_scan_raw_daily_files"):(1,1,.002,.050,{}),
+             ("/x/other.py",30,"_read_raw_daily_window"):(1,1,.1,.1,{})}
+    stages = profile_stages(stats)
+    assert stages["raw_window"] == {"calls":3,"self_ms":3.0,"inclusive_ms":80.0}
+    assert stages["raw_parquet_scan"]["inclusive_ms"] == 50.0
+    assert stages["wave_grammar"]["calls"] == 0
