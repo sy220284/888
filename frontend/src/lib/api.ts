@@ -3326,6 +3326,7 @@ type TheoryScreenResult = {
     rows:{symbol:string;period:string;latest_bar:string|null;coverage:string;calendar_prefix_unverified:boolean;quarantined_closed_day_count?:number;f1_count:number;elliott_count:number;cross_status:string|null;chan:number|null;elliott:number|null;gann:number|null;
       signal_evidence?: Partial<Record<'chan'|'elliott'|'gann',{
         grade:'confirmed_movement'|'observation_only'; method:string; scope:string; evidence_known_at:string
+        targets?: number[]; invalidation?: number | null
       }>>}[];
     settings?: { asset_type: 'stock' | 'etf'; period: 'day' | 'week' | 'month'; price_basis: 'raw' | 'qfq' | 'hfq'; bi_standard: '81' | '106' | '2007-09-18' } | null;
     errors:Record<string,string>;absent:string[]

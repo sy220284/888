@@ -26,6 +26,7 @@ import type { PlotDrawing } from '@/lib/custom-chart-indicators'
 import { QK } from '@/lib/queryKeys'
 import { StrictChanEvidence } from './StrictChanEvidence'
 import { ResearchBadge, TheoryStatus } from './TheoryStatus'
+import { TheoryWatch } from './TheoryWatch'
 
 type Tab = 'chan' | 'elliott' | 'gann'
 type Point = { date: string; price: number }
@@ -64,7 +65,7 @@ function ForecastPanel({forecast,tab,joint}:{forecast:TheoryForecast;tab:Tab;joi
   const status:Record<string,string>={unanimous:'三方方向一致（未校准）',partial_agreement:'部分方向一致',conflict:'方向有冲突',insufficient:'共同证据不足'}
   return <section className="space-y-2 rounded-md border border-border/60 p-3 text-xs" aria-label="当前走势条件研判">
     <header className="flex flex-wrap items-center justify-between gap-1"><h3 className="font-medium text-sm">当前走势条件研判</h3>{joint && <span className="text-muted">{status[forecast.agreement.status]??'待证'}</span>}</header>
-    <p className="text-muted">观察 {forecast.origin_date} · 现价 {formatPrice(forecast.origin_close)} · 历史形态与当前候选独立；规则得分未经概率校准。</p>
+    <p className="text-muted">观察 {forecast.origin_date} · 截面价 {formatPrice(forecast.origin_close)} · 历史形态与当前候选独立；规则得分未经概率校准。</p>
     {joint && <dl className="grid grid-cols-3 gap-2">{(Object.keys(tabs) as Tab[]).map(key=><div key={key}><dt className="text-muted">{tabs[key]}</dt><dd>{forecast.selected[key]?forecast.selected[key]!.direction==='up'?'向上':'向下':'证据不足'}</dd></div>)}</dl>}
     {forecast.selected[tab] ? <ForecastRow row={forecast.selected[tab]!}/>
       : tab==='elliott'&&forecast.elliott[0]?.scope==='structure_watch' ? <ForecastRow row={forecast.elliott[0]}/>
@@ -734,6 +735,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
           {market?.error && <p role="alert" className="text-sm text-warning">日 K 数据加载失败，请检查网络或数据源。</p>}
           {!market?.loading && !market?.error && !chartRows.length && <p className="text-sm text-muted">暂无日 K 数据，请先同步行情。</p>}
         </>}
+        {data && <TheoryWatch data={data} theory={tab} historical={!!options.as_of} />}
         <div hidden={!chartRows.length} aria-label="共用 K 线">
           <AnalysisKChart rows={chartRows} windowKey={windowKey} height={480}
             levels={drawLevels ? market?.levels : undefined}

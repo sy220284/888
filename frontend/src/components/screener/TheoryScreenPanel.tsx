@@ -75,11 +75,11 @@ export function TheoryScreenPanel({asset,asOf,maxDate,active}: {
   const failures=Object.entries(data?.errors??{}).filter(([symbol])=>symbol.includes(normalizedSearch))
   const tableRows: ResultRow[]=[...rows,...failures.map(([symbol,error])=>({symbol,error}))]
   const done=query.data?.processed??0
-  const open = (symbol: string) => {
+  const open = (symbol: string, theory?: 'chan' | 'elliott' | 'gann') => {
     if (!data?.settings || !data.as_of) return
     const settings = data.settings
     setPreview({symbol,key:lookupKey,taskId:data.task_id,
-      theory:filter==='elliott'||filter==='gann'?filter:'chan',
+      theory:theory??(filter==='elliott'||filter==='gann'?filter:'chan'),
       options:{period:settings.period,price_basis:settings.price_basis,bi_standard:settings.bi_standard,as_of:data.as_of}})
   }
   const renderCell=(row: ResultRow,col: ColumnConfig) => {
@@ -95,16 +95,26 @@ export function TheoryScreenPanel({asset,asOf,maxDate,active}: {
       {r.quarantined_closed_day_count ? ` / 已隔离 ${r.quarantined_closed_day_count} 根休市日 K` : ''}
     </> : '—'
     else if (r && (col.id==='chan'||col.id==='elliott'||col.id==='gann')) {
-      const grade=r.signal_evidence?.[col.id]?.grade
-      value=<><DirBlock value={r[col.id]}/>
-        {grade&&<span className="ml-1 text-xs text-muted">{grade==='confirmed_movement'?'结构':'观察'}</span>}</>
+      const theory=col.id
+      const evidence=r.signal_evidence?.[theory]
+      const quote=(p: number) => p.toLocaleString('zh-CN', {maximumFractionDigits:4})
+      const target=evidence?.targets?.[0]
+      const stop=theory==='gann'?null:evidence?.invalidation
+      value=<><DirBlock value={r[theory]}/>
+        {evidence&&<button type="button" className="ml-1 text-xs text-accent disabled:text-muted"
+          aria-label={r.symbol+' '+({chan:'缠论',elliott:'波浪',gann:'江恩'}[theory])+'观察详情'}
+          disabled={!data?.settings||shownSnapshot?.snapshot_state==='source_changed'}
+          onClick={()=>open(r.symbol,theory)}>{evidence.grade==='confirmed_movement'?'结构':'观察'}</button>}
+        {theory!=='gann'&&(target!=null||stop!=null)&&<p className="mt-1 text-xs text-muted">
+          {target!=null&&'目标 '+quote(target)}{target!=null&&stop!=null&&' · '}{stop!=null&&'失效 '+quote(stop)}
+        </p>}</>
     }
     else if (r) value=r[col.id as 'f1_count'|'elliott_count'|'latest_bar'] ?? '—'
     return <td className={`px-3 py-2 ${col.id==='coverage'?'break-words':'whitespace-nowrap'}`}>{value}</td>
   }
   return <section hidden={!active} aria-label="三理论选股" className="min-w-0 space-y-4 p-4 sm:px-8">
       <h2 className="text-base font-semibold">三理论选股</h2>
-      <p className="text-xs text-muted">使用本地已收盘行情，全市场范围为该日有原始记录的证券。方向是结构假设，空值表示证据不足。盘中报价不会改变已确认结构。</p>
+      <p className="text-xs text-muted">使用本地已收盘行情，全市场范围为该日有原始记录的证券。方向是结构假设，空值表示证据不足。价位与图表使用同一收盘截面，点「观察」直达对应理论。</p>
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm">
         <div className="space-y-1" role="group" aria-label="截面日期">
           <span>截面日期</span>

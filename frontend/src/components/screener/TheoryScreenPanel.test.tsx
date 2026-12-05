@@ -18,7 +18,8 @@ it('opens the published screen coordinate and restores the existing results with
   start.mockResolvedValue({task_id:'scan1',as_of:'2025-01-06',total:1})
   result.mockResolvedValue({complete:true,done:true,task_id:'scan1',as_of:'2025-01-06',total:1,processed:1,
     settings:{asset_type:'stock',period:'week',price_basis:'hfq',bi_standard:'106'},
-    errors:{},absent:[],rows:[{symbol:'600000.SH',chan:1,elliott:1,gann:1,coverage:'checked'}]})
+    errors:{},absent:[],rows:[{symbol:'600000.SH',chan:1,elliott:1,gann:1,coverage:'checked',
+      signal_evidence:{elliott:{grade:'observation_only',targets:[21],invalidation:19.6}}}]})
   const client=new QueryClient({defaultOptions:{queries:{retry:false}}})
   const host=document.body.appendChild(document.createElement('div'))
   const root=createRoot(host)
@@ -27,6 +28,11 @@ it('opens the published screen coordinate and restores the existing results with
     await act(async()=>root.render(<QueryClientProvider client={client}><TheoryScreenPanel asset="stock" asOf="2025-01-06" active/></QueryClientProvider>))
     await act(async()=>click('开始筛选'))
     await vi.waitFor(async()=>{await act(async()=>{});expect(host.textContent).toContain('600000.SH')})
+    expect(host.textContent).toContain('目标 21 · 失效 19.6')
+    await act(async()=>host.querySelector<HTMLButtonElement>('[aria-label="600000.SH 波浪观察详情"]')!.click())
+    expect(inspect).toHaveBeenLastCalledWith('600000.SH',{taskId:'scan1',theory:'elliott',
+      options:{period:'week',as_of:'2025-01-06',price_basis:'hfq',bi_standard:'106'}})
+    await act(async()=>click('返回筛选结果'))
     await act(async()=>click('600000.SH'))
     expect(inspect).toHaveBeenLastCalledWith('600000.SH',{taskId:'scan1',theory:'chan',
       options:{period:'week',as_of:'2025-01-06',price_basis:'hfq',bi_standard:'106'}})
