@@ -522,3 +522,90 @@ def test_partition_manifest_rejects_symlink_partitions_and_files(tmp_path):
     (partition/"part.parquet").symlink_to(target/"part.parquet")
     with pytest.raises(TiveloError):
         date_partition_files(table,day,day)
+
+
+def _raw_validation_reference(df,start,end,asset,nontrading,closed_dates,quarantined_dates):
+    from app.services.theory_price_basis import TheoryInputError
+    OHLC = ("open","high","low","close")
+    rows = df.select("date", *OHLC, "volume").filter((df["date"] >= start) & (df["date"] <= end)).sort("date")
+    rejected = closed_dates.intersection(rows["date"]) if closed_dates else ()
+    if rejected:
+        if quarantined_dates is not None:
+            quarantined_dates.update(rejected)
+        rows = rows.filter(~pl.col("date").is_in(sorted(rejected)))
+    if rows["date"].is_duplicated().any():
+        raise TheoryInputError("本地日 K 含重复交易日，请先修复数据")
+    # Validate on the existing columnar panel. Python only materializes the
+    # admitted rows and sparse nontrading evidence, not every intermediate.
+    if asset in ("stock", "etf"):
+        volume = pl.col("volume")
+        explicit = (pl.col("open") == 0) & (pl.col("high") == 0)
+        recorded = pl.col("date").is_in(sorted(nontrading)) if nontrading else pl.lit(False)
+        stopped = (((volume.is_null() | (volume == 0)) & explicit)
+                   | ((volume == 0) & recorded)).fill_null(False)
+        if nontrading is not None:
+            for day in rows.filter(stopped)["date"]:
+                nontrading.setdefault(day, {"source": "raw_daily_partition",
+                                            "reason": "explicit_zero_trade_observation"})
+        rows = rows.filter(~stopped)
+    if nontrading:
+        for day in set(nontrading).intersection(rows["date"]):
+            nontrading.pop(day)
+    price_valid = (pl.all_horizontal(*(pl.col(col).is_finite() & (pl.col(col) > 0) for col in OHLC))
+                   & (pl.col("low") <= pl.min_horizontal("open", "close"))
+                   & (pl.max_horizontal("open", "close") <= pl.col("high"))).fill_null(False)
+    volume_valid = (pl.col("volume").is_null() |
+                    (pl.col("volume").is_finite() & (pl.col("volume") >= 0))).fill_null(False)
+    invalid = rows.filter(~(price_valid & volume_valid)).head(1)
+    if not invalid.is_empty():
+        day = invalid["date"][0]
+        if not invalid.select(price_valid).item():
+            raise TheoryInputError(f"{day} 日 K 价格无效，请先修复数据")
+        raise TheoryInputError(f"{day} 日 K 成交量无效，请先修复数据")
+    return rows.to_dicts()
+
+@pytest.mark.parametrize("asset",["stock","etf","index"])
+def test_fused_raw_validation_matches_independent_previous_path(asset):
+    from random import Random
+    from types import SimpleNamespace
+    from app.services.three_theories import _read_bars
+    from app.services.theory_price_basis import TheoryInputError
+
+    rng=Random(888)
+    start=date(2025,1,1)
+    end=start+timedelta(days=40)
+    for case in range(40):
+        rows=[]
+        for i in range(35):
+            d=start+timedelta(days=i)
+            p=rng.uniform(10,50)
+            row={"date":d,"raw_open":p,"raw_high":p+1,"raw_low":p-1,"raw_close":p,
+                 "raw_volume":rng.choice([None,0.,100.])}
+            if i in (5,10) and case%3==0:
+                row.update(raw_open=0.,raw_high=0.,raw_low=0.,raw_close=0.,raw_volume=0.)
+            if i==15 and case%4==0:
+                row["raw_high"]=float("nan")
+            if i==14 and case%7==0:
+                row["raw_volume"]=-1.
+            rows.append(row)
+            if i==20 and case%5==0:
+                rows.append(dict(row))
+        rng.shuffle(rows)
+        frame=pl.DataFrame(rows)
+        source=SimpleNamespace(resolve_asset_type=lambda symbol:asset,
+                               get_backtest_raw_daily=lambda *a,**k:frame)
+        evidence={start+timedelta(days=i):{"source":"archive"} for i in (5,8,10,14)}
+        closed={start+timedelta(days=i) for i in (2,5,20)}
+        def capture(fn):
+            from copy import deepcopy
+            current=deepcopy(evidence)
+            rejected=set()
+            try:
+                result=fn(current,rejected)
+            except TheoryInputError as exc:
+                result=str(exc)
+            return result,current,rejected
+        assert capture(lambda e,q:_read_bars(source,"600000.SH",start,end,e,
+                    closed_dates=closed,quarantined_dates=q)) == capture(
+            lambda e,q:_raw_validation_reference(frame.rename({f"raw_{k}":k for k in
+                  ("open","high","low","close","volume")}),start,end,asset,e,closed,q))

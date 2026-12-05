@@ -60,6 +60,7 @@ from app.services.shared_work import SharedWork
 from app.services.theory_checkpoints import daily_f1_checkpoint, cached_gann_swing
 from app.services.theory_structure_store import cached_structure, code_version, read_structure
 from app.repository import RawDailyUnavailable
+from app.polars_guard import guarded_collect
 from app.services.theory_price_basis import TheoryInputError, project_prices, project_prices_batch
 from app.services.today_research import CLOSE_READY, VENUES, calendar_days, closed_through
 
@@ -234,42 +235,62 @@ def _read_bars(repo, symbol: str, start: date, end: date, nontrading=None, *,
     df = df.rename({f"raw_{name}": name for name in (*OHLC, "volume")})
     if df.is_empty():
         return []
-    rows = df.select("date", *OHLC, "volume").filter((df["date"] >= start) & (df["date"] <= end)).sort("date")
-    rejected = closed_dates.intersection(rows["date"]) if closed_dates else ()
-    if rejected:
-        if quarantined_dates is not None:
-            quarantined_dates.update(rejected)
-        rows = rows.filter(~pl.col("date").is_in(sorted(rejected)))
-    if rows["date"].is_duplicated().any():
-        raise TheoryInputError("本地日 K 含重复交易日，请先修复数据")
-    # Validate on the existing columnar panel. Python only materializes the
-    # admitted rows and sparse nontrading evidence, not every intermediate.
+    # Fuse projection, ordering and validation into ONE Polars execution.
+    # The old sequence dispatched a separate eager collect for every filter
+    # and selection, even on a small single-symbol cached history.
+    volume = pl.col("volume")
+    stopped = pl.lit(False)
     if asset in ("stock", "etf"):
-        volume = pl.col("volume")
         explicit = (pl.col("open") == 0) & (pl.col("high") == 0)
         recorded = pl.col("date").is_in(sorted(nontrading)) if nontrading else pl.lit(False)
         stopped = (((volume.is_null() | (volume == 0)) & explicit)
                    | ((volume == 0) & recorded)).fill_null(False)
-        if nontrading is not None:
-            for day in rows.filter(stopped)["date"]:
-                nontrading.setdefault(day, {"source": "raw_daily_partition",
-                                            "reason": "explicit_zero_trade_observation"})
-        rows = rows.filter(~stopped)
-    if nontrading:
-        for day in set(nontrading).intersection(rows["date"]):
-            nontrading.pop(day)
     price_valid = (pl.all_horizontal(*(pl.col(col).is_finite() & (pl.col(col) > 0) for col in OHLC))
                    & (pl.col("low") <= pl.min_horizontal("open", "close"))
                    & (pl.max_horizontal("open", "close") <= pl.col("high"))).fill_null(False)
-    volume_valid = (pl.col("volume").is_null() |
-                    (pl.col("volume").is_finite() & (pl.col("volume") >= 0))).fill_null(False)
-    invalid = rows.filter(~(price_valid & volume_valid)).head(1)
-    if not invalid.is_empty():
-        day = invalid["date"][0]
-        if not invalid.select(price_valid).item():
+    volume_valid = (volume.is_null() | (volume.is_finite() & (volume >= 0))).fill_null(False)
+    admitted = guarded_collect(df.lazy()
+        .select("date", *OHLC, "volume")
+        .filter(pl.col("date").is_between(start, end))
+        .sort("date")
+        .with_columns(stopped.alias("_stopped"), price_valid.alias("_price_valid"),
+                      volume_valid.alias("_volume_valid")))
+    # A single ordered materialization preserves the previous contract:
+    # quarantine closed dates first, reject duplicates even if suspended,
+    # reconcile nontrading evidence, then report the earliest invalid row.
+    seen, traded, rejected = set(), set(), set()
+    halted, rows = [], []
+    duplicate = False
+    invalid = None
+    for day, op, high, low, close, vol, stopped, price_ok, volume_ok in admitted.iter_rows():
+        if day in closed_dates:
+            rejected.add(day)
+            continue
+        duplicate |= day in seen
+        seen.add(day)
+        if stopped:
+            halted.append(day)
+            continue
+        traded.add(day)
+        if invalid is None and (not price_ok or not volume_ok):
+            invalid = (day, price_ok)
+        rows.append({"date":day,"open":op,"high":high,"low":low,"close":close,"volume":vol})
+    if quarantined_dates is not None:
+        quarantined_dates.update(rejected)
+    if duplicate:
+        raise TheoryInputError("本地日 K 含重复交易日，请先修复数据")
+    if nontrading is not None:
+        for day in halted:
+            nontrading.setdefault(day, {"source":"raw_daily_partition",
+                                        "reason":"explicit_zero_trade_observation"})
+        for day in traded.intersection(nontrading):
+            nontrading.pop(day)
+    if invalid is not None:
+        day, price_ok = invalid
+        if not price_ok:
             raise TheoryInputError(f"{day} 日 K 价格无效，请先修复数据")
         raise TheoryInputError(f"{day} 日 K 成交量无效，请先修复数据")
-    return rows.to_dicts()
+    return rows
 
 
 def _gann(
