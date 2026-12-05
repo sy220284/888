@@ -42,6 +42,7 @@ _RULES: list[tuple[str, str, str]] = [
     # read:analysis — 策略/回测结果/环境/告警 读取
     ("GET", "/api/strategies", "read:analysis"),
     ("GET", "/api/screener/strategies", "read:analysis"),
+    ("GET", "/api/screener/theory-screen/", "read:analysis"),
     ("GET", "/api/screener/cached", "read:analysis"),
     ("GET", "/api/screener/limit-ladder", "read:analysis"),
     ("GET", "/api/backtest/status", "read:analysis"),
@@ -50,6 +51,8 @@ _RULES: list[tuple[str, str, str]] = [
     ("GET", "/api/regime", "read:analysis"),
     ("GET", "/api/alerts", "read:analysis"),
     # run:backtest — 触发计算任务
+    ("POST", "/api/screener/theory-screen", "run:backtest"),
+    ("POST", "/api/screener/theory-screen/", "run:backtest"),
     ("POST", "/api/screener/run", "run:backtest"),
     ("POST", "/api/screener/run_preset", "run:backtest"),
     ("POST", "/api/screener/run_all", "run:backtest"),

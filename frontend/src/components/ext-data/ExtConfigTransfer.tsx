@@ -85,7 +85,7 @@ export function ExtConfigImportDialog({ onClose }: { onClose: () => void }) {
     panelClassName="flex max-h-[85vh] w-[92vw] max-w-lg flex-col overflow-hidden rounded-card border border-border bg-surface shadow-xl">
     <div className="flex items-start justify-between gap-4 border-b border-border px-5 py-4">
       <div>
-        <h2 id="ext-config-import-title" className="text-base font-semibold text-foreground">导入扩展数据配置</h2>
+        <h2 id="ext-config-import-title" className="text-[16px] font-semibold leading-6 text-foreground">导入扩展数据配置</h2>
         <p className="mt-1 text-xs leading-5 text-secondary">一次导入一张表的配置，API Key 由接收方自行填写。</p>
       </div>
       <button type="button" aria-label="关闭" onClick={close} disabled={!!busy}

@@ -622,7 +622,7 @@ function InstalledView({ candidates, packages, sources, pages, selected, select,
     {proUninstall && (
       <Modal labelledBy="uninstall-pro-title" onClose={() => { if (!busy) setProUninstall(null) }}>
         <div className="space-y-4 p-5 sm:p-6">
-          <h3 id="uninstall-pro-title" className="text-base font-semibold text-foreground">彻底卸载 Tivelo Pro？</h3>
+          <h3 id="uninstall-pro-title" className="text-[16px] font-semibold leading-6 text-foreground">彻底卸载 Tivelo Pro？</h3>
           <p className="text-sm leading-6 text-secondary">
             将移除此扩展的所有版本和本地程序缓存。已有回测报告仍可查看。重跑相关任务需要重新导入并启用对应版本的 ZIP，安装身份和授权可用于重装。
           </p>

@@ -96,12 +96,43 @@ class StrategyRunHandle:
         self._error: str | None = None
         self._error_status = 500
         self._done = False
+        self._cancel = threading.Event()
+        self._progress: dict[str, int] = {}
+
+    def cancel_requested(self):
+        return self._cancel.is_set()
+
+    def request_cancel(self):
+        with self._lock:
+            if self._done or not self._remaining:
+                return False
+            self._cancel.set()
+            return True
 
     def complete(self, sid: str, payload: dict) -> None:
         with self._lock:
             self._results[sid] = payload
             if sid in self._remaining:
                 self._remaining.remove(sid)
+
+    def set_progress(self, processed: int, total: int) -> None:
+        """Publish counts without exposing unverified result payloads."""
+        if not 0 <= processed <= total:
+            raise ValueError("invalid task progress")
+        with self._lock:
+            self._progress = {"processed": processed, "total": total}
+
+    def publish_verified(self, results: dict[str, dict], *, persist=None) -> None:
+        """Publish all staged chunks together after a source-version check."""
+        with self._lock:
+            if self._done or self._cancel.is_set():
+                raise WorkBusyError("扫描已取消")
+            if set(results) != set(self._remaining):
+                raise ValueError("verified publication must cover all pending chunks")
+            if persist is not None:
+                persist()
+            self._results.update(results)
+            self._remaining.clear()
 
     def fail_one(self, sid: str, message: str) -> None:
         """单个策略失败: 记错误并移出待算队列, 不影响其余策略继续。"""
@@ -128,6 +159,7 @@ class StrategyRunHandle:
         with self._lock:
             return {
                 "results": dict(self._results),
+                "progress": dict(self._progress),
                 "pending": list(self._remaining),
                 "errors": dict(self._errors),
                 "error": self._error,
@@ -248,6 +280,20 @@ class StrategyRunManager:
             self._retire_if_done(handle)
             raise WorkBusyError("无法启动策略计算，请稍后重试") from exc
         return handle
+
+    def cancel_scoped(self, task_id: str, prefix: tuple) -> bool:
+        with self._lock:
+            handle=next((h for h in self._handles.values() if h.id==task_id and h.key[:len(prefix)]==prefix),None)
+        if handle is None:
+            return False
+        return handle.request_cancel()
+
+    def scoped_snapshot(self, task_id: str, prefix: tuple) -> dict | None:
+        """Return the full result only to the corresponding task family/data root."""
+        with self._lock:
+            handle = next((h for h in (*self._handles.values(), *self._done_recent.values())
+                           if h.id == task_id and h.key[:len(prefix)] == prefix), None)
+        return handle.snapshot() if handle else None
 
     def task_status(self, task_id: str) -> dict | None:
         with self._lock:

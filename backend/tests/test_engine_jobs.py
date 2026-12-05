@@ -1513,3 +1513,239 @@ def build(*, parameters_json, dependencies):
     )
     assert failure["nodes"]["tape.execute"]["artifact"] is None
     assert failure["nodes"]["tape.report"]["artifact"] is None
+
+def test_native_theory_scan_uses_snapshot_and_verified_export(make_manager,capsys,monkeypatch):
+    from app.services.engine_jobs.artifacts import read_published_report
+    from app.services.engine_jobs.result_export import prepare_result_zip
+    from zipfile import ZipFile
+    manager=make_manager()
+    request=JobRequest(idempotency_key="theory-native",nodes=(ResearchNode(
+        node_id="theory",snapshot="snapshot",theory={"instruments":[{"instrument_id":"A","symbol":"600000.SH"}],
+        "cutoffs":["2025-01-06"],"periods":["day"],"price_basis":"raw"}),))
+    job_id=manager.submit(request)["job_id"]
+    assert manager.store.plan(job_id).plan_version=="1.6"
+    state=drain(manager,job_id)
+    assert state["status"]=="succeeded",state
+    report=read_published_report(manager.store,job_id,"theory")
+    assert report.execution.kind=="theory_scan"
+    assert report.summary["observations"]==1
+    assert report.summary["rows"][0]["latest_bar"]=="2025-01-06"
+    stream,_=prepare_result_zip(manager.store,report)
+    with stream,ZipFile(stream) as z:
+        evidence=json.loads(z.read("output/evidence/000000.json"))
+        assert evidence["symbol"]=="600000.SH"
+        assert evidence["bars"][-1]["date"]=="2025-01-06"
+        assert "_wave_observations" not in evidence
+        assert evidence["elliott_lifecycle"]["version"] == "wave-observation-ledger-v3"
+        import io
+        import polars as pl
+        indexed=pl.read_parquet(io.BytesIO(z.read("output/structures.parquet")))
+        assert indexed.height==1
+        assert indexed["instrument_id"][0]=="A"
+        assert indexed["evidence"][0]=="evidence/000000.json"
+        assert indexed["input_sha256"][0]==evidence["provenance"]["input_bars_sha256"]
+    from app.services.engine_jobs.theory_fields import TheoryFieldRequest, publish_theory_field
+    from tivelo_data import DataEngine
+    from tivelo_contracts.extension_fields import ExtensionQuery
+    from app.services.engine_jobs import theory_fields as field_service
+    from app.services.engine_jobs.theory_scan_models import TheoryScanArchive, STRATEGY_EVIDENCE_VERSION
+    from tivelo_contracts.base import fingerprint
+    from types import SimpleNamespace
+    manifest_path=manager.store.path(report.execution.path,"manifest.json")
+    manifest_bytes=manifest_path.read_bytes()
+    archive=TheoryScanArchive.model_validate_json(manifest_bytes)
+    assert archive.contents.strategy_evidence_version==STRATEGY_EVIDENCE_VERSION
+    legacy_contents=archive.contents.model_copy(update={"strategy_evidence_version":None})
+    legacy=TheoryScanArchive(archive_id=fingerprint(legacy_contents),contents=legacy_contents)
+    with monkeypatch.context() as patch:
+        patch.setattr(field_service,"read_published_report",lambda *args,**kwargs:
+                      SimpleNamespace(execution=SimpleNamespace(kind="theory_scan",
+                          path=report.execution.path,identity=legacy.archive_id)))
+        try:
+            manifest_path.write_text(legacy.model_dump_json())
+            with pytest.raises(JobError,match="请重新运行三理论研究"):
+                publish_theory_field(manager.store,job_id,"theory",TheoryFieldRequest(period="day",theory="chan"))
+        finally:
+            manifest_path.write_bytes(manifest_bytes)
+    import httpx
+    from app.tsp_cli.__main__ import dispatch, parser
+    app=FastAPI()
+    app.include_router(router)
+    app.state.engine_job_manager=manager
+    from fastapi.responses import JSONResponse
+    monkeypatch.delenv("TSP_TOKEN",raising=False)
+    monkeypatch.setattr("app.tsp_cli.client.password",lambda:"isolated-test")
+    @app.get("/api/auth/status")
+    def auth_status():
+        return {"configured":True}
+    @app.post("/api/auth/login")
+    def login():
+        reply=JSONResponse({"authenticated":True})
+        reply.set_cookie("tf_session","isolated-test")
+        return reply
+    cli=parser().parse_args(["--session","--format","json","research","publish-theory-field",
+                            job_id,"theory","day","chan","--yes"])
+    with TestClient(app) as client:
+        def relay(req):
+            return client.request(req.method, req.url.raw_path.decode(),
+                                  headers=dict(req.headers),content=req.read())
+        capsys.readouterr()
+        assert dispatch(cli,transport=httpx.MockTransport(relay))==0
+        field=json.loads(capsys.readouterr().out)
+    assert field["observations"]==1
+    assert field["withheld"]==0 and field["execution_policy"]["minimum_delay_seconds"]==2100
+    with pytest.raises(JobError,match="指数"):
+        publish_theory_field(manager.store,job_id,"theory",TheoryFieldRequest(period="day",theory="chan",asset="index"))
+    engine=DataEngine(manager.store.path("data"))
+    snapshot=engine.create_snapshot((field["dataset"]["version_id"],))
+    with engine.open_reader(snapshot.snapshot_id) as reader:
+        ref=field["field_reference"]
+        def values(at):
+            return reader.extension_values(ExtensionQuery(**ref,instrument_ids=("A",),effective_at=at,as_of=at))
+        assert not values("2025-01-06T07:34:59Z")
+        assert len(values("2025-01-06T07:35:00Z"))==1
+    path=manager.store.path(report.execution.path,"evidence/000000.json")
+    original=path.read_bytes()
+    path.write_bytes(original[:-1]+b" ")
+    assert read_published_report(manager.store,job_id,"theory",indexed_only=True)==report
+    with pytest.raises(JobError,match="摘要"):
+        prepare_result_zip(manager.store,report)
+    with pytest.raises(JobError,match="摘要"):
+        read_published_report(manager.store,job_id,"theory")
+
+
+def test_theory_field_direction_requires_exact_observation_and_visible_evidence():
+    from datetime import date
+    from app.services.engine_jobs.theory_fields import direction_value
+    cutoff=date(2025,1,6)
+    candidate={"direction":"up","evidence_known_at":"2025-01-03","observed_at":"2025-01-06"}
+    payload={"forecast":{"status":"available","observed_at":"2025-01-06","origin_date":"2025-01-06",
+                        "selected":{"chan":candidate}}}
+    assert direction_value(payload,"chan",cutoff)==1
+    assert direction_value(payload,"elliott",cutoff) is None
+    candidate["direction"]="down"
+    assert direction_value(payload,"chan",cutoff)==-1
+    candidate["evidence_known_at"]="2025-01-07"
+    with pytest.raises(JobError,match="超出"):
+        direction_value(payload,"chan",cutoff)
+    payload["forecast"]["origin_date"]="2025-01-03"
+    assert direction_value(payload,"chan",cutoff) is None
+
+
+@pytest.mark.parametrize(("decision_day", "fill_day", "limit_blocked"), [(2, 3, False), (3, 6, False), (3, 6, True)])
+def test_theory_native_field_drives_delayed_next_open_backtest(make_manager,seed,decision_day,fill_day,limit_blocked,monkeypatch):
+    """Exercise ingestion, an observation blocked at export, and an admitted synthetic point."""
+    from datetime import datetime,date,timezone,timedelta
+    from tivelo_contracts.base import canonical_bytes
+    from tivelo_contracts.artifacts import SnapshotBundle
+    from tivelo_backtest.definitions import seal_definition
+    from tivelo_backtest.archives import read_result
+    from app.services.engine_jobs.theory_fields import TheoryFieldRequest,publish_theory_field
+    from app.services.engine_jobs.artifacts import read_published_report
+
+    manager=make_manager()
+    template=preparing_request(manager,seed,key="theory-fill-template").model_dump(mode="json")
+    prepared=template["nodes"][0]["prepare"]
+    bar_source=next(x for x in prepared["datasets"] if x["request"]["record_type"]=="bar")
+    path=manager.store.path("inputs/"+bar_source["path"])
+    originals=[json.loads(line) for line in path.read_text().splitlines() if line]
+    if decision_day == 3 and not limit_blocked:
+        for row in originals:
+            if row["trading_date"] == "2025-01-06":
+                row.update(dict.fromkeys(("open", "high", "low", "close"), "10.30"))
+        opening_source = next(x for x in prepared["datasets"] if x["request"]["record_type"] == "opening_observation")
+        opening_path = manager.store.path("inputs/" + opening_source["path"])
+        openings = [json.loads(line) for line in opening_path.read_text().splitlines() if line]
+        for row in openings:
+            if row["trading_date"] == "2025-01-06":
+                row["raw_open"] = "10.30"
+        opening_path.write_text("\n".join(json.dumps(row) for row in openings), encoding="utf-8")
+    # A contiguous prehistory: first up, then down, then a confirmed minor
+    # upward swing before Jan 2. Jan 3 is the first executable following open.
+    previous=[]
+    for day,price in ((26,"10"),(27,"11"),(30,"9"),(31,"10")):
+        start=datetime(2024,12,day,1,tzinfo=timezone.utc)
+        end=start+timedelta(hours=6)
+        previous.append({**originals[0],"trading_date":start.date().isoformat(),
+                         "bar_start":start.isoformat(),"bar_end":end.isoformat(),
+                         "available_at":end.isoformat(),"ingested_at":end.isoformat(),
+                         **dict.fromkeys(("open","high","low","close"),price)})
+    path.write_text("\n".join(json.dumps(row) for row in [*previous,*originals]),encoding="utf-8")
+    bar_source["request"]["start"]="2024-12-26T00:00:00Z"
+    bar_source["coverage"]["row_count"]+=len(previous)
+    capture=JobRequest.model_validate({"idempotency_key":"theory-fill-capture","nodes":[
+        {"node_id":"capture","capture":{"datasets":prepared["datasets"]}}]})
+    job=manager.submit(capture)["job_id"]
+    state=drain(manager,job,maximum=64)
+    assert state["status"]=="succeeded",state
+    captured=manager.store.path(state["nodes"]["capture.snapshot"]["artifact"]["path"])
+    bundle=SnapshotBundle.model_validate_json((captured/"bundle.json").read_bytes())
+    shutil.copytree(captured,manager.store.path("inputs/theory-fill-snapshot"))
+    request=JobRequest.model_validate({"idempotency_key":"theory-fill-scan","nodes":[{
+        "node_id":"theory","snapshot":"theory-fill-snapshot",
+        "theory":{"instruments":[{"instrument_id":"A","symbol":"600000.SH"}],
+                  "cutoffs":[f"2025-01-{decision_day:02d}","2025-01-06"],
+                  "periods":["day"],"price_basis":"raw"}}]})
+    from app.services import theory_batch
+    calculate = theory_batch.analyze_market
+
+    def with_frozen_point(*args, **kwargs):
+        for symbol, period, payload in calculate(*args, **kwargs):
+            selected = payload["forecast"]["selected"]
+            if signal := selected.get("gann"):
+                # A controlled fixture for the field/engine contract only; this
+                # does not assert the historical input forms a real Chan point.
+                selected["chan"] = {**signal, "method":"f1_first_points", "scope":"conditional_f1_L1"}
+            yield symbol, period, payload
+
+    monkeypatch.setattr(theory_batch, "analyze_market", with_frozen_point)
+    scan_job=manager.submit(request)["job_id"]
+    state=drain(manager,scan_job,maximum=64)
+    assert state["status"]=="succeeded",state
+    report=read_published_report(manager.store,scan_job,"theory")
+    assert report.summary["rows"][0]["directions"]["gann"]==1,report.summary["rows"][0]
+    observation=publish_theory_field(manager.store,scan_job,"theory",
+        TheoryFieldRequest(period="day",theory="gann"))
+    assert observation["non_null"]==0 and observation["observation_only_withheld"]>=1
+    field=publish_theory_field(manager.store,scan_job,"theory",
+        TheoryFieldRequest(period="day",theory="chan"))
+    assert field["non_null"]>=1
+    strategy=manager.store.path("inputs/theory-fill-strategy")
+    strategy.mkdir()
+    operand=field["formula_operand"]
+    program={"format_version":"1.1","missing_fields":"skip_signal",
+             "field_operands":[operand],"entry":operand["alias"]+" == 1",
+             "exit":operand["alias"]+" == -1","score":operand["alias"],
+             "max_positions":1,"weight_per_position":"0.5"}
+    (strategy/"program.json").write_text(json.dumps(program),encoding="utf-8")
+    definition=seal_definition(strategy,definition_id="test.theory.direction",version="1",
+        kind="strategy",language="controlled_daily_v1",entrypoint="program.json",files=("program.json",))
+    (strategy/"definition.json").write_bytes(canonical_bytes(definition))
+    versions=[{"dataset_id":v.contents.dataset_id,"version_id":v.version_id} for v in bundle.datasets]
+    versions.append(field["dataset"])
+    run=prepared["run"]
+    run["start"] = f"2025-01-{decision_day:02d}"
+    run["price_view"]={"provider_id":"tivelo.raw","mode":"raw"}
+    run["extension_fields"]=[field["field_reference"]]
+    run["execution"]={"timeframe":"1d","decision_delay_seconds":2100}
+    backtest=JobRequest.model_validate({"idempotency_key":"theory-field-fill","nodes":[{
+        "node_id":"daily","prepare":{"versions":sorted(versions,key=lambda v:v["dataset_id"]),
+        "definition":"theory-fill-strategy","run":run}}]})
+    default_clock=backtest.model_dump(mode="json")
+    default_clock["nodes"][0]["prepare"]["run"]["execution"]["decision_delay_seconds"]=0
+    with pytest.raises(JobError,match="15:35"):
+        manager.preview(JobRequest.model_validate(default_clock))
+    job=manager.submit(backtest)["job_id"]
+    state=drain(manager,job,maximum=64)
+    assert state["status"]=="succeeded",json.dumps(state,ensure_ascii=False,indent=2)
+    output=manager.store.path(state["nodes"]["daily.execute"]["artifact"]["path"])
+    lock,result,_=read_result(output)
+    assert lock.contents.spec.execution.decision_delay_seconds==2100
+    accepted = next(order for order in result.orders if order.status == "accepted")
+    assert accepted.decision_at.day == decision_day and accepted.eligible_at.day == fill_day
+    buys=[entry for entry in result.ledger if entry.kind=="buy"]
+    if limit_blocked:
+        assert not buys
+        assert any(order.event_at.day == fill_day and order.reason == "limit_up" for order in result.orders)
+    else:
+        assert len(buys)==1 and buys[0].instrument_id=="A" and buys[0].at.day==fill_day

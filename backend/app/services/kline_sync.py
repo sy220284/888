@@ -92,7 +92,7 @@ CANONICAL_DAILY_COLS = [
 ]
 
 
-def _normalize_daily(df_in, default_symbol: str | None = None) -> pl.DataFrame:
+def _normalize_daily(df_in, default_symbol: str | None = None, *, status_root=None, status_asset_type="stock") -> pl.DataFrame:
     """把 SDK 返回的 pandas/任意 DataFrame 规范成 canonical 列。"""
     if df_in is None or len(df_in) == 0:
         return pl.DataFrame()
@@ -126,7 +126,11 @@ def _normalize_daily(df_in, default_symbol: str | None = None) -> pl.DataFrame:
         if col in df.columns:
             df = df.with_columns(pl.col(col).cast(pl.Float64, strict=False))
 
-    # 过滤停牌日 (open/high 为 0; close 可能被填充为前收盘价, 不能用全零判断)
+    # 先保存原始非交易凭证，再从指标输入移除停牌行。
+    if status_root is not None:
+        from app.services.daily_trade_status import observe_daily_status
+
+        observe_daily_status(status_root, status_asset_type, df, "tickflow_daily_batch")
     df = filter_halt_days(df)
 
     # 只保留 canonical 列
@@ -208,7 +212,7 @@ def sync_daily_batch(symbols: list[str],
                      start_time: datetime | None = None,
                      end_time: datetime | None = None,
                      on_chunk_done: Callable[[int, int], None] | None = None,
-                     failed_out: list[str] | None = None) -> pl.DataFrame:
+                     failed_out: list[str] | None = None, *, status_root=None, status_asset_type="stock") -> pl.DataFrame:
     """批量拉取多股日 K。
 
     优先使用 start_time / end_time 区间 + count=10000,确保覆盖完整时间段。
@@ -258,7 +262,7 @@ def sync_daily_batch(symbols: list[str],
         seg = _compact_klines_to_df(raw)
         if not seg.is_empty():
             seg = seg.with_columns(_timestamp_to_beijing_datetime(pl.col("timestamp")).alias("datetime")).drop("timestamp")
-            out.append(_normalize_daily(seg))
+            out.append(_normalize_daily(seg, status_root=status_root, status_asset_type=status_asset_type))
 
         if on_chunk_done:
             on_chunk_done(i + 1, len(chunks))
@@ -438,7 +442,7 @@ def sync_and_persist_daily_batch(
         symbols, count=count, batch_size=limit.batch, rpm=limit.rpm,
         start_time=start_time, end_time=end_time,
         on_chunk_done=on_chunk_done,
-        failed_out=failed_syms,
+        failed_out=failed_syms, status_root=repo.store.data_dir,
     )
 
     if not df.is_empty() and "symbol" in df.columns:

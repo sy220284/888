@@ -287,3 +287,42 @@ def test_gate_message_mentions_backoff(tmp_path, monkeypatch):
         # gate 的行为: launch 返回 (None, False) 且退避中 → 409 手动修正指引
         # (此处直接验证退避查询; 端点级 409 由 settings 端到端覆盖)
     assert not created
+
+
+def test_stock_close_recovers_from_queue_rejection_and_reconciles_targeted_repair(tmp_path, monkeypatch):
+    from app.services import integrity_check, preferences, theory_screener
+    from app.services.shared_work import WorkBusyError
+    from app.tickflow.capabilities import Cap
+
+    pipeline, repo, _, state = _offline_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(pipeline, "cn_today", lambda: TODAY)
+    monkeypatch.setattr(repo, "latest_daily_date", lambda: TODAY)
+    monkeypatch.setattr(repo, "symbols_lagging", lambda *a, **k: [])
+    monkeypatch.setattr(pipeline, "_resolve_universe", lambda *a: ["600001.SH", "600002.SH"])
+    monkeypatch.setattr(pipeline, "run_pipeline", lambda **k: 0)
+    monkeypatch.setattr(integrity_check, "repair_known_data", lambda *a, **k: None)
+    monkeypatch.setattr(data_integrity, "scan_recent_integrity", lambda *a, **k: [])
+    monkeypatch.setattr(preferences, "load", lambda: {
+        "pipeline_pull_a_share": True, "pipeline_pull_index": False, "pipeline_pull_etf": False,
+        "adj_factor_provider": "tickflow", "minute_sync_enabled": False, "pipeline_regime_enabled": False,
+    })
+    caps = SimpleNamespace(has=lambda key: key == Cap.KLINE_DAILY_BATCH)
+    submitted = []
+
+    def submit(repo, request, on_submit):
+        submitted.append(request.asset_type)
+        if len(submitted) == 1:
+            raise WorkBusyError("队列已满")
+        return {"task_id": f"close-{len(submitted)}"}
+
+    monkeypatch.setattr(theory_screener, "submit", submit)
+    first = pipeline.run_now(repo, caps)
+    assert first["daily_days"] == 0
+    assert first["theory_snapshots"] == {"stock": {"error": "队列已满"}}
+    retry = pipeline.run_now(repo, caps)
+    assert retry["daily_days"] == 0
+    assert retry["theory_snapshots"] == {"stock": {"task_id": "close-2"}}
+    repair = pipeline.run_now(repo, caps, override_start_date=TODAY, override_symbols=["600002.SH"])
+    assert state.calls[-1]["symbols"] == ["600002.SH"]
+    assert repair["theory_snapshots"] == {"stock": {"task_id": "close-3"}}
+    assert submitted == ["stock"] * 3

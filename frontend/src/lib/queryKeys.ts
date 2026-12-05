@@ -158,6 +158,10 @@ export const QK = {
   instrumentNames:      (symbols: readonly string[]) =>
                          ['instrument-names', [...new Set(symbols)].sort().join(',')] as const,
   klineLatest:          (symbol: string) => ['kline-latest', symbol] as const,
+  theoryScreen: (taskId: string) => ['theory-screen', taskId] as const,
+  stockLevelsProof: (symbol: string, days: number) => ['stock-levels-proof', symbol, days] as const,
+  stockTheories: <T extends object>(symbol: string, options: T) => ['stock-theories', symbol, options] as const,
+  theoryOverviewBatch: (symbols: string[], asOf?: string) => ['theory-overview-batch', symbols, asOf] as const,
   stockLevels:          (symbol: string, days?: number) => ['stock-levels', symbol, days ?? 120] as const,
   klineMinute:          (symbol: string, date: string) =>
                              ['kline-minute', symbol, date] as const,

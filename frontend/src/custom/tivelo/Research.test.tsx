@@ -994,3 +994,80 @@ test('unknown metric calculations are not rendered as the current financial conv
   expect(host.textContent).toContain('此指标版本暂不支持展示')
   expect(host.textContent).not.toContain('5,237.58')
 })
+
+
+test('native three-theory research selects an independent snapshot and submits its explicit replay scope', async () => {
+  const created = vi.fn()
+  await render(form(created))
+  await select('#engine-research-mode', 'theory')
+  await select('#engine-snapshot', 'unrelated')
+  for (const [selector,value] of [['#theory-instruments','stock-1,600000.SH,stock'],['#theory-cutoffs','2025-01-06']]) {
+    await act(async () => {
+      const element = host.querySelector(selector) as HTMLTextAreaElement
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(element,value)
+      element.dispatchEvent(new Event('input',{bubbles:true}))
+    })
+  }
+  await click('检查输入与预算')
+  expect(vi.mocked(api.previewEngineJob).mock.lastCall?.[0].nodes).toEqual([{
+    node_id: 'research', snapshot: 'unrelated', theory: {
+      instruments: [{instrument_id:'stock-1',symbol:'600000.SH',asset:'stock'}],
+      cutoffs:['2025-01-06'],periods:['day'],price_basis:'raw',bi_standard:'81',
+      knowledge:'historical_versions',known_at:null,
+    },
+  }])
+  await click('提交研究任务')
+  expect(created).toHaveBeenCalled()
+})
+
+test('three-theory report filters structural evidence without showing financial metrics', async () => {
+  const result: EngineResearchReport = {
+    ...report('theory'),
+    execution: {kind:'theory_scan',identity:'theory-result',path:'output'},
+    summary: {kind:'theory_scan',snapshot_id:'frozen',knowledge:'historical_versions',rows:[
+      {symbol:'600000.SH',cutoff:'2025-01-06',period:'day',latest_bar:'2025-01-06',coverage:'complete',evidence:'a',overview:{f1_count:1,elliott_count:2}},
+      {symbol:'600001.SH',cutoff:'2025-01-06',period:'day',latest_bar:'2025-01-06',coverage:'complete',evidence:'b',overview:{f1_count:0,elliott_count:2}},
+    ]},
+  }
+  await render(<Report report={result}/>)
+  expect(host.textContent).toContain('600001.SH')
+  await select('#theory-structure-filter','both')
+  expect(host.textContent).toContain('600000.SH')
+  expect(host.textContent).not.toContain('600001.SH')
+  expect(host.textContent).not.toContain('区间收益率')
+})
+
+
+test('verified theory report publishes a strategy field with the delayed daily execution template', async () => {
+  const publish = vi.spyOn(api, 'publishTheoryField').mockResolvedValue({
+    dataset:{dataset_id:'theory.data',version_id:'immutable'}, field_reference:{dataset_id:'theory.data',field_sha256:'proof'},
+    formula_operand:{alias:'ext_day_chan_selected_direction'}, observations:3, non_null:1, withheld:1, observation_only_withheld:1,
+    execution_policy:{fill_at:'next_open',valid_until:'through_next_trading_day',minimum_delay_seconds:2100},
+    availability:'15:35 Asia/Shanghai; valid through the next trading day',scope:'research',archive_id:'fixed',
+  })
+  await render(<Report report={{...report('theory','research.report'),
+    execution:{kind:'theory_scan',identity:'verified-report',path:'output'},
+    summary:{kind:'theory_scan',knowledge:'historical_versions',strategy_evidence_version:'theory-point-in-time-v3',rows:[
+      {period:'day',asset:'etf',symbol:'510300.SH',strategy_evidence_eligible:true},
+      {period:'day',asset:'index',symbol:'000001.SH',strategy_evidence_eligible:true},
+    ]},
+  }} />)
+  expect(Array.from(host.querySelectorAll('option')).map(o => o.value)).not.toContain('index')
+  await click('发布到数据引擎')
+  expect(publish).toHaveBeenCalledWith('theory','research',{period:'day',theory:'chan',asset:'etf'})
+  expect(host.textContent).toContain('"decision_delay_seconds": 2100')
+  expect(host.textContent).toContain('1 个因历史证据不足留空')
+  expect(host.textContent).toContain('1 个观察方向未发布为策略信号')
+})
+
+test('legacy theory reports stay readable but cannot publish obsolete timing evidence', async () => {
+  await render(<Report report={{...report('theory','research.report'),
+    execution:{kind:'theory_scan',identity:'old-report',path:'output'},
+    summary:{kind:'theory_scan',knowledge:'historical_versions',strategy_evidence_version:'theory-point-in-time-v2',rows:[
+      {period:'day',asset:'stock',symbol:'600000.SH',strategy_evidence_eligible:true},
+    ]},
+  }} />)
+  expect(host.textContent).toContain('600000.SH')
+  expect(host.textContent).toContain('重新运行研究后才能发布策略字段')
+  expect(host.textContent).not.toContain('发布到数据引擎')
+})

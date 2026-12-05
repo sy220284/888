@@ -49,7 +49,7 @@ def configured_market():
     calendar = CNCalendar(
         CalendarVersion.create(
             CalendarContents(
-                calendar_id="fixture",
+                calendar_id="cn.equity.xshg.regular-auction",
                 venue_id="XSHG",
                 source_id="synthetic",
                 source_sha256="a" * 64,
@@ -119,11 +119,11 @@ def configured_market():
         market_id="cn.equity",
         asset_class="equity",
         instrument_type="common_stock",
-        display_symbol="A",
+        display_symbol="600000.SH",
         name="Synthetic",
         quote_currency="CNY",
         settlement_currency="CNY",
-        calendar_id="fixture",
+        calendar_id="cn.equity.xshg.regular-auction",
         timezone="Asia/Shanghai",
         spec_revision="fixture",
         listing_date=dict(state="known", value="2020-01-01"),

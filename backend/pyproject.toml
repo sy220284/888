@@ -23,6 +23,7 @@ dependencies = [
     # 升级需重跑 scripts/stress_polars_concurrency.py 压测 (并发死锁回归)。
     "polars>=1.44,<1.45",
     "duckdb>=1.0",
+    "pandas>=2,<4",             # 江恩角线与 HiLo 研究
     "pyarrow>=16.0",
     "psutil>=5.9",                # 独立回测 worker 的峰值 RSS 与退出后内存指标
     # llvmlite 不再提供 macOS Intel wheel；该平台使用 Matrix 纯 Python fallback。
@@ -48,6 +49,7 @@ dependencies = [
     # Watchlist screenshot OCR (Tesseract)
     "pytesseract>=0.3.10",
     "Pillow>=10.0",
+    # chan-lun-core 1.2.6 is vendored in-tree at backend/chan/ (MIT, see chan/VENDORED.md); not a pip dependency.
 ]
 
 [project.scripts]
@@ -90,11 +92,14 @@ tivelo-market-cn = { path = "../packages/tivelo-market-cn", editable = true }
 tivelo-backtest = { path = "../packages/tivelo-backtest", editable = true }
 
 [tool.hatch.build.targets.wheel]
-packages = ["app"]
+packages = ["app", "chan"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# chan/ is vendored upstream code (chan-lun-core 1.2.6, MIT; see chan/VENDORED.md).
+# Keep upstream formatting and document local changes in chan/VENDORED.md.
+extend-exclude = ["chan"]
 
 [tool.ruff.lint]
 # BLE = flake8-blind-except: 禁止 `except Exception` 不留痕。

@@ -1,12 +1,14 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Sparkles, LineChart, History as HistoryIcon, Loader2, ExternalLink, Bell, AlertTriangle } from 'lucide-react'
+import { useSearchParams } from 'react-router-dom'
+import { Sparkles, LineChart, History as HistoryIcon, Loader2, ExternalLink, Bell } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { EmptyState } from '@/components/EmptyState'
 import { StockFinancialSearch } from '@/components/financials/StockFinancialSearch'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
 import { LastStockChip } from '@/components/LastStockChip'
-import { AnalysisKChart, type PriceLevel, type LevelType } from '@/components/stock-analysis/AnalysisKChart'
+import type { PriceLevel, LevelType } from '@/components/stock-analysis/AnalysisKChart'
+import { ThreeTheories } from '@/components/stock-analysis/ThreeTheories'
 import { PriceAlertDialog } from '@/components/stock-analysis/PriceAlertDialog'
 import { api } from '@/lib/api'
 import { useLastStock } from '@/lib/useLastStock'
@@ -26,12 +28,21 @@ import {
  *  - 报告胶囊用蓝色系,与财务分析(紫色)并存
  */
 export function StockAnalysis() {
-  const [symbol, setSymbol] = useState<string>('')
+  const [params, setParams] = useSearchParams()
+  const requestedSymbol = params.get('symbol') ?? ''
+  const explicitSymbol = /^\d{6}\.(SH|SZ|BJ)$/.test(requestedSymbol) ? requestedSymbol : ''
+  const [selectedSymbol, setSymbol] = useState<string>('')
+  const symbol = explicitSymbol || selectedSymbol
+  const reportRequest = useRef(0)
+  const currentSymbol = useRef(symbol)
+  currentSymbol.current = symbol
   const [name, setName] = useState<string>('')
   const [checking, setChecking] = useState(false)
   const [confirmReport, setConfirmReport] = useState<{ id: string; created_at: string; focus: string } | null>(null)
   const [previewSymbol, setPreviewSymbol] = useState<string | null>(null)
   const [showPriceAlerts, setShowPriceAlerts] = useState(false)
+  const researchView = params.get('view') === 'theories' ? 'theories' : 'levels'
+  const setResearchView = (view: 'levels' | 'theories') => setParams(() => { const next = new URLSearchParams(window.location.search); next.set('view', view); if (symbol) next.set('symbol', symbol); return next })
   const { last: lastStock, remember: rememberStock } = useLastStock('stock-analysis')
 
   // 进入页面立即加载历史报告(供右侧常驻列表)。store 内部有 historyLoaded 去重, 重复调用安全。
@@ -47,6 +58,14 @@ export function StockAnalysis() {
   }, [])
 
   const onSelect = (sym: string, nm: string) => {
+    reportRequest.current++
+    setChecking(false)
+    currentSymbol.current = sym
+    setParams(previous => {
+      const next = new URLSearchParams(previous)
+      next.set('symbol', sym)
+      return next
+    })
     setSymbol(sym)
     setName(nm)
     setConfirmReport(null)
@@ -56,19 +75,22 @@ export function StockAnalysis() {
 
   const handleAnalyze = async () => {
     if (!symbol || checking) return
+    const id = ++reportRequest.current
+    const stillCurrent = () => reportRequest.current === id && currentSymbol.current === symbol
     setChecking(true)
     try {
       // 当日已分析过 → 二次确认(查看今日报告 / 重新分析)
       const today = await findTodayReport(symbol)
+      if (!stillCurrent()) return
       if (today) {
         setConfirmReport({ id: today.id, created_at: today.created_at, focus: today.focus })
       } else {
         await doAnalysis()
       }
     } catch {
-      await doAnalysis()
+      if (stillCurrent()) await doAnalysis()
     } finally {
-      setChecking(false)
+      if (reportRequest.current === id) setChecking(false)
     }
   }
 
@@ -89,11 +111,11 @@ export function StockAnalysis() {
         }
       />
 
-      <div className="w-full px-8 py-6 space-y-6">
+      <div className="w-full space-y-6 px-4 py-6 lg:px-8">
         {/* 搜索栏 */}
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <div className="w-72">
-            <StockFinancialSearch onSelect={onSelect} assetTypes="stock,index" />
+            <StockFinancialSearch onSelect={onSelect} assetTypes="stock,etf,index" />
           </div>
           {symbol && (
             <>
@@ -127,7 +149,7 @@ export function StockAnalysis() {
         </div>
 
         {/* 主体:左侧当前个股看板 + 右侧常驻历史报告 */}
-        <div className="grid grid-cols-[1fr_288px] gap-6 items-start">
+        <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_288px]">
           <div className="min-w-0">
             {!symbol ? (
               <EmptyState
@@ -136,7 +158,17 @@ export function StockAnalysis() {
                 hint="搜索代码或名称,查看日 K 与关键价位,并可让 AI 进行技术面 / 基本面 / 财务面 / 消息面四维综合分析。"
               />
             ) : (
-              <StockAnalysisBoard symbol={symbol} />
+              <div className="space-y-4">
+                <div className="flex flex-wrap gap-2" aria-label="个股分析视图">
+                  {([['levels', '关键价位'], ['theories', '三理论分析']] as const).map(([view, label]) => (
+                    <button key={view} aria-pressed={researchView === view} onClick={() => setResearchView(view)}
+                      className={`rounded-md border border-border px-3 py-1.5 text-xs ${researchView === view ? 'bg-sky-400/15 text-sky-300' : 'text-muted'}`}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <StockAnalysisBoard key={symbol} symbol={symbol} theoryActive={researchView === 'theories'} />
+              </div>
             )}
           </div>
           <HistorySidebar />
@@ -174,7 +206,9 @@ export function StockAnalysis() {
 }
 
 // ===== 分析看板:日 K + 关键价位 =====
-function StockAnalysisBoard({ symbol }: { symbol: string }) {
+function StockAnalysisBoard({ symbol, theoryActive }: { symbol: string; theoryActive: boolean }) {
+  const [showKeyLevels, setShowKeyLevels] = useState(false)
+  const enabled = !!symbol && !theoryActive
   const kline = useQuery({
     // QK 集中键 (start/end 空串 = 滚动最近窗口, 无日期边界)。收益: 键进集中
     // 管理, 且 useQuoteStream 的焦点股增量合并对无边界键生效 — 此前私拼 3 元
@@ -182,77 +216,27 @@ function StockAnalysisBoard({ symbol }: { symbol: string }) {
     // 打开时仍靠 60s staleTime 重拉, 与其他日K入口的键 (带真实日期) 不共享。
     queryKey: QK.kline(symbol, '', ''),
     queryFn: () => api.klineDaily(symbol, 250),
-    enabled: !!symbol,
+    enabled,
     staleTime: 60_000,
     placeholderData: (prev: any, prevQuery: any) =>
       (prevQuery?.queryKey as readonly unknown[] | undefined)?.[1] === symbol ? prev : undefined,
   })
 
   const levelsQ = useQuery({
-    queryKey: QK.stockLevels(symbol),
-    queryFn: () => api.stockAnalysisLevels(symbol, 250),
-    enabled: !!symbol,
+    queryKey: theoryActive ? QK.stockLevelsProof(symbol, 250) : QK.stockLevels(symbol, 250),
+    queryFn: () => api.stockAnalysisLevels(symbol, 250, theoryActive),
+    enabled: enabled || (theoryActive && showKeyLevels),
     staleTime: 60_000,
   })
 
-  if (kline.isLoading) {
-    return <div className="flex items-center justify-center py-20"><Loader2 className="h-5 w-5 animate-spin text-muted" /></div>
-  }
-
-  if (kline.isError) {
-    return (
-      <EmptyState
-        icon={AlertTriangle}
-        title="日 K 数据加载失败"
-        hint="请检查网络或数据源配置后重试。"
-      />
-    )
-  }
-
-  const rows = kline.data?.rows ?? []
-  if (rows.length === 0) {
-    return <EmptyState icon={LineChart} title="暂无日 K 数据" hint="该标的尚未同步日 K,请先在数据页或自选页同步。" />
-  }
-
-  const levels = (levelsQ.data?.levels ?? {}) as Record<LevelType, PriceLevel[]>
-
-  // 涨跌色:最后一根 K 线收 vs 前一根收(无前日则按开收判断)
-  const last = rows[rows.length - 1]
-  const prev = rows[rows.length - 2]
-  const curClose = levelsQ.data?.close
-  const isUp = prev ? (last.close >= prev.close) : (last.close >= last.open)
-
-  return (
-    <div className="rounded-card border border-border/60 bg-surface/40 overflow-hidden">
-      <div className="px-4 py-3 border-b border-border/40">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <LineChart className="h-4 w-4 text-sky-400 shrink-0" />
-            <span className="text-sm font-medium text-foreground">关键价位分析</span>
-          </div>
-          <div className="flex items-baseline gap-2 shrink-0">
-            <span className="text-[10px] text-muted">{rows.length} 个交易日</span>
-            <span className="text-[10px] text-muted/60">·</span>
-            <span className="text-[10px] text-muted">当前价</span>
-            <span className={`text-[16px] leading-6 font-mono font-bold ${isUp ? 'text-bull' : 'text-bear'}`}>
-              {curClose?.toFixed(2) ?? '—'}
-            </span>
-          </div>
-        </div>
-      </div>
-      <div className="p-3">
-        <AnalysisKChart
-          rows={rows}
-          levels={levels}
-          series={levelsQ.data?.series}
-          seriesDates={levelsQ.data?.dates}
-          defaultLevelTypes={['sr', 'pivot', 'keltner_s']}
-          scopeKey={symbol}
-          height={480}
-        />
-      </div>
-    </div>
-  )
+  return <ThreeTheories symbol={symbol} active={theoryActive} market={{
+    rows: kline.data?.rows ?? [],
+    inputBars: levelsQ.data?.input_bars,
+    levels: levelsQ.data?.levels as Record<LevelType, PriceLevel[]> | undefined,
+    series: levelsQ.data?.series, dates: levelsQ.data?.dates,
+    loading: theoryActive ? showKeyLevels && levelsQ.isPending : kline.isPending, error: kline.isError,
+    selected: showKeyLevels, onToggle: () => setShowKeyLevels(value => !value),
+  }}/>
 }
 
 // ===== 左侧常驻:历史报告侧栏(所有股票,按时间倒序平铺) =====

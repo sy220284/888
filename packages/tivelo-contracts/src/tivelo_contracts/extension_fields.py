@@ -1,5 +1,6 @@
 """Point-in-time observations from user-defined research tables."""
 
+from datetime import time
 from typing import Literal, Self
 
 from pydantic import Field, StrictBool, model_validator
@@ -17,6 +18,33 @@ class ExtensionField(Contract):
     unit: Key
     granularity: Literal["instrument", "market"]
     time_basis: Key = "source_effective_at"
+
+
+THEORY_CLOSE_BASIS = "derived_at_closed_observation"
+THEORY_FIELD_READY = time(15, 35)
+THEORY_FIELD_MIN_DELAY = 35 * 60
+THEORY_FIELD_ASSETS = ("equity", "fund")
+
+
+def theory_field_policy(field):
+    if field is None or field.table_id != "theory_scan" or field.time_basis != THEORY_CLOSE_BASIS:
+        return None
+    return {"timezone":"Asia/Shanghai", "available_from":THEORY_FIELD_READY.isoformat(),
+            "valid_until":"through_next_trading_day", "minimum_delay_seconds":THEORY_FIELD_MIN_DELAY,
+            "fill_at":"next_open"}
+
+
+def validate_theory_field_execution(field, asset_class, execution, *, decision_local=None):
+    policy = theory_field_policy(field)
+    if policy is None:
+        return
+    valid_clock = (execution.decision_delay_seconds >= THEORY_FIELD_MIN_DELAY if decision_local is None
+                   else decision_local.time() >= THEORY_FIELD_READY)
+    if asset_class not in THEORY_FIELD_ASSETS or execution.timeframe != "1d" or (
+        execution.fill_at != "next_open" or execution.signal_at != "bar_close" or not valid_clock
+    ):
+        raise TiveloError(ErrorCode.CONTRACT_INVALID,
+                          "三理论策略字段仅支持股票/ETF 日线、15:35 或之后决策、下一交易日开盘执行")
 
 
 class ExtensionFieldRef(Contract):

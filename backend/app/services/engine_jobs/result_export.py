@@ -36,7 +36,8 @@ def _write_artifact(bundle, store, root, declared):
 
 def prepare_result_zip(store, report):
     reference = report.execution
-    models = {"result": ResultArchive, "study": StudyArchive}
+    from .theory_scan import TheoryScanArchive
+    models = {"result": ResultArchive, "study": StudyArchive, "theory_scan": TheoryScanArchive}
     model = models.get(reference.kind)
     if model is None:
         raise JobError("ARTIFACT_CORRUPT", "报告未引用可导出的执行制品")

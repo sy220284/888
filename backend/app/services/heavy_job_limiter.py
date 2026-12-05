@@ -37,7 +37,13 @@ def _memory_admission_ok() -> bool:
         return True
     from app.services.memory_budget import memory_budget
 
-    return memory_budget().available_bytes >= _HEAVY_MIN_AVAILABLE_BYTES
+    if memory_budget().available_bytes >= _HEAVY_MIN_AVAILABLE_BYTES:
+        return True
+    from app.services.resident_compute_pool import release_idle_compute_pools
+
+    if release_idle_compute_pools():
+        return memory_budget().available_bytes >= _HEAVY_MIN_AVAILABLE_BYTES
+    return False
 
 
 class HeavyJobLimitTimeoutError(TimeoutError):

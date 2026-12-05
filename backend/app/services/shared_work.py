@@ -42,6 +42,24 @@ class SharedWork:
         with self._lock:
             return {"entries": len(self._cache), "bytes": self._bytes, "pending": len(self._pending)}
 
+    def lookup(self, key: Hashable, project: Callable) -> Any:
+        """Return a caller-owned projection of a valid cached unit, or None.
+
+        Only obtain a reference under the lock; expensive projection happens
+        outside it. Cached units are immutable by the SharedWork contract.
+        """
+        with self._lock:
+            entry = self._cache.get(key)
+            if entry is None:
+                return None
+            if entry[0] <= time.monotonic():
+                self._drop(key)
+                return None
+            self._cache.move_to_end(key)
+            value = entry[1]
+        workload.record(self.group, "cache_hit")
+        return project(value)
+
     def _drop(self, key: Hashable) -> None:
         entry = self._cache.pop(key, None)
         if entry is not None:

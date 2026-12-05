@@ -1,0 +1,111 @@
+"""Durable shared theory states: roundtrip, capacity and exact resume."""
+from datetime import date, timedelta
+from math import sin
+from types import SimpleNamespace
+from contextlib import closing
+from hashlib import sha256
+import json
+import zlib
+
+import pytest
+
+from app.indicators import gann
+from app.services import theory_checkpoints as store
+
+
+def test_checkpoint_codec_exact_and_bounded(monkeypatch):
+    state = {"signature": [[str(i), i, i - 1, None] for i in range(200)], "result": {"turns": [1, 2]}}
+    raw = json.dumps(state).encode()
+    blob = zlib.compress(raw)
+    assert store._decode_checkpoint(blob, sha256(raw).hexdigest()) == state
+    with pytest.raises(ValueError, match="checksum"):
+        store._decode_checkpoint(blob, "0" * 64)
+    with pytest.raises(ValueError, match="stream"):
+        store._decode_checkpoint(blob + b"junk", sha256(raw).hexdigest())
+    monkeypatch.setattr(store, "_MAX_RAW", 50)
+    with pytest.raises(ValueError, match="stream"):
+        store._decode_checkpoint(blob, sha256(raw).hexdigest())
+
+
+def test_checkpoint_store_counts_compressed_bytes_and_evicts(tmp_path, monkeypatch):
+    monkeypatch.setattr(store, "_MAX_COUNT", 2)
+    state = {"values": [100] * 1000}
+    for key in ("a", "b", "c"):
+        store._write_checkpoint(tmp_path, key, state)
+    assert store._read_checkpoint(tmp_path, "a") == {}
+    assert store._read_checkpoint(tmp_path, "b") == state
+    with closing(store._open(tmp_path)) as conn:
+        assert conn.execute("SELECT count(*) FROM checkpoints").fetchone() == (2,)
+        assert conn.execute("SELECT sum(length(data)) FROM checkpoints").fetchone()[0] == conn.execute(
+            "SELECT bytes FROM theory_cache_budget WHERE name='checkpoints'").fetchone()[0]
+        assert conn.execute("SELECT typeof(data) FROM checkpoints LIMIT 1").fetchone() == ("blob",)
+
+
+@pytest.mark.parametrize("reversal", [1, 3])
+def test_gann_persistent_resume_revision_and_result_isolation(tmp_path, monkeypatch, reversal):
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    bars = [{"date": (date(2025, 1, 1) + timedelta(days=i)).isoformat(),
+             "high": 20 + sin(i / 4) + i % 3, "low": 18 + sin(i / 4) - i % 2}
+            for i in range(100)]
+    identity = ("600000.SH", "day", "raw", False)
+    original = gann.gann_swing_indicator
+    orders = {bars[17]["date"]: "high_then_low"}
+    initial = store.cached_gann_swing(bars[:80], reversal, identity, orders, repo=repo)
+    assert initial == original(bars[:80], reversal, orders)
+    initial["turns"].clear()
+    with store._SWING_LOCK:
+        store._SWINGS.clear()
+    resumed = []
+    def spy(*args, **kwargs):
+        state = kwargs.get("checkpoint")
+        resumed.append(bool(state and state.get("signature")))
+        return original(*args, **kwargs)
+    monkeypatch.setattr(gann, "gann_swing_indicator", spy)
+    assert store.cached_gann_swing(bars, reversal, identity, orders, repo=repo) == original(bars, reversal, orders)
+    assert resumed == [True]
+    revised = [dict(row) for row in bars]
+    revised[5]["high"] += 1
+    assert store.cached_gann_swing(revised, reversal, identity, orders, repo=repo) == original(revised, reversal, orders)
+    assert store.cached_gann_swing(revised[1:], reversal, identity, orders, repo=repo) == original(revised[1:], reversal, orders)
+
+
+def test_shared_batch_commits_structure_and_state_in_one_transaction(tmp_path, monkeypatch):
+    from app.services import theory_structure_store as structures
+
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    monkeypatch.setattr(structures, "code_version", lambda: "batch-writes")
+    original = store._persist_cache_rows
+    batches = []
+    def counted(root, pending, limits, touches):
+        batches.append((len(pending), set(limits)))
+        return original(root, pending, limits, touches)
+    monkeypatch.setattr(store, "_persist_cache_rows", counted)
+    with structures.structure_cache_session(repo), store.cache_write_batch(repo):
+        for i in range(6):
+            key = f"state-{i}"
+            store._write_checkpoint(tmp_path, key, {"i": i})
+            assert store._read_checkpoint(tmp_path, key) == {"i": i}
+            assert structures.cached_structure(repo, key, lambda: {"i": i}) == {"i": i}
+            assert structures.read_structure(repo, key) == {"i": i}
+        assert not batches
+        with closing(store._open(tmp_path)) as conn:
+            assert conn.execute("SELECT count(*) FROM checkpoints").fetchone() == (0,)
+            assert conn.execute("SELECT count(*) FROM structures").fetchone() == (0,)
+    assert batches == [(12, {"checkpoints", "structures"})]
+    for i in range(6):
+        assert store._read_checkpoint(tmp_path, f"state-{i}") == {"i": i}
+        assert structures.read_structure(repo, f"state-{i}") == {"i": i}
+
+
+def test_batch_write_bounds_and_failed_scope_discard_uncommitted_rows(tmp_path, monkeypatch):
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    monkeypatch.setattr(store, "_BATCH_MAX_ROWS", 2)
+    with pytest.raises(RuntimeError, match="abort"):
+        with store.cache_write_batch(repo):
+            store._write_checkpoint(tmp_path, "a", {"i":1})
+            store._write_checkpoint(tmp_path, "b", {"i":2})
+            store._write_checkpoint(tmp_path, "c", {"i":3})
+            raise RuntimeError("abort")
+    assert store._read_checkpoint(tmp_path, "a") == {"i":1}
+    assert store._read_checkpoint(tmp_path, "b") == {"i":2}
+    assert store._read_checkpoint(tmp_path, "c") == {}

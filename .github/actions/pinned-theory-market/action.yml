@@ -1,0 +1,20 @@
+name: 校验并解包固定行情档案
+description: 准备三理论批量验收使用的本地行情
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        curl --fail --location --retry 3 -o /tmp/qlib.tar.gz https://github.com/chenditc/investment_data/releases/download/2026-12-02/qlib_bin.tar.gz
+        echo 'c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3  /tmp/qlib.tar.gz' | sha256sum -c -
+        test "$(stat -c%s /tmp/qlib.tar.gz)" = 573855585
+        mkdir /tmp/market
+        python - <<'PY'
+        import tarfile
+        with tarfile.open('/tmp/qlib.tar.gz') as f:
+            for m in f.getmembers():
+                if not (m.isfile() or m.isdir()): raise ValueError(m.name)
+            f.extractall('/tmp/market',filter='data')
+        PY
+        test -d /tmp/market/qlib_bin/calendars
+        printf '%s\n' /tmp/market/qlib_bin > /tmp/market-root
