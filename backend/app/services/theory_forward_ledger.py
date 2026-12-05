@@ -13,6 +13,7 @@ pattern as theory_screen_snapshot.  Nothing here is committed to git.
 """
 import json
 import sqlite3
+from collections import defaultdict
 from contextlib import closing
 from datetime import date, timedelta
 from pathlib import Path
@@ -52,6 +53,9 @@ def extract_f1_points(payload):
     """
     chan = payload.get("chan") or {}
     cutoff = day(payload["cutoff"]) if payload.get("cutoff") else None
+    if payload.get("section") == "screen":
+        return [point for point in payload.get("f1_points", [])
+                if cutoff is None or day(point["confirmed_dt"]) <= cutoff]
     points = []
     for level in (chan.get("f1") or {}).get("levels", []):
         chain = level.get("next_level_points") or {}
@@ -147,10 +151,13 @@ def backfill(repo, as_of, *, load_bars=None):
                       h5_json, h10_json, h20_json FROM entries
                WHERE h5_json IS NULL OR h10_json IS NULL OR h20_json IS NULL"""
         ).fetchall()
-        for identity, symbol, confirmed_dt, direction, entry_close, *stored in pending:
-            known = day(confirmed_dt)
-            if known > as_of:
-                continue
+        grouped = defaultdict(list)
+        for row in pending:
+            known = day(row[2])
+            if known <= as_of:
+                grouped[row[1], known].append(row)
+        writes = defaultdict(list)
+        for (symbol, known), rows in grouped.items():
             try:
                 bars, basis = load(repo, symbol, known - timedelta(days=30), as_of)
             except (ValueError, OSError):
@@ -160,25 +167,27 @@ def backfill(repo, as_of, *, load_bars=None):
             entry = next((i for i, bar in enumerate(bars) if day(bar["date"]) >= known), None)
             if entry is None:
                 continue
-            updates = {}
-            if entry_close is None:
-                updates["entry_close"] = bars[entry]["close"]
-                updates["price_basis"] = basis
-            for horizon, existing in zip(HORIZONS, stored, strict=True):
-                if existing is not None:
-                    continue
-                outcome = forward_excursion(bars, entry, direction, horizon)
-                if outcome is None:
-                    continue
-                updates[f"h{horizon}_json"] = json.dumps(
-                    {**outcome, "hit": int(outcome["fwd"] > 0)}, ensure_ascii=False)
-                resolved[f"h{horizon}"] += 1
-            if updates:
-                with db:
-                    db.execute(
-                        "UPDATE entries SET {} WHERE identity=?".format(
-                            ", ".join(f"{key}=?" for key in updates)),
-                        (*updates.values(), identity))
+            for identity, _, _, direction, entry_close, *stored in rows:
+                updates = {}
+                if entry_close is None:
+                    updates["entry_close"] = bars[entry]["close"]
+                    updates["price_basis"] = basis
+                for horizon, existing in zip(HORIZONS, stored, strict=True):
+                    if existing is not None:
+                        continue
+                    outcome = forward_excursion(bars, entry, direction, horizon)
+                    if outcome is None:
+                        continue
+                    updates[f"h{horizon}_json"] = json.dumps(
+                        {**outcome, "hit": int(outcome["fwd"] > 0)}, ensure_ascii=False)
+                    resolved[f"h{horizon}"] += 1
+                if updates:
+                    writes[tuple(updates)].append((*updates.values(), identity))
+        with db:
+            for keys, values in writes.items():
+                db.executemany(
+                    "UPDATE entries SET {} WHERE identity=?".format(
+                        ", ".join(f"{key}=?" for key in keys)), values)
     return {"examined": len(pending), "resolved": resolved}
 
 

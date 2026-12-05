@@ -76,8 +76,14 @@ def test_backfill_resolves_horizons_as_they_mature(tmp_path):
     def loader(_repo, _symbol, _start, _end):
         return [b for b in bars if _start <= b["date"] <= _end], "raw"
 
+    calls = []
+    def counted(*args):
+        calls.append(args[1:])
+        return loader(*args)
+
     as_of = START + timedelta(days=15)
-    out = backfill(repo, as_of, load_bars=loader)
+    out = backfill(repo, as_of, load_bars=counted)
+    assert len(calls) == 1
     assert out == {"examined": 2, "resolved": {"h5": 2, "h10": 0, "h20": 0}}
     # Buy entry rises (hit), sell entry falls in signed terms (miss).
     result = summary(repo)
@@ -120,3 +126,13 @@ def test_screen_projection_carries_f1_points_for_registration():
     assert [(p["category"], p["kind"]) for p in projected["f1_points"]] == [
         ("first_points", "buy1"), ("second_points", "sell2")]
     assert "next_level_points" not in projected
+    assert extract_f1_points(projected) == extract_f1_points(payload)
+
+
+def test_register_screen_payload(tmp_path):
+    repo = _repo(tmp_path)
+    payload = _payload()
+    projected = {"section": "screen", "cutoff": payload["cutoff"],
+                 "f1_points": extract_f1_points(payload)}
+    assert register_points(repo, SYMBOL, projected, START + timedelta(days=10)) == 2
+    assert summary(repo)["registered"] == 2
