@@ -95,7 +95,15 @@ it('exposes the original-course decomposition, extension and square evidence', a
         recursive_levels: [],
       },
     },
-    elliott: [{ ...response.elliott[0], extension_leg: 3 }],
+    elliott: [{ ...response.elliott[0], extension_leg: 3,
+      extension: {leg:3, amplitude_ratio:2.1, basis:'amplitude_only', status:'unverified_no_subdivision_evidence'},
+    }],
+    elliott_governance: {version:'wave-governance-v1',basis:'framework_5_3_three_key',groups:[{
+      group:{direction:'下行',start:'2026-11-19',end:date,degree_index:2},primary:null,
+      co_leaders:[{pattern:'锯齿 C 浪候选',points:['2026-11-19',date]}],
+      ranking:[{identity:{pattern:'锯齿 C 浪候选',points:['2026-11-19',date]},pattern:'锯齿 C 浪候选',evidence_score:1,research_marks:1,component_count:2}],
+    }]},
+    elliott_fib_time_windows:{anchor_date:date,basis:'fibonacci_bar_counts_list_only',windows:[{offset_bars:5,date:null,status:'beyond_data'}]},
     elliott_subdivision_search: {day:{budget:100,spent:100,exhausted:true}},
     elliott_grammar: {
       partial_candidate_count: 2,
@@ -166,7 +174,11 @@ it('exposes the original-course decomposition, extension and square evidence', a
     await click('波浪理论')
     expect(host.textContent).toContain('部分子浪已有证据，整组待确认')
     expect(host.textContent).toContain('月线端点与该周真实极值不一致')
-    expect(host.textContent).toContain('第 3 浪符合延长幅度指引')
+    expect(host.textContent).toContain('第 3 浪 · 延长幅度候选，细分待证')
+    await click('证据')
+    expect(host.textContent).toContain('同区间结构候选治理')
+    expect(host.textContent).toContain('并列主选')
+    expect(host.textContent).toContain('尚未到达观察根数')
     await click('研究')
     expect(host.textContent).toContain('平台 · 子型待定 · 研究待核')
     expect(host.textContent).toContain('部分细分搜索触及预算上限')
