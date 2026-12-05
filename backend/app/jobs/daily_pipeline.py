@@ -16,6 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import polars as pl
+from tivelo_contracts.errors import TiveloError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
@@ -863,6 +864,21 @@ def run_now(
         assets.append("stock")
     if daily_allowed and pull_etf:
         assets.append("etf")
+    # Materialize the shared raw read view once at the existing ingest
+    # boundary. Failure is visible separately from the committed ingestion;
+    # the archive stays authoritative and old indexed blocks remain usable.
+    snapshot_assets = list(assets)
+    if daily_allowed and pull_index:
+        snapshot_assets.append("index")
+    raw_snapshots = {}
+    for asset in snapshot_assets:
+        try:
+            raw_snapshots[asset] = repo.prepare_raw_market_snapshot(asset)
+        except (ValueError, OSError, RuntimeError, TiveloError, pl.exceptions.PolarsError) as exc:
+            logger.warning("计算行情快照构建失败 (%s): %s", asset, exc)
+            raw_snapshots[asset] = {"error": str(exc)}
+    if raw_snapshots:
+        result["raw_market_snapshots"] = raw_snapshots
     if assets:
         from app.services.theory_screener import enqueue_close_snapshots
 

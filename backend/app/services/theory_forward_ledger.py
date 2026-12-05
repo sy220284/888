@@ -78,23 +78,28 @@ def register_points(repo, symbol, payload, cutoff):
     points.  Registration never raises into the screen job: a payload
     without an F1 chain simply registers nothing.
     """
-    points = extract_f1_points(payload)
-    if not points:
-        return 0
+    return register_batch(repo, [(symbol, extract_f1_points(payload))], cutoff)
+
+
+def register_batch(repo, observations, cutoff):
+    """Register only verified observations with one durable transaction."""
     registered_on = cutoff.isoformat() if isinstance(cutoff, date) else str(cutoff)
-    with closing(_connect(repo)) as db, db:
-        fresh = 0
+    values = []
+    for symbol, points in observations:
         for point in points:
             identity = "|".join((symbol, point["level"], point["category"],
                                  point["kind"], point["dt"]))
-            cursor = db.execute(
-                """INSERT OR IGNORE INTO entries
-                   (identity, symbol, level, category, kind, dt, confirmed_dt,
-                    registered_on, direction) VALUES (?,?,?,?,?,?,?,?,?)""",
-                (identity, symbol, point["level"], point["category"], point["kind"],
-                 point["dt"], point["confirmed_dt"], registered_on, point["direction"]))
-            fresh += cursor.rowcount
-    return fresh
+            values.append((identity, symbol, point["level"], point["category"],
+                           point["kind"], point["dt"], point["confirmed_dt"],
+                           registered_on, point["direction"]))
+    if not values:
+        return 0
+    with closing(_connect(repo)) as db, db:
+        cursor = db.executemany(
+            """INSERT OR IGNORE INTO entries
+               (identity, symbol, level, category, kind, dt, confirmed_dt,
+                registered_on, direction) VALUES (?,?,?,?,?,?,?,?,?)""", values)
+        return cursor.rowcount
 
 
 def _qfq_bars(repo, symbol, start, end):
@@ -112,7 +117,7 @@ def _qfq_bars(repo, symbol, start, end):
     rows = [{"date": row["date"], "open": row["raw_open"], "high": row["raw_high"],
              "low": row["raw_low"], "close": row["raw_close"],
              "volume": row["raw_volume"]}
-            for row in frame.to_dicts()]
+            for row in frame.sort("date").to_dicts()]
     if not rows:
         return [], "raw"
     try:

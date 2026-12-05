@@ -1729,6 +1729,13 @@ class KlineRepository:
         """Reuse unchanged date partitions across closed-theory observation windows."""
         return self._read_raw_daily_window(symbols, start, end, asset_type, include_volume, reuse=True)
 
+    def prepare_raw_market_snapshot(self, asset_type: str, *, cancelled=None):
+        """Materialize the shared raw-price read model after verified ingestion."""
+        from app.services.market_raw_snapshot import prepare
+
+        return prepare(self.store.data_dir / daily_dirname(asset_type),
+                       self._scan_raw_daily_files, cancelled=cancelled)
+
     @staticmethod
     def _scan_raw_daily_files(files, symbols, fields):
         query = pl.scan_parquet(
@@ -1743,13 +1750,13 @@ class KlineRepository:
 
     def _read_raw_daily_window(self, symbols, start, end, asset_type, include_volume, *, reuse=False):
         from tivelo_contracts.errors import TiveloError
-        from tivelo_data.legacy.repository_files import date_partition_files
+        from app.services.market_raw_snapshot import read as read_snapshot, select_files, verify_files
 
         table = self.store.data_dir / daily_dirname(asset_type)
         fields = ("open", "high", "low", "close") + (("volume",) if include_volume else ())
         cache_key = (table, tuple(sorted(symbols)), fields) if reuse else None
         try:
-            files = date_partition_files(table, start, end)
+            files = select_files(table, start, end)
             if not files:
                 raise RawDailyUnavailable("回测区间没有本地原始日 K，请先同步行情")
             prior = None
@@ -1772,7 +1779,7 @@ class KlineRepository:
                     manifest,frame,size=prior
                     prior=manifest,frame.filter(pl.col("symbol").is_in(symbols)),size
             if prior is None:
-                prices = self._scan_raw_daily_files(files, symbols, fields)
+                prices = read_snapshot(table, files, symbols, fields, self._scan_raw_daily_files)
             else:
                 existing, previous, _ = prior
                 if existing == files:
@@ -1786,10 +1793,10 @@ class KlineRepository:
                 prices = previous.filter(~pl.col("date").is_in(dates))
                 changed_files = [path for path in files if path.parent in changed]
                 if changed_files:
-                    replacement = self._scan_raw_daily_files(changed_files, symbols, fields)
+                    replacement = read_snapshot(table, {path: files[path] for path in changed_files},
+                                                symbols, fields, self._scan_raw_daily_files)
                     prices = pl.concat([prices, replacement])
-            if files != date_partition_files(table, start, end):
-                raise ValueError("回测期间原始日 K 已更新，请重新运行")
+            verify_files(table, start, end, files)
         except (TiveloError, OSError, pl.exceptions.PolarsError) as exc:
             raise ValueError("无法读取完整的原始日 K，请检查行情同步状态") from exc
         if prices.is_empty():

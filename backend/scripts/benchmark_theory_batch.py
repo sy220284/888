@@ -232,7 +232,7 @@ def profile_stages(stats, stages=_NATIVE_STAGES):
     return result
 
 
-def profile_native_queries(root, probe, previous, cutoff, analyze):
+def profile_native_queries(root, probe, previous, cutoff, analyze, *, prepare_raw=True):
     """Fresh real partition repository and empty durable state, then true append.
 
     Hard-link immutable benchmark input only, leaving all database/structure
@@ -267,6 +267,8 @@ def profile_native_queries(root, probe, previous, cutoff, analyze):
         store = DataStore(target, defer_database=True)
         repo = KlineRepository(store)
         try:
+            if prepare_raw:
+                repo.prepare_raw_market_snapshot("stock")
             for phase, day in (("cold", previous), ("append", cutoff)):
                 report[phase] = {}
                 for period in ("day", "week", "month"):
@@ -325,6 +327,11 @@ def production(args):
         store = DataStore(root, defer_database=True)
         materialize_history(root, histories, (previous - timedelta(days=9000)).replace(day=1))
         repo = KlineRepository(store)
+        snapshot_build = None
+        if not args.legacy_raw:
+            started = perf_counter()
+            snapshot_build = repo.prepare_raw_market_snapshot("stock")
+            snapshot_build["elapsed_ms"] = round((perf_counter() - started) * 1000, 2)
         # No selected security or cache entry is shared between individual
         # query probes and the first full screening task.
         cold = [timed(repo, symbol, previous) for symbol in probes]
@@ -332,7 +339,8 @@ def production(args):
         cold_scan, first_rows = measure_screen(repo, symbols, previous)
         append_scan, next_rows = measure_screen(repo, symbols, cutoff)
         store.close()
-        native_profile = profile_native_queries(root, probes[0], previous, cutoff, analyze)
+        native_profile = profile_native_queries(root, probes[0], previous, cutoff, analyze,
+                                                prepare_raw=not args.legacy_raw)
 
     # Rebuild the six updated charts without the durable checkpoints or cached
     # result, then compare the complete evidence, including confirmation dates.
@@ -372,6 +380,7 @@ def production(args):
         "next_screen_behavior_sha256": screen_behavior_digest(next_rows),
         "next_bar_full_mismatches": differences,
         "native_query_profile": native_profile,
+        "raw_snapshot_build": snapshot_build,
     }
     # Diagnose the actual remaining cold-compute cost, outside timed samples.
     import cProfile
@@ -427,6 +436,7 @@ if __name__ == "__main__":
     p = sub.add_parser("production")
     p.add_argument("--data", required=True)
     p.add_argument("--output", required=True)
+    p.add_argument("--legacy-raw", action="store_true", help="Measure without prebuilt raw read model")
     p.add_argument("--enforce-targets", action="store_true", help="Fail if any recorded production latency exceeds its target")
     args=parser.parse_args()
     {"run": run, "merge": merge, "production": production}[args.action](args)

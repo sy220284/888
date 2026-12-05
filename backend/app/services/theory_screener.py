@@ -15,7 +15,7 @@ from app.services.engine_jobs.theory_index import direction_value, strategy_evid
 from app.services.shared_work import WorkBusyError
 from app.services.theory_batch import analyze_market,CHUNK_SIZE
 from app.services.theory_forward_ledger import backfill as backfill_forward_ledger
-from app.services.theory_forward_ledger import register_points as register_forward_ledger_points
+from app.services.theory_forward_ledger import extract_f1_points, register_batch as register_forward_ledger_batch
 from app.services.theory_structure_store import code_version
 from app.services.today_research import closed_through
 from app.services.three_theories import theory_response_section
@@ -195,6 +195,7 @@ def submit(repo,request,on_submit, *, bypass_snapshot=False):
             raise WorkBusyError("扫描期间行情、复权或停牌凭证发生更新，请重新扫描")
         total = len(observed) + len(absent)
         processed = set()
+        ledger_observations = []
         membership = {symbol: sid for sid, symbols in zip(ids, chunks, strict=True) for symbol in symbols}
         staged = {sid: {"as_of": cutoff.isoformat(), "total": total, "rows": [], "errors": {},
                         "absent": absent if sid == "0" else [], "source_version": version,
@@ -228,12 +229,12 @@ def submit(repo,request,on_submit, *, bypass_snapshot=False):
                 record_error(symbol, str(exc))
             else:
                 admit(symbol)["rows"].append(row)
-                # Forward ledger: register newly confirmed F1 points from
-                # this snapshot.  A ledger failure must never fail a scan.
-                try:
-                    register_forward_ledger_points(repo, symbol, payload, cutoff)
-                except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
-                    logging.getLogger(__name__).warning("前向账本登记失败 (%s): %s", symbol, exc)
+                # Keep evidence in memory until the source version has
+                # passed final verification. A rejected scan must not leave
+                # confirmed-point records in the forward ledger.
+                points = extract_f1_points(payload)
+                if points:
+                    ledger_observations.append((symbol, points))
         if handle.cancel_requested():
             handle.fail("扫描已取消", status_code=409)
             return
@@ -243,6 +244,16 @@ def submit(repo,request,on_submit, *, bypass_snapshot=False):
             if source_identity(repo,asset,cutoff,request.price_basis)!=version:
                 raise WorkBusyError("扫描期间行情、复权或停牌凭证发生更新，请重新扫描")
 
+        def publish_ledger():
+            try:
+                register_forward_ledger_batch(repo, ledger_observations, cutoff)
+            except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+                logging.getLogger(__name__).warning("前向账本登记失败: %s", exc)
+
+        def verify_and_register():
+            verify_source()
+            publish_ledger()
+
         def persist():
             theory_screen_snapshot.publish(repo, {
                 "settings": settings, "as_of": cutoff.isoformat(), "source_version": version,
@@ -250,6 +261,7 @@ def submit(repo,request,on_submit, *, bypass_snapshot=False):
                 "errors": {symbol: error for chunk in staged.values() for symbol, error in chunk["errors"].items()},
                 "total": total, "processed": total, "absent": [], "done": True, "complete": True, "error": None,
             }, validate=verify_source)
+            publish_ledger()
             # Forward ledger: resolve matured h5/h10/h20 horizons once the
             # verified close snapshot is durable.  Never fail publication.
             try:
@@ -263,7 +275,7 @@ def submit(repo,request,on_submit, *, bypass_snapshot=False):
         else:
             # Keep per-security diagnostics in the task. Only a fully
             # successful universe can replace the durable verified close.
-            handle.publish_verified(staged, persist=verify_source)
+            handle.publish_verified(staged, persist=verify_and_register)
             if not has_rows:
                 handle.fail("所有证券计算失败，请检查错误详情后重试", status_code=422)
     # The durable snapshot is the only completed-result cache for full

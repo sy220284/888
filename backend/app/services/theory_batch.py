@@ -16,6 +16,7 @@ from app.services.theory_price_basis import TheoryInputError
 from app.services.theory_structure_store import structure_cache_session
 from app.services.theory_checkpoints import cache_write_batch
 from app.services.resident_compute_pool import ResidentComputePool
+from app.services.market_raw_snapshot import read_scope
 
 CHUNK_SIZE = 64
 MAX_READ_PANEL = 3 * CHUNK_SIZE
@@ -331,7 +332,7 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
     count = _worker_count(len(symbols), workers)
     args = (periods, now, as_of, start, end, calendar_now, price_basis,
             bi_standard, screen_only, wave_observations)
-    with structure_cache_session(repo), _market_executor(repo, count, cancelled) as executor:
+    with read_scope(), structure_cache_session(repo), _market_executor(repo, count, cancelled) as executor:
         for offset in range(0, len(symbols), read_size):
             if cancelled and cancelled():
                 return

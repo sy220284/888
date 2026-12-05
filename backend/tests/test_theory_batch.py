@@ -308,6 +308,9 @@ def test_screen_rejects_midrun_revision_without_publishing_rows(tmp_path,monkeyp
     version=["before"]
     reached, resume=Event(),Event()
     monkeypatch.setattr(screen,"source_identity",lambda *args:version[0])
+    ledger_calls = []
+    monkeypatch.setattr(screen, "extract_f1_points", lambda payload: [{"kind": "buy"}])
+    monkeypatch.setattr(screen, "register_forward_ledger_batch", lambda *args: ledger_calls.append(args))
     def analyze(repo,symbols,*args,**kwargs):
         for symbol in symbols:
             if symbol=="600064.SH":
@@ -333,6 +336,7 @@ def test_screen_rejects_midrun_revision_without_publishing_rows(tmp_path,monkeyp
         time.sleep(.01)
     assert result["done"] and not result["complete"] and not result["rows"]
     assert "发生更新" in result["error"] and result["source_version"] is None
+    assert not ledger_calls
 
 
 
