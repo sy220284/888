@@ -134,3 +134,19 @@ def test_worker_reuses_reader_and_observes_committed_state(tmp_path, monkeypatch
         assert store._read_checkpoint(tmp_path, "second") == {}
     with pytest.raises(sqlite3.ProgrammingError):
         opened[0].execute("SELECT 1")
+
+
+def test_market_working_set_fits_checkpoint_budget(tmp_path):
+    # Simulate measured 50 KiB compressed states for 6,000 securities,
+    # three periods and three families without allocating gigabytes to test.
+    import time
+
+    size = 50 * 1024
+    rows = {("checkpoints", str(i)): (str(i), b"", "", time.time_ns(), size)
+            for i in range(6000 * 3 * 3)}
+    store._persist_cache_rows(tmp_path, rows,
+                              {"checkpoints": (store._MAX_COUNT, store._MAX_BYTES)}, ())
+    with closing(store._open(tmp_path)) as conn:
+        assert conn.execute("SELECT count(*) FROM checkpoints").fetchone() == (len(rows),)
+        assert conn.execute("SELECT entries,bytes FROM theory_cache_budget WHERE name='checkpoints'").fetchone() == (
+            len(rows), len(rows) * size)

@@ -17,8 +17,13 @@ from app.services.theory_cache_budget import ensure_cache_budget, trim_cache
 logger = logging.getLogger(__name__)
 _MAX_ENTRY = 4 * 1024 * 1024
 _MAX_RAW = 32 * 1024 * 1024
-_MAX_BYTES = 512 * 1024 * 1024
-_MAX_COUNT = 20_000
+# Stable per-symbol states are a market working set, not a small result LRU.
+# The supported 10,000-security request, three periods, and three state
+# families need up to 90,000 keys. A measured 5,578-security daily scan
+# exhausted 512 MiB before publication (roughly 50 KiB per state). Reserve
+# a bounded 3 GiB payload budget for the three-period ordinary market.
+_MAX_BYTES = 3 * 1024**3
+_MAX_COUNT = 10_000 * 3 * 3
 _MAX_RETRY = 1024
 _CACHE_RETRY = OrderedDict()
 _RETRY_LOCK = Lock()
