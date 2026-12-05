@@ -57,6 +57,22 @@ class AnalysisResult(_Result):
         return deepcopy(output)
 
 
+_PenEvidence = namedtuple("PenEvidence", [
+    "new_bars", "fxs", "bis", "bi_zss", "trend_bc",
+    "buy_points", "sell_points", "dif", "dea", "hist",
+])
+
+
+def pen_evidence(raw, new_bars, fxs, bis):
+    """Single numerical core for full analysis and selection-only consumers."""
+    bi_zss = find_zs(bis)
+    dif, dea, hist = macd_series(raw)
+    trend_bc = find_trend_bc(bis, bi_zss, raw, hist=hist)
+    return _PenEvidence(new_bars, fxs, bis, bi_zss, trend_bc,
+                        find_buy_points(bis, bi_zss, trend_bc),
+                        find_sell_points(bis, bi_zss, trend_bc), dif, dea, hist)
+
+
 def analyze_bars(bars: List[Dict[str, Any]],
                  min_k_gap: Optional[int] = None, bi_standard: str = "81") -> AnalysisResult:
     """标准原始行情 -> AnalysisResult, 按现有默认规则进行批量分析。
@@ -79,14 +95,11 @@ def analyze_bars(bars: List[Dict[str, Any]],
             for key in BAR_KEYS} for bar in bars]
     new_bars, fxs, bis = chan_fx_bi(raw, min_k_gap=min_k_gap, standard=bi_standard)
     xds = find_xds(bis)
-    bi_zss = find_zs(bis)
+    evidence = pen_evidence(raw, new_bars, fxs, bis)
     xd_zss = find_zs(xds)
-    dif, dea, hist = macd_series(raw)
-    trend_bc = find_trend_bc(bis, bi_zss, raw, hist=hist)
-    pan_bc = find_pan_bc(bis, bi_zss, raw, hist=hist)
+    pan_bc = find_pan_bc(bis, evidence.bi_zss, raw, hist=evidence.hist)
     return AnalysisResult(
-        raw[-1]["dt"] if raw else None, new_bars, fxs, bis, xds, bi_zss, xd_zss,
-        classify_trend(bi_zss), trend_bc, pan_bc,
-        find_buy_points(bis, bi_zss, trend_bc),
-        find_sell_points(bis, bi_zss, trend_bc), dif, dea, hist,
+        raw[-1]["dt"] if raw else None, new_bars, fxs, bis, xds, evidence.bi_zss, xd_zss,
+        classify_trend(evidence.bi_zss), evidence.trend_bc, pan_bc,
+        evidence.buy_points, evidence.sell_points, evidence.dif, evidence.dea, evidence.hist,
     )

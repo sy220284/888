@@ -12,10 +12,9 @@ from chan import (
     remove_includes,
     validate_bars,
 )
-from chan.analysis import AnalysisResult
+from chan.analysis import AnalysisResult, pen_evidence
 from chan.bi import _touch_ma5
-from chan.bc import find_pan_bc, find_trend_bc, macd_series
-from chan.bs import find_buy_points, find_sell_points
+from chan.bc import find_pan_bc
 from chan.xd import find_xds
 from chan.zs import classify_trend, find_zs
 
@@ -81,23 +80,23 @@ def advance_stroke(raw, standard, groups, ma5, strokes, last, current):
     return current
 
 
-def analyze_chan_profile(bars, bi_standard: BiStandard):
-    """Use the same pinned downstream analyzers for every stroke profile."""
-    if bi_standard != "2007-09-18":
+def analyze_chan_profile(bars, bi_standard: BiStandard, *, selection_only=False):
+    """Share the pen evidence core; selection does not need display-only segments."""
+    if bi_standard != "2007-09-18" and not selection_only:
         return analyze_bars(bars, bi_standard=bi_standard)
     validate_bars(bars)
     raw = [{key: bar[key] if key == "dt" else float(bar[key]) for key in BAR_KEYS} for bar in bars]
     groups, fractals, strokes = stroke_structure(raw, bi_standard)
+    evidence = pen_evidence(raw, groups, fractals, strokes)
+    if selection_only:
+        return evidence
     segments = find_xds(strokes)
-    stroke_centers = find_zs(strokes)
-    dif, dea, hist = macd_series(raw)
-    trend = find_trend_bc(strokes, stroke_centers, raw, hist=hist)
     return AnalysisResult(
         as_of=raw[-1]["dt"] if raw else None, new_bars=groups, fxs=fractals, bis=strokes, xds=segments,
-        bi_zss=stroke_centers, xd_zss=find_zs(segments), bi_trends=classify_trend(stroke_centers),
-        trend_bc=trend, pan_bc=find_pan_bc(strokes, stroke_centers, raw, hist=hist),
-        buy_points=find_buy_points(strokes, stroke_centers, trend),
-        sell_points=find_sell_points(strokes, stroke_centers, trend), dif=dif, dea=dea, hist=hist,
+        bi_zss=evidence.bi_zss, xd_zss=find_zs(segments), bi_trends=classify_trend(evidence.bi_zss),
+        trend_bc=evidence.trend_bc, pan_bc=find_pan_bc(strokes, evidence.bi_zss, raw, hist=evidence.hist),
+        buy_points=evidence.buy_points, sell_points=evidence.sell_points,
+        dif=evidence.dif, dea=evidence.dea, hist=evidence.hist,
     )
 
 

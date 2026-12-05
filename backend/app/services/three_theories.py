@@ -703,7 +703,7 @@ def point_readiness(f1):
 def _calculate_chan(repo, symbol, period, end, bi_standard, price_basis, prepared,
                     rows, bars, daily_coverage, screen_only):
     inputs = _chan_inputs(rows)
-    chan_result = analyze_chan_profile(inputs, bi_standard)
+    chan_result = analyze_chan_profile(inputs, bi_standard, selection_only=True) if screen_only else analyze_chan_profile(inputs, bi_standard)
     confirmed_segments = ([segment for segment in find_xds(chan_result.bis[:-1]) if segment.complete]
                           if not screen_only or period != "day" else None)
     # The scanner consumes only point candidates, current pen state, and

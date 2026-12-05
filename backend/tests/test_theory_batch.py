@@ -440,3 +440,31 @@ def test_idle_process_pool_returns_memory_without_interrupting_active_lease():
             assert lease is not None
     finally:
         pool.close()
+
+
+@pytest.mark.parametrize("standard", ["81","106","2007-09-18"])
+def test_chan_selection_core_matches_full_and_skips_display_only_algorithms(monkeypatch, standard):
+    from app.indicators import chan_strokes
+    from app.indicators.chan_context import tail_state
+    from chan import analysis
+    import numpy as np
+
+    bars = [{"dt":datetime(2024,1,1)+timedelta(days=i),
+             "open":p,"close":p+.1,"high":p+.8,"low":p-.8,"volume":100.}
+            for i in range(420) for p in [30+5*sin(i/6)+2*sin(i/2.1)+i/90]]
+    full = chan_strokes.analyze_chan_profile(bars, standard)
+
+    def unwanted(*args, **kwargs):
+        pytest.fail("selection invoked display-only analysis")
+
+    for module in (analysis, chan_strokes):
+        for name in ("find_xds", "find_pan_bc", "classify_trend"):
+            monkeypatch.setattr(module, name, unwanted)
+    selection = chan_strokes.analyze_chan_profile(bars, standard, selection_only=True)
+    for name in ("new_bars","fxs","bis","bi_zss"):
+        assert [x.to_dict() for x in getattr(selection,name)] == [x.to_dict() for x in getattr(full,name)]
+    for name in ("trend_bc","buy_points","sell_points"):
+        assert getattr(selection,name)==getattr(full,name)
+    for name in ("dif","dea","hist"):
+        np.testing.assert_array_equal(getattr(selection,name),getattr(full,name))
+    assert tail_state(selection) == tail_state(full)
