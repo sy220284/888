@@ -1,0 +1,47 @@
+name: 三理论真实行情盲标题包
+on:
+  push:
+    branches: [feat/three-theory-analysis]
+    paths:
+      - .github/workflows/three-theory-label-pack.yml
+  workflow_dispatch:
+    inputs:
+      per_exchange:
+        description: 每个交易所每周期最少案例数量
+        type: number
+        default: 3
+permissions:
+  contents: read
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - uses: ./.github/actions/pinned-theory-market
+      - working-directory: backend
+        env:
+          COUNT: ${{ inputs.per_exchange || 3 }}
+        run: |
+          set -euo pipefail
+          uv sync --extra dev --frozen
+          mkdir -p /tmp/label-pack
+          PYTHONPATH="$PWD" uv run --frozen python -m app.services.theory_label_review build-pack --data "$(cat /tmp/market-root)" --archive-sha c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3 --per-exchange "$COUNT" --output /tmp/label-pack/pack.json
+          python - <<'PY'
+          import json, hashlib
+          from pathlib import Path
+          path = Path('/tmp/label-pack/pack.json')
+          pack = json.loads(path.read_bytes())
+          print(json.dumps({"coverage":pack["coverage"], "coverage_complete":pack["coverage_complete"], "charts":len(pack["charts"]), "cases":len(pack["cases"]), "sha256":hashlib.sha256(path.read_bytes()).hexdigest()}, ensure_ascii=False))
+          if not pack["coverage_complete"]:
+              raise SystemExit("真实行情覆盖未达到预先锁定的抽样规模")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: locked-three-theory-blind-pack
+          path: /tmp/label-pack/
+          if-no-files-found: error
