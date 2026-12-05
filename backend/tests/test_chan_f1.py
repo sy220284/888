@@ -537,9 +537,9 @@ def test_unchanged_upstream_movements_reuse_upper_levels(monkeypatch):
     original = chan_f1.analyze_movement_levels
     calls = []
 
-    def trace(*args):
+    def trace(*args, **kwargs):
         calls.append(args)
-        return original(*args)
+        return original(*args, **kwargs)
 
     monkeypatch.setattr(chan_f1, "analyze_movement_levels", trace)
     assert chan_f1.analyze_f1(rows, "81", checkpoint=checkpoint) == reference
@@ -548,3 +548,51 @@ def test_unchanged_upstream_movements_reuse_upper_levels(monkeypatch):
     changed[0]["high"] = 12.
     chan_f1.analyze_f1(changed, "81", checkpoint=checkpoint)
     assert len(calls) == 1
+
+
+def test_upper_partition_and_lineage_checkpoint_exact_append_batch_revision(monkeypatch):
+    import json
+    from random import Random
+    from chan import ConfirmedMove
+    from chan.completion import prepared_causal_partition, confirm_level_up, confirmed_partition
+    from chan.lineage import track_center_lineage
+    from chan.recurse import CausalPartitionCursor
+
+    rng=Random(6507)
+    start=datetime(2025,1,1)
+    prices=[100.]
+    for i in range(90):
+        prices.append(prices[-1]+rng.choice([-6.,-3.,2.,7.]))
+    units=[ConfirmedMove(str(i),"L1","up" if b>a else "down",start+timedelta(days=i),
+             start+timedelta(days=i+1),a,b,min(a,b),max(a,b),
+             start+timedelta(days=(i//3+1)*3+1)) for i,(a,b) in enumerate(zip(prices,prices[1:]))]
+    state={};lineage_state={}
+    for n in list(range(1,91))+[67,90]:
+        current=units[:n]
+        as_of=current[-1].confirmed_dt
+        expected=confirm_level_up(current,as_of,"L2")
+        expected_lineage=track_center_lineage(current,as_of,"L2","L3")
+        state=json.loads(json.dumps(state))
+        lineage_state=json.loads(json.dumps(lineage_state))
+        with prepared_causal_partition(current,as_of,"L2",state):
+            actual=confirm_level_up(current,as_of,"L2")
+            assert actual==expected
+            assert confirmed_partition(current)==confirmed_partition(list(current))
+        assert track_center_lineage(current,as_of,"L2","L3",checkpoint=lineage_state)==expected_lineage
+
+    revised=list(units)
+    revised[8]=revised[8]._replace(high=revised[8].high+1)
+    expected=confirm_level_up(revised,revised[-1].confirmed_dt,"L2")
+    with prepared_causal_partition(revised,revised[-1].confirmed_dt,"L2",state):
+        assert confirm_level_up(revised,revised[-1].confirmed_dt,"L2")==expected
+    assert track_center_lineage(revised,revised[-1].confirmed_dt,"L2","L3",checkpoint=lineage_state)==track_center_lineage(revised,revised[-1].confirmed_dt,"L2","L3")
+    # Now prove an unchanged prefix starts at the persisted boundary, not 0.
+    calls=[]
+    original=CausalPartitionCursor.advance
+    def observed(self,values,stop=None):
+        calls.append(self.seen)
+        return original(self,values,stop)
+    monkeypatch.setattr(CausalPartitionCursor,"advance",observed)
+    with prepared_causal_partition(revised,revised[-1].confirmed_dt,"L2",state):
+        assert confirm_level_up(revised,revised[-1].confirmed_dt,"L2")==expected
+    assert calls==[len(revised)]

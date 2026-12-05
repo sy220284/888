@@ -25,6 +25,7 @@ from chan import (
     validate_bars,
 )
 from chan.recurse import CausalPartitionCursor, _unit_dir
+from chan.completion import prepared_causal_partition
 
 from app.indicators.chan_macd_evidence import MacdEvidence, consolidation_macd, macd_scan_payload, nested_macd, scan_macd
 from app.indicators.chan_strokes import advance_stroke
@@ -165,14 +166,17 @@ def automatic_chains(scan, units, lower_levels, as_of, macd=None):
     return rows
 
 
-def analyze_movement_levels(base, inputs, max_levels=8):
+def analyze_movement_levels(base, inputs, max_levels=8, *, checkpoint=None):
     """Apply upstream f2, lineage and conditional point chain on the same prefix.
 
     Bar close labels are model observation times, not vendor arrival metadata.
     MACD candidates inherit the declared F1 origin and source-coordinate limits.
     """
     if not base or not inputs:
+        if checkpoint is not None:
+            checkpoint.clear()
         return []
+    updated = {}
     as_of = inputs[-1]["dt"]
     observed = None
     macd = None
@@ -198,26 +202,35 @@ def analyze_movement_levels(base, inputs, max_levels=8):
             observed = [{**bar, "closed_dt": bar["dt"], "available_dt": bar["dt"]} for bar in inputs]
             macd = MacdEvidence({None: observed}, as_of)
         next_level = f"L{i+1}"
-        scan = scan_macd(units, as_of, next_level, macd)
-        row["next_level_scan"] = macd_scan_payload(scan, units, macd)
-        row["automatic_chains"] = automatic_chains(scan, units, list(reversed(lower_levels)), as_of, macd)
-        lineage = track_center_lineage(units, as_of, next_level, f"L{i+2}")
-        row["next_level_lineage"] = lineage.to_dict()
-        row["next_level_center_transitions"] = center_transitions(lineage)
-        row["next_level_exit_evidence"] = observe_center_exits(units, as_of, next_level, lineage)
-        row["next_level_exit_evidence"]["scope"] = "conditional_on_f1_window_origin"
-        # Upstream MACD requires endpoints that exist on the original bar axis.
-        # F1 endpoints retain their original K-line label; do not approximate.
-        row["next_level_points"] = analyze_point_chain(
-            units, observed, as_of, next_level,
-        ).to_dict()
-        lower_levels.append((level, units))
-        formations = {}
-        completed = confirm_level_up(units, as_of, next_level, center_formations=formations)
-        row["consolidation_macd"] = consolidation_macd(units, completed, macd)
-        row["point_genealogy"] = point_genealogy(row["next_level_points"])
+        state = None
+        if checkpoint is not None:
+            state = checkpoint.get(level, {"partition":{},"lineage":{}})
+            updated[level] = state
+        with prepared_causal_partition(units, as_of, next_level, state["partition"] if state is not None else None):
+            scan = scan_macd(units, as_of, next_level, macd)
+            row["next_level_scan"] = macd_scan_payload(scan, units, macd)
+            row["automatic_chains"] = automatic_chains(scan, units, list(reversed(lower_levels)), as_of, macd)
+            lineage = track_center_lineage(units, as_of, next_level, f"L{i+2}",
+                                           checkpoint=state["lineage"] if state is not None else None)
+            row["next_level_lineage"] = lineage.to_dict()
+            row["next_level_center_transitions"] = center_transitions(lineage)
+            row["next_level_exit_evidence"] = observe_center_exits(units, as_of, next_level, lineage)
+            row["next_level_exit_evidence"]["scope"] = "conditional_on_f1_window_origin"
+            # Upstream MACD requires endpoints that exist on the original bar axis.
+            # F1 endpoints retain their original K-line label; do not approximate.
+            row["next_level_points"] = analyze_point_chain(
+                units, observed, as_of, next_level,
+            ).to_dict()
+            lower_levels.append((level, units))
+            formations = {}
+            completed = confirm_level_up(units, as_of, next_level, center_formations=formations)
+            row["consolidation_macd"] = consolidation_macd(units, completed, macd)
+            row["point_genealogy"] = point_genealogy(row["next_level_points"])
         units = completed
     reconcile_upper_centers(levels)
+    if checkpoint is not None:
+        checkpoint.clear()
+        checkpoint.update(updated)
     return levels
 
 
@@ -343,6 +356,7 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
     stroke_state = {} if checkpoint is not None else None
     segment_replay = {}
     previous_levels = None
+    movement_state = {} if checkpoint is not None else None
     if checkpoint is not None:
         old = checkpoint.get("count", 0)
         # An externally supplied terminal result is valid only at its own
@@ -353,6 +367,7 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
                 and checkpoint.get("prefix") == _prefix_digest(inputs[:old])):
             count = old
             previous_levels = checkpoint.get("movement_levels")
+            movement_state = checkpoint.get("movement_state", {})
             saved = list(checkpoint["batches"])
             stroke_state = dict(checkpoint.get("stroke_state", {}))
             if "segment_replay" in checkpoint:
@@ -423,7 +438,9 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
         from copy import deepcopy
         levels = deepcopy(previous_levels["levels"])
     else:
-        levels = analyze_movement_levels(base, inputs)
+        levels = analyze_movement_levels(base, inputs, checkpoint=movement_state)
+    if checkpoint is not None and finished:
+        checkpoint["movement_state"] = movement_state
     if checkpoint is not None and finished and final_segments is None:
         from copy import deepcopy
         checkpoint["movement_levels"] = {"movement_digest": movement_digest, "levels": deepcopy(levels)}

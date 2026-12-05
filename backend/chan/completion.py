@@ -13,10 +13,13 @@
 本入口不证明提供者的基础走势识别正确或自动建立一类点/因果中枢。
 """
 from collections import namedtuple
+from contextlib import contextmanager
+from contextvars import ContextVar
+from hashlib import sha256
 import json
 
 from chan.bars import _bar_time
-from chan.recurse import _level_up_traced
+from chan.recurse import CausalPartitionCursor, _level_up_traced
 from functools import lru_cache
 from chan.second import ConfirmedMove, _price, _text, _time
 
@@ -159,9 +162,85 @@ def _causal_partition(prefix):
             tuple(completed_at))
 
 
+
+def unit_prefix_digest(units):
+    """Identity includes the entire frozen evidence, not just movement IDs."""
+    return sha256(json.dumps([u._asdict() for u in units],default=str,sort_keys=True,
+                             ensure_ascii=False,allow_nan=False,separators=(",",":")).encode()).hexdigest()
+
+
+def verified_unit_prefix(units, checkpoint):
+    count=checkpoint.get("count",0)
+    return (0<count<=len(units) and checkpoint.get("prefix")==unit_prefix_digest(units[:count]))
+
+
+def _freeze_partition(move):
+    return _FrozenPartition(move.kind,move.complete,move.direction,move.start_dt,move.end_dt,
+                            move.high,move.low,move.seg_start,move.seg_end,tuple(move.centers))
+
+
+def advance_partition(visible, checkpoint):
+    """Persist only causal completed proof coordinates and the open cursor.
+
+    An invalidated prefix rebuilds under the same rule; an append advances
+    only the still-open interval. Arrival batches are applied by the consumer.
+    """
+    if verified_unit_prefix(visible,checkpoint):
+        cursor=CausalPartitionCursor(state=checkpoint["cursor"])
+        records=list(checkpoint["completed"])
+    else:
+        cursor=CausalPartitionCursor()
+        records=[]
+    for move,spans,at in cursor.advance(visible):
+        records.append({"kind":move.kind,"direction":move.direction,
+                        "start":move.seg_start,"end":move.seg_end,"high":move.high,"low":move.low,
+                        "centers":[list(z) for z in move.centers],
+                        "spans":[list(span) for span in spans],"at":at})
+    moves=[];traces=[];evidence=[]
+    for row in records:
+        a,b=row["start"],row["end"]
+        moves.append(_FrozenPartition(row["kind"],True,row["direction"],visible[a].start_dt,
+                                      visible[b].end_dt,row["high"],row["low"],a,b,
+                                      tuple(tuple(z) for z in row["centers"])))
+        traces.append(tuple(tuple(span) for span in row["spans"]))
+        evidence.append(row["at"])
+    tail=cursor.tail(visible)
+    if tail is not None:
+        moves.append(_freeze_partition(tail));traces.append(tuple(cursor.spans));evidence.append(None)
+    checkpoint.clear()
+    checkpoint.update(count=len(visible),prefix=unit_prefix_digest(visible),
+                      cursor=cursor.checkpoint(),completed=records)
+    return tuple(moves),tuple(traces),tuple(evidence)
+
+
+_PREPARED_PARTITION=ContextVar("chan_prepared_partition",default=None)
+
+
+@contextmanager
+def prepared_causal_partition(units, as_of, next_level, checkpoint):
+    """Scope one persisted full-prefix proof to all consumers of this level."""
+    if checkpoint is None:
+        yield
+        return
+    visible,_=_visible_units(units,as_of,next_level)
+    proof=advance_partition(visible,checkpoint)
+    token=_PREPARED_PARTITION.set((tuple(visible),proof))
+    try:
+        yield
+    finally:
+        _PREPARED_PARTITION.reset(token)
+
+
+def _partition_for(prefix):
+    prepared=_PREPARED_PARTITION.get()
+    if prepared is not None and prepared[0]==prefix:
+        return prepared[1]
+    return _causal_partition(prefix)
+
+
 def confirmed_partition(prefix):
     """Share the same causal decomposition across structure consumers."""
-    moves, traces, _ = _causal_partition(tuple(prefix))
+    moves, traces, _ = _partition_for(tuple(prefix))
     return moves, traces
 
 
@@ -190,7 +269,7 @@ def confirm_level_up(units, as_of, next_level, *, center_formations=None):
     # VENDORED-LOCAL-CHANGE: the causal partition already visits evidence
     # in observation order. Record completion at the exact decision index
     # and expand to its arrival batch, preserving the former prefix contract.
-    moves, traces, completed_at = _causal_partition(tuple(visible))
+    moves, traces, completed_at = _partition_for(tuple(visible))
     arrival_stops = [len(visible)] * len(visible)
     stop = len(visible)
     for i in range(len(visible)-1, -1, -1):

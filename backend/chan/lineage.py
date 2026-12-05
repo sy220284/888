@@ -68,7 +68,7 @@ from collections import namedtuple
 from typing import Any, List, Optional
 
 from chan._intervals import _range3
-from chan.completion import _visible_units
+from chan.completion import _visible_units, unit_prefix_digest, verified_unit_prefix
 from chan.recurse import CausalPartitionCursor, _level_up_traced, _unit_dir
 from chan.second import _text
 from chan.strict import _identity
@@ -202,7 +202,7 @@ def _lineage_partition(prefix, boundary):
     return _level_up_traced(prefix, start=boundary)
 
 
-def track_center_lineage(units, as_of, next_level, upper_level=None):
+def track_center_lineage(units, as_of, next_level, upper_level=None, *, checkpoint=None):
     """已确认次级单元前缀 -> 中枢事件流与快照版本链(课 20/35)。
 
     units/as_of/next_level 同 confirm_level_up 契约: 同级、时间及
@@ -235,7 +235,27 @@ def track_center_lineage(units, as_of, next_level, upper_level=None):
     prev_center_id = None  # type: Optional[str]
     reorganized = set()  # 已产生 reorganized 事件的同级别中枢身份
     cursor = CausalPartitionCursor()
-    for stop in range(1, len(visible) + 1):
+    count = 0
+    # An observation ending inside a same-time arrival batch cannot freeze
+    # that partial batch when further units with the same timestamp appear.
+    # Rebuild only in this explicit invalidation case or on input revision.
+    if checkpoint is not None and checkpoint.get("scope")==[next_level,upper_level] and verified_unit_prefix(visible,checkpoint):
+        old=checkpoint["count"]
+        if old==len(visible) or visible[old-1].confirmed_dt!=visible[old].confirmed_dt:
+            count=old
+            times={str(dt):dt for unit in visible for dt in (unit.start_dt,unit.end_dt,unit.confirmed_dt)}
+            centers=[CenterVersion(**{**row,"start_dt":times[row["start_dt"]],"end_dt":times[row["end_dt"]],
+                         "confirmed_dt":times[row["confirmed_dt"]],"unit_ids":tuple(row["unit_ids"])})
+                     for row in checkpoint["centers"]]
+            events=[CenterEvent(**{**row,"confirmed_dt":times[row["confirmed_dt"]],
+                                    "source_center_ids":tuple(row["source_center_ids"])})
+                    for row in checkpoint["events"]]
+            state={key:list(row) for key,row in checkpoint["state"].items()}
+            latest={row.center_id:row for row in centers if row.level==next_level}
+            prev_center_id=checkpoint["prev_center_id"]
+            reorganized=set(checkpoint["reorganized"])
+            cursor=CausalPartitionCursor(state=checkpoint["cursor"])
+    for stop in range(count+1, len(visible) + 1):
         if stop < len(visible) and \
                 visible[stop - 1].confirmed_dt == visible[stop].confirmed_dt:
             continue  # 同一到达时刻整批处理, 不虚构批内不同到达时间。
@@ -328,4 +348,10 @@ def track_center_lineage(units, as_of, next_level, upper_level=None):
                             None, None, batch_dt, (cid,), _NINE_SEGMENT))
         batch.sort(key=lambda item: (_KIND_RANK[item.kind], item.center_id))
         events.extend(batch)
+    if checkpoint is not None:
+        checkpoint.clear()
+        checkpoint.update(scope=[next_level,upper_level],count=len(visible),
+                          prefix=unit_prefix_digest(visible),cursor=cursor.checkpoint(),
+                          centers=[row.to_dict() for row in centers],events=[row.to_dict() for row in events],
+                          state=state,prev_center_id=prev_center_id,reorganized=sorted(reorganized))
     return CenterLineage(tuple(centers), tuple(events))

@@ -19,7 +19,8 @@ an external pip dependency.
   batched arrival evidence. Local changes use inline
   `# VENDORED-LOCAL-CHANGE:` comments.
 - Additional local changes: `recurse.py` / `lineage.py` maintain an incremental
-  partition cursor; `strength.py`, `sector.py`, `ma_points.py`, `zhongyin.py`
+  partition cursor and persist per-level completed partition / lineage state;
+  `strength.py`, `sector.py`, `ma_points.py`, `zhongyin.py`
   reuse exact common feature calculations; `analysis.py` exposes a shared
   pen-evidence core for report and selection. See repository history for the
   complete source diff; these files are not byte-identical to upstream.
