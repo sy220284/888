@@ -126,16 +126,16 @@ def production_sample(archive, previous, cutoff):
     return selected, probes, histories
 
 
-def materialize_history(root, histories, start):
+def materialize_history(root, histories, start, *, end=None):
     """Load the fixed replay into the same date partitions as the workbench."""
     daily = pl.DataFrame([{"symbol": symbol, **row} for symbol, (rows, _) in histories.items()
-                         for row in rows if row["date"] >= start])
+                         for row in rows if row["date"] >= start and (end is None or row["date"] <= end)])
     for (day,), frame in daily.partition_by("date", as_dict=True).items():
         directory = root / "kline_daily" / f"date={day.isoformat()}"
         directory.mkdir(parents=True, exist_ok=True)
         frame.write_parquet(directory / "part.parquet")
     factors = pl.DataFrame([{"symbol": symbol, **event} for symbol, (_, events) in histories.items()
-                            for event in events])
+                            for event in events if end is None or event["trade_date"] <= end])
     factors.write_parquet(root / "adj_factor" / "all.parquet")
 
 
@@ -325,7 +325,7 @@ def production(args):
     with TemporaryDirectory(prefix="theory-native-benchmark-") as tmp:
         root = Path(tmp)
         store = DataStore(root, defer_database=True)
-        materialize_history(root, histories, (previous - timedelta(days=9000)).replace(day=1))
+        materialize_history(root, histories, (previous - timedelta(days=9000)).replace(day=1), end=previous)
         repo = KlineRepository(store)
         snapshot_build = None
         if not args.legacy_raw:
@@ -335,8 +335,16 @@ def production(args):
         # No selected security or cache entry is shared between individual
         # query probes and the first full screening task.
         cold = [timed(repo, symbol, previous) for symbol in probes]
-        append = [timed(repo, symbol, cutoff) for symbol in probes]
         cold_scan, first_rows = measure_screen(repo, symbols, previous)
+        started = perf_counter()
+        materialize_history(root, histories, cutoff, end=cutoff)
+        append_ingest_ms = round((perf_counter() - started) * 1000, 2)
+        append_build = None
+        if not args.legacy_raw:
+            started = perf_counter()
+            append_build = repo.prepare_raw_market_snapshot("stock")
+            append_build["elapsed_ms"] = round((perf_counter() - started) * 1000, 2)
+        append = [timed(repo, symbol, cutoff) for symbol in probes]
         append_scan, next_rows = measure_screen(repo, symbols, cutoff)
         store.close()
         native_profile = profile_native_queries(root, probes[0], previous, cutoff, analyze,
@@ -381,6 +389,8 @@ def production(args):
         "next_bar_full_mismatches": differences,
         "native_query_profile": native_profile,
         "raw_snapshot_build": snapshot_build,
+        "next_bar_ingest_ms": append_ingest_ms,
+        "next_bar_snapshot_build": append_build,
     }
     # Diagnose the actual remaining cold-compute cost, outside timed samples.
     import cProfile

@@ -139,3 +139,67 @@ def test_invalid_catalog_entry_rejected_and_rebuilt(tmp_path):
     assert repo.prepare_raw_market_snapshot("stock")["rebuilt"] == 1
     assert repo.get_backtest_raw_daily(["600000.SH"], day, day)["raw_close"].to_list() == [10.]
     store.close()
+
+
+def test_scope_reuses_coverage_plan_and_nested_scope_keeps_outer_version(tmp_path, monkeypatch):
+    day = date(2025, 1, 2)
+    put(tmp_path, day, [10., 20.])
+    store = DataStore(tmp_path, defer_database=True)
+    repo = KlineRepository(store)
+    repo.prepare_raw_market_snapshot("stock")
+    original = snapshot._read_plan
+    calls = []
+
+    def counted(*args):
+        calls.append(args)
+        return original(*args)
+
+    monkeypatch.setattr(snapshot, "_read_plan", counted)
+    with snapshot.read_scope():
+        assert repo.get_backtest_raw_daily(["600000.SH"], day, day).height == 1
+        with snapshot.read_scope():
+            assert repo.get_backtest_raw_daily(["000001.SZ"], day, day).height == 1
+        assert len(calls) == 1
+    with pytest.raises(ValueError, match="批量计算期间"), snapshot.read_scope():
+        repo.get_backtest_raw_daily(["600000.SH"], day, day)
+        with snapshot.read_scope():
+            put(tmp_path, day, [11., 21.])
+    store.close()
+
+
+def test_native_benchmark_ingests_only_observable_dates(tmp_path):
+    from scripts.benchmark_theory_batch import materialize_history
+
+    first, later = date(2025, 1, 2), date(2025, 1, 3)
+    (tmp_path / "adj_factor").mkdir()
+    histories = {"600000.SH": (
+        [{"date": d, "open": 10., "high": 10., "low": 10., "close": 10., "volume": 100.}
+         for d in (first, later)],
+        [{"trade_date": first, "ex_factor": 1.}, {"trade_date": later, "ex_factor": 2.}])}
+    materialize_history(tmp_path, histories, first, end=first)
+    assert not (tmp_path / "kline_daily" / f"date={later}").exists()
+    assert pl.read_parquet(tmp_path / "adj_factor" / "all.parquet").height == 1
+    materialize_history(tmp_path, histories, later, end=later)
+    assert (tmp_path / "kline_daily" / f"date={later}").exists()
+    assert pl.read_parquet(tmp_path / "adj_factor" / "all.parquet").height == 2
+
+
+def test_full_market_staging_preserves_all_instruments_and_daily_factors(tmp_path):
+    from types import SimpleNamespace
+
+    from scripts.benchmark_theory_full_market import ingest, stage_archive
+
+    first, later = date(2025, 12, 31), date(2026, 1, 2)
+    bars = [{"date": d, "open": 10., "high": 12., "low": 9., "close": 11., "volume": 100.}
+            for d in (first, later)]
+    events = [{"trade_date": first, "ex_factor": 1.}, {"trade_date": later, "ex_factor": 2.}]
+    archive = SimpleNamespace(instruments={"SH600000": [], "SZ000001": []},
+                              load=lambda _: (bars, events))
+    stage = stage_archive(archive, tmp_path)
+    ingest(stage, tmp_path, first)
+    assert pl.read_parquet(tmp_path / "kline_daily" / f"date={first}" / "part.parquet").height == 2
+    assert not (tmp_path / "kline_daily" / f"date={later}").exists()
+    assert pl.read_parquet(tmp_path / "adj_factor" / "all.parquet").height == 2
+    ingest(stage, tmp_path, later, after=first)
+    assert pl.read_parquet(tmp_path / "kline_daily" / f"date={later}" / "part.parquet").height == 2
+    assert pl.read_parquet(tmp_path / "adj_factor" / "all.parquet").height == 4

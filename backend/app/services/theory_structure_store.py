@@ -17,7 +17,7 @@ from pathlib import Path
 from threading import Lock
 from time import monotonic, time_ns
 
-from app.services.theory_checkpoints import _open, _ensure_structure_table, pending_cache_row, store_cache_row
+from app.services.theory_checkpoints import _open, _ensure_structure_table, pending_cache_row, store_cache_row, checkpoint_reader, _active_write_batch
 from app.services.workload import workload
 
 logger = logging.getLogger(__name__)
@@ -121,7 +121,9 @@ def _read(root, key):
     path = Path(root) / "research" / "theory-checkpoints.sqlite3"
     if not path.is_file():
         return None
-    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=0.5)) as conn:
+    reader = (checkpoint_reader(root) if _active_write_batch(root) is not None else
+              closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=0.5)))
+    with reader as conn:
         try:
             row = conn.execute("SELECT payload,digest FROM structures WHERE key=?", (key,)).fetchone()
         except sqlite3.OperationalError as exc:

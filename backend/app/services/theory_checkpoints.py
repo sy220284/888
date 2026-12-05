@@ -159,6 +159,7 @@ class _CacheWriteBatch:
         self.limits = {}
         self.touches = []
         self.bytes = 0
+        self.reader = None
 
     def add(self, table, row, max_count, max_bytes, touches):
         key = (table, row[0])
@@ -222,14 +223,29 @@ def cache_write_batch(repo):
             workload.record("theory.structure", "failed")
             logger.warning("三理论批量状态缓存提交失败: %s", exc)
     finally:
+        if batch.reader is not None:
+            batch.reader.close()
         _WRITE_BATCH.reset(token)
+
+
+@contextmanager
+def checkpoint_reader(root):
+    """Reuse one worker-local SQLite reader, without a retained read transaction."""
+    batch = _active_write_batch(root)
+    if batch is None:
+        with closing(_open(root)) as connection:
+            yield connection
+        return
+    if batch.reader is None:
+        batch.reader = _open(root)
+    yield batch.reader
 
 
 def _read_checkpoint(root, key):
     staged = pending_cache_row(root, "checkpoints", key)
     if staged is not None:
         return _decode_checkpoint(*staged)
-    with closing(_open(root)) as connection:
+    with checkpoint_reader(root) as connection:
         row = connection.execute("SELECT data,digest FROM checkpoints WHERE key=?", (key,)).fetchone()
     return _decode_checkpoint(*row) if row is not None else {}
 

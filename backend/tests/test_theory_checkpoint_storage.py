@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from contextlib import closing
 from hashlib import sha256
 import json
+import sqlite3
 import zlib
 
 import pytest
@@ -109,3 +110,27 @@ def test_batch_write_bounds_and_failed_scope_discard_uncommitted_rows(tmp_path, 
     assert store._read_checkpoint(tmp_path, "a") == {"i":1}
     assert store._read_checkpoint(tmp_path, "b") == {"i":2}
     assert store._read_checkpoint(tmp_path, "c") == {}
+
+
+def test_worker_reuses_reader_and_observes_committed_state(tmp_path, monkeypatch):
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    store._write_checkpoint(tmp_path, "first", {"value": 1})
+    store._write_checkpoint(tmp_path, "second", {"value": 2})
+    original = store._open
+    opened = []
+
+    def counted(root):
+        conn = original(root)
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(store, "_open", counted)
+    with store.cache_write_batch(repo):
+        assert store._read_checkpoint(tmp_path, "first") == {"value": 1}
+        assert store._read_checkpoint(tmp_path, "second") == {"value": 2}
+        assert len(opened) == 1
+        with closing(original(tmp_path)) as conn, conn:
+            conn.execute("DELETE FROM checkpoints WHERE key='second'")
+        assert store._read_checkpoint(tmp_path, "second") == {}
+    with pytest.raises(sqlite3.ProgrammingError):
+        opened[0].execute("SELECT 1")

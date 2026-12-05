@@ -37,6 +37,7 @@ _GRACE_SECONDS = 86400
 
 
 _READ_SCOPE = ContextVar("raw_market_read_scope", default=None)
+_READ_PLANS = ContextVar("raw_market_read_plans", default=None)
 
 
 @contextmanager
@@ -46,14 +47,19 @@ def read_scope():
     Results are staged by the callers and only publish after this context
     exits normally. A changed archive invalidates the entire batch.
     """
+    if _READ_SCOPE.get() is not None:
+        yield
+        return
     manifests = {}
     token = _READ_SCOPE.set(manifests)
+    plans_token = _READ_PLANS.set({})
     try:
         yield
         for (table, start, end), files in manifests.items():
             if files != date_partition_files(table, start, end):
                 raise ValueError("批量计算期间原始日 K 已更新，请重新运行")
     finally:
+        _READ_PLANS.reset(plans_token)
         _READ_SCOPE.reset(token)
 
 
@@ -235,18 +241,8 @@ def prepare(table: Path, scan, *, cancelled=None) -> dict:
         return {"blocks": len(current), "rebuilt": built, "reused": len(current)-built}
 
 
-def read(table, files, symbols, fields, scan):
-    """Use only exact source-covered blocks; read unprepared dates canonically.
-
-    A missing/new month is normal before ingestion has materialized it. A
-    corrupted referenced block is an explicit error, not a silent fallback.
-    """
-    directory = _directory(table)
-    entries = _catalog(directory)
-    if not entries:
-        return scan(files, symbols, fields)
-    frames = []
-    paths = []
+def _read_plan(table, files, entries):
+    """Resolve coverage once per verified manifest, independent of symbols."""
     guards = []
     missing = {}
     for month, group in _groups(files, catalog=entries).items():
@@ -269,10 +265,31 @@ def read(table, files, symbols, fields, scan):
             else:
                 missing.update(actual)
         if covered:
-            paths.append(_file(directory, entry))
             guards.append(entry)
+    dates = sorted({date.fromisoformat(p.parent.name[5:]) for p in files if p not in missing})
+    return guards, missing, dates
+
+
+def read(table, files, symbols, fields, scan):
+    """Use only exact source-covered blocks; validate immutable blocks on every read."""
+    directory = _directory(table)
+    entries = _catalog(directory)
+    if not entries:
+        return scan(files, symbols, fields)
+    plans = _READ_PLANS.get()
+    key = (table, id(files), id(entries))
+    cached = plans.get(key) if plans is not None else None
+    if cached is None:
+        plan = _read_plan(table, files, entries)
+        # Retain references to avoid object-id reuse on changed manifests.
+        if plans is not None and any(files is f for f in _READ_SCOPE.get().values()):
+            plans[key] = (files, entries, plan)
+    else:
+        plan = cached[2]
+    guards, missing, dates = plan
+    paths = [_file(directory, entry) for entry in guards]
+    frames = []
     if paths:
-        dates = sorted({date.fromisoformat(p.parent.name[5:]) for p in files if p not in missing})
         query = pl.scan_parquet(paths, glob=False).filter(pl.col("date").is_in(dates))
         if symbols:
             query = query.filter(pl.col("symbol").is_in(symbols))

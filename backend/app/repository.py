@@ -1785,6 +1785,7 @@ class KlineRepository:
                 if existing == files:
                     if previous.is_empty():
                         raise RawDailyUnavailable("所选标的没有本地原始日 K，请先同步行情")
+                    verify_files(table, start, end, files)
                     return previous.clone()
                 # An entire partition is the unit of replacement. Re-read all
                 # of its files when one part is revised, added or removed.
