@@ -174,41 +174,43 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII)
         runs.append({"radius":radius,"pivots":len(pivots),"examined":count,
                      "pivot_window_limited":len(events)>MAX_PIVOTS,"exhausted":truncated})
 
-    # Diversify display by end/date and family, not by near-identical
-    # substitutions for the same end. Volume and return are never used here.
-    groups = defaultdict(list)
-    for key, item in findings.items():
-        family, indexes = key
-        groups[(family, indexes[-1])].append((key, item))
-
+    # Keep the cross-pivot shortlist independent of the new adjacent
+    # fine-scale lane. Otherwise extra radius-one endpoints can displace
+    # previously visible cross-pivot paths even though search still finds them.
     def rank(pair):
         (family, indexes), (_, radii, penalty, _) = pair
         return (penalty, -len(radii), -(indexes[-1] - indexes[0]), family, indexes)
 
-    # Reserve representation for both families and the most recent endpoints.
-    buckets = {family: sorted((values for (k, _), values in groups.items() if k == family),
-                               key=lambda values: -values[0][0][1][-1]) for family in SHAPES}
-    first = []
-    for i in range(3):
-        for values in buckets.values():
-            if i < len(values):
-                first.append(min(values[i], key=rank))
-    first_keys = {key for key, _ in first}
-    # Keep another option at a genuinely different span instead of dozens
-    # of one-pivot substitutions. The full bounded pool remains diagnosable.
-    extra = {}
-    for key,value in findings.items():
-        if key in first_keys:
-            continue
-        kind, indexes = key
-        bucket = kind, indexes[-1], (indexes[-1] - indexes[0]).bit_length()
-        pair = key, value
-        if bucket not in extra or rank(pair) < rank(extra[bucket]):
-            extra[bucket] = pair
-    rest = sorted(extra.values(), key=lambda pair: (-pair[0][1][-1], rank(pair)))
+    def shortlist(pool):
+        groups = defaultdict(list)
+        for key, item in pool.items():
+            family, indexes = key
+            groups[(family, indexes[-1])].append((key, item))
+        buckets = {family: sorted((values for (k, _), values in groups.items() if k == family),
+                                  key=lambda values: -values[0][0][1][-1]) for family in SHAPES}
+        first = []
+        for i in range(3):
+            for values in buckets.values():
+                if i < len(values):
+                    first.append(min(values[i], key=rank))
+        first_keys = {key for key, _ in first}
+        extra = {}
+        for key, value in pool.items():
+            if key in first_keys:
+                continue
+            kind, indexes = key
+            bucket = kind, indexes[-1], (indexes[-1] - indexes[0]).bit_length()
+            pair = key, value
+            if bucket not in extra or rank(pair) < rank(extra[bucket]):
+                extra[bucket] = pair
+        return first + sorted(extra.values(), key=lambda pair: (-pair[0][1][-1], rank(pair)))
+
+    crossed = {key: item for key, item in findings.items() if item[3]}
+    fine = {key: item for key, item in findings.items() if not item[3]}
+    selected = (shortlist(crossed) + shortlist(fine))[:DISPLAY_LIMIT]
 
     candidates = []
-    for (kind, _), (path, radii, penalty, skipped) in (first + rest)[:DISPLAY_LIMIT]:
+    for (kind, _), (path, radii, penalty, skipped) in selected:
         item = _record(path, SHAPES[kind], bars, radii[0])
         item.update(status="跨小拐点 · 细分待确认" if skipped else "细粒度 · 细分待确认",
                     wave_degree=describe_degree(period),

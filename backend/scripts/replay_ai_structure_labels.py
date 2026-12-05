@@ -154,6 +154,17 @@ def main():
     print(json.dumps({"supplemental_short_history":short_result["summary"]}, ensure_ascii=False))
     if result["summary"]["hard_or_causal_disagreements"] or short_result["summary"]["hard_or_causal_disagreements"]:
         raise SystemExit("单AI证据中的硬规则或因果检查出现分歧，须复核明细")
+    # This frozen pilot already established exact search and display coverage
+    # for every positive with confirmed common-radius endpoints. Prevent a
+    # new recognition lane from silently crowding those candidates out.
+    for group in (result, short_result):
+        missing = [
+            row["case_id"] for row in group["cases"]["elliott"]
+            if row["expected"] == "geometry_pass" and row["same_radius_confirmed"]
+            and not (row["adjacent_display_match"] or row["cross_pivot_display_match"])
+        ]
+        if missing:
+            raise SystemExit("冻结题包同尺度候选展示回退: " + ", ".join(missing))
 
 
 if __name__ == "__main__":
