@@ -645,7 +645,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
 
     @lru_cache(None)
     def proof_edge(i):
-        return (bar_indices[i+1] - bar_indices[i], *interval(i, i+1))
+        return (bar_indices[i+1] - bar_indices[i], *(f.as_integer_ratio() for f in (Fraction(v, scale) for v in interval(i, i+1))))
 
     @lru_cache(maxsize=8192)
     def partition_prices(indices):
@@ -732,7 +732,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
 
     def graph_key(kind,a,b,final,depth):
         return (kind, final, None if max_depth is None else max_depth-depth,
-                beam_width, scale, tuple(proof_edge(i) for i in range(a,b)), lattice[a:b+1])
+                beam_width, tuple(proof_edge(i) for i in range(a,b)), lattice[a:b+1])
 
     def replay(kind,a,b,final,depth):
         # First construct a bounded transaction against the local memo.

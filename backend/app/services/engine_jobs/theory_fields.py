@@ -103,6 +103,8 @@ def publish_theory_field(store, job_id, node_id, request):
         records.append(ExtensionValue(field_sha256=digest,instrument_id=instrument_id,
             effective_at=observed,available_at=observed,valid_until=expires,
             ingested_at=max(finished,observed),revision_id=revision,source_id=source_id,int_value=value))
+    if nonnull == 0:
+        raise JobError("DATA_COVERAGE_INSUFFICIENT", "没有可发布的已确认方向，观察证据仅用于研究")
     if withheld==len(records):
         raise JobError("DATA_COVERAGE_INSUFFICIENT","没有可发布的已核验策略截面")
     with TemporaryDirectory(prefix="theory-field-") as tmp:

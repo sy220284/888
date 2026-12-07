@@ -154,12 +154,16 @@ def main():
     parser.add_argument("--all-symbols", action="store_true")
     parser.add_argument("--shard", type=int, default=0)
     parser.add_argument("--shards", type=int, default=1)
-    parser.add_argument("--stride", choices=("month", "quarter", "year"), default="month")
+    parser.add_argument("--stride", choices=("day", "month", "quarter", "year"), default="month")
     parser.add_argument("--gann-ab", action="store_true", help="记录同样本江恩时间窗启用/停用的配对证据")
     parser.add_argument("--legacy-pooled-baseline", action="store_true",
                         help="额外计算不可用于验收的旧版全行情对照；全市场禁止使用该内存密集诊断")
     args = parser.parse_args()
 
+    if not args.all_symbols and args.per_exchange < 12:
+        parser.error("每交易所样本数至少 12，以保留固定核心样本")
+    if args.max_symbols is not None and args.max_symbols < 1:
+        parser.error("max-symbols 须为正整数")
     started = time.time()
     archive = Archive(args.data)
     sessions = archive.sessions
@@ -168,7 +172,8 @@ def main():
         parser.error("须满足 0<=shard<shards、start<=split<end 且 shifts>=1")
     if args.all_symbols and args.legacy_pooled_baseline:
         parser.error("全市场请使用同截面匹配基线")
-    cutoffs = month_end_cutoffs(sessions, args.start, args.end)
+    cutoffs = ([d for d in sessions if args.start <= d <= args.end] if args.stride == "day"
+               else month_end_cutoffs(sessions, args.start, args.end))
     if args.stride == "quarter":
         cutoffs = [d for d in cutoffs if d.month % 3 == 0]
     if args.stride == "year":
@@ -305,8 +310,11 @@ def main():
               for t in TOLERANCE_TRIALS]
 
     adopted = DEFAULT_TOLERANCE
+    from app.services.theory_structure_store import code_version
     result = {
         "schema": 3,
+        "algorithm_sha256": code_version(),
+        "profile": {"period":"day","price_basis":"qfq","bi_standard":"81"},
         "commit": os.environ.get("GITHUB_SHA"),
         "controls_seed": "sha256:20261204+archive_symbol",
         "shifts": args.shifts,

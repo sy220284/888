@@ -1590,20 +1590,12 @@ def test_native_theory_scan_uses_snapshot_and_verified_export(make_manager,capsy
             return client.request(req.method, req.url.raw_path.decode(),
                                   headers=dict(req.headers),content=req.read())
         capsys.readouterr()
-        assert dispatch(cli,transport=httpx.MockTransport(relay))==0
-        field=json.loads(capsys.readouterr().out)
-    assert field["observations"]==1
-    assert field["withheld"]==0 and field["execution_policy"]["minimum_delay_seconds"]==2100
+        from app.tsp_cli.client import CliError
+        with pytest.raises(CliError, match="HTTP 409"):
+            dispatch(cli,transport=httpx.MockTransport(relay))
+        capsys.readouterr()
     with pytest.raises(JobError,match="指数"):
         publish_theory_field(manager.store,job_id,"theory",TheoryFieldRequest(period="day",theory="chan",asset="index"))
-    engine=DataEngine(manager.store.path("data"))
-    snapshot=engine.create_snapshot((field["dataset"]["version_id"],))
-    with engine.open_reader(snapshot.snapshot_id) as reader:
-        ref=field["field_reference"]
-        def values(at):
-            return reader.extension_values(ExtensionQuery(**ref,instrument_ids=("A",),effective_at=at,as_of=at))
-        assert not values("2025-01-06T07:34:59Z")
-        assert len(values("2025-01-06T07:35:00Z"))==1
     path=manager.store.path(report.execution.path,"evidence/000000.json")
     original=path.read_bytes()
     path.write_bytes(original[:-1]+b" ")
@@ -1704,9 +1696,8 @@ def test_theory_native_field_drives_delayed_next_open_backtest(make_manager,seed
     assert state["status"]=="succeeded",state
     report=read_published_report(manager.store,scan_job,"theory")
     assert report.summary["rows"][0]["directions"]["gann"]==1,report.summary["rows"][0]
-    observation=publish_theory_field(manager.store,scan_job,"theory",
-        TheoryFieldRequest(period="day",theory="gann"))
-    assert observation["non_null"]==0 and observation["observation_only_withheld"]>=1
+    with pytest.raises(JobError, match="已确认方向"):
+        publish_theory_field(manager.store,scan_job,"theory", TheoryFieldRequest(period="day",theory="gann"))
     field=publish_theory_field(manager.store,scan_job,"theory",
         TheoryFieldRequest(period="day",theory="chan"))
     assert field["non_null"]>=1

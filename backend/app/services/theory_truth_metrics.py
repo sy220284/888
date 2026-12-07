@@ -345,6 +345,10 @@ def evaluate_gann_time_windows(windows, all_bars, cutoff, metrics, seen, rng, *,
     if origin is None:
         return
     events = _event_indexes(all_bars) if event_indexes is None else sorted(event_indexes)
+    future_events = events[bisect_left(events, origin + 1):]
+    def distance(index):
+        pos = bisect_left(future_events, index)
+        return min(abs(future_events[j]-index) for j in (pos-1,pos) if 0 <= j < len(future_events))
     for item in windows:
         identity = ("gann_time", item["method"], item["axis"],
                     item["anchor_date"], item["date"])
@@ -375,7 +379,9 @@ def evaluate_gann_time_windows(windows, all_bars, cutoff, metrics, seen, rng, *,
         lead = index - origin
         controls = [j for j in range(max(origin + 3, index - lead // 2), min(len(dates) - label_tail, index + lead // 2 + 1))
                     if abs(j - index) > 4]
-        baseline_hits = sum(_hit(events, rng.choice(controls)) for _ in range(shifts)) if controls else None
+        control_draws = [rng.choice(controls) for _ in range(shifts)] if controls else []
+        baseline_hits = sum(_hit(events, j) for j in control_draws) if control_draws else None
+
         for target_bucket in (bucket, metrics["gann_time_all"]):
             target_bucket["windows"] += 1
             target_bucket["hits"] += int(hit)
@@ -386,6 +392,11 @@ def evaluate_gann_time_windows(windows, all_bars, cutoff, metrics, seen, rng, *,
             target_bucket["matched_hits"] += int(hit)
             target_bucket["baseline_hits"] += baseline_hits
             target_bucket["baseline_trials"] += shifts
+            if future_events:
+                target_bucket["time_distance_count"] += 1
+                target_bucket["time_distance_sum"] += distance(index)
+                target_bucket["time_distance_baseline_sum"] += sum(distance(j) for j in control_draws) / shifts
+                target_bucket["exact_date_hits"] += int(distance(index) == 0)
 
 
 def forward_baseline(bars, horizons=HORIZONS):
@@ -450,6 +461,10 @@ def truth_rates(metrics):
             if m.get("matched_windows", 0) and m.get("baseline_trials", 0):
                 row["matched_hit_rate"] = m["matched_hits"] / m["matched_windows"]
                 row["effect"] = row["matched_hit_rate"] - row["baseline_rate"]
+            if n := m.get("time_distance_count", 0):
+                row["mean_event_distance"] = m["time_distance_sum"] / n
+                row["mean_baseline_distance"] = m["time_distance_baseline_sum"] / n
+                row["exact_date_rate"] = m["exact_date_hits"] / n
         out[name] = row
     return out
 

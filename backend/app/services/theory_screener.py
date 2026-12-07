@@ -20,6 +20,7 @@ from app.services.theory_structure_store import code_version
 from app.services.today_research import closed_through
 from app.services.three_theories import theory_response_section
 from tivelo_data.legacy.repository_files import date_partition_files
+from tivelo_contracts.errors import TiveloError
 
 
 class TheoryScreenRequest(BaseModel):
@@ -93,7 +94,7 @@ def check_screen_source(repo, snapshot, cutoff):
     settings = snapshot["settings"]
     try:
         current = source_identity(repo, settings["asset_type"], cutoff, settings["price_basis"])
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, TiveloError) as exc:
         raise ScreenSnapshotError("扫描行情版本已不可核验，请重新扫描") from exc
     if current != snapshot["source_version"]:
         raise ScreenSnapshotError("扫描行情版本已变化，请重新扫描或显式重算")
@@ -173,7 +174,7 @@ def submit(repo,request,on_submit, *, bypass_snapshot=False):
         try:
             if needs_backfill(repo, settings, algorithm):
                 backfill_forward_ledger(repo, cutoff, settings=settings, algorithm=algorithm)
-        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, TiveloError) as exc:
             # The atomic publication already marked the pending retry in SQLite.
             logging.getLogger(__name__).warning("前向账本回填待重试: %s", exc)
 

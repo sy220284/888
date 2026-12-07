@@ -26,6 +26,10 @@ def merge_reports(reports, expected_symbols, expected_cutoffs, commit, archive_s
     by_shard={r["panel"]["shard"]:(r,pairs) for r,pairs in reports}
     if len(by_shard)!=count or set(by_shard)!=set(range(count)):
         raise ValueError("真值分片重复或缺失")
+    algorithm = reports[0][0].get("algorithm_sha256")
+    profile = {"period":"day","price_basis":"qfq","bi_standard":"81"}
+    if not algorithm:
+        raise ValueError("缺少算法指纹")
     coverage=Counter()
     segment_counts=Counter()
     metrics={name:truth_counters() for name in SEGMENTS}
@@ -36,7 +40,8 @@ def merge_reports(reports, expected_symbols, expected_cutoffs, commit, archive_s
     for shard,(r,pairs) in sorted(by_shard.items()):
         p=r["panel"]
         assigned=expected_symbols[shard::count]
-        if (r["schema"]!=3 or r["commit"]!=commit or p["archive_sha256"]!=archive_sha
+        if (r.get("algorithm_sha256") != algorithm or r.get("profile") != profile
+                or r["schema"]!=3 or r["commit"]!=commit or p["archive_sha256"]!=archive_sha
                 or r["shifts"]!=shifts or r["controls_seed"]!="sha256:20261204+archive_symbol"
                 or p["shards"]!=count or p["universe_count"]!=len(expected_symbols)
                 or p["symbols"]!=assigned or p["cutoffs"]!=expected_cutoffs
@@ -75,6 +80,7 @@ def merge_reports(reports, expected_symbols, expected_cutoffs, commit, archive_s
         raise ValueError("调参或留后区间没有有效观察")
     merged = {
         "schema":3,"commit":commit,"archive_sha256":archive_sha,
+        "algorithm_sha256":algorithm,"profile":profile,
         "scope":"real qfq day observations; main rates descriptive with BH-FDR q values; paired block inference separate",
         "manual_label_status":"not_evaluated_by_this_replay",
         "symbols":expected_symbols,"evaluated_symbols":sorted(evaluated),
@@ -102,13 +108,14 @@ def main():
     ap.add_argument("--start",type=date.fromisoformat,required=True)
     ap.add_argument("--end",type=date.fromisoformat,required=True)
     ap.add_argument("--split",type=date.fromisoformat,required=True)
-    ap.add_argument("--stride",choices=("month","quarter","year"),default="month")
+    ap.add_argument("--stride",choices=("day","month","quarter","year"),default="month")
     ap.add_argument("--all-symbols",action="store_true")
     ap.add_argument("--shards",type=int,required=True)
     args=ap.parse_args()
     archive=Archive(args.data)
     symbols=sorted(archive.instruments) if args.all_symbols else sample_symbols(archive.instruments,50)
-    cutoffs=month_end_cutoffs(archive.sessions,args.start,args.end)
+    cutoffs=([d for d in archive.sessions if args.start <= d <= args.end] if args.stride=="day"
+             else month_end_cutoffs(archive.sessions,args.start,args.end))
     if args.stride=="quarter":
         cutoffs=[d for d in cutoffs if d.month%3==0]
     elif args.stride=="year":

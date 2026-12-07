@@ -416,7 +416,8 @@ def test_persistent_proof_graph_rebases_and_invalidates_exact_interval_evidence(
     graph = WaveProofGraph(initial)
     check(initial, graph)
     checkpoint = json.loads(json.dumps(graph.checkpoint(), allow_nan=False))
-    for axis in (bars, bars[3:], [{**b, "low": b["low"] - .5} if i == 15 else b
+    precision_append = [*bars[:-1], {**bars[-1], "high": bars[-1]["high"] + .000001}]
+    for axis in (bars, precision_append, bars[3:], [{**b, "low": b["low"] - .5} if i == 15 else b
                                   for i, b in enumerate(bars[3:])]):
         restored = WaveProofGraph(axis, checkpoint=checkpoint)
         check(axis, restored)

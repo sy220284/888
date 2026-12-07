@@ -630,3 +630,17 @@ def test_early_warning_uses_weaker_same_side_macd_before_strict_confirmation():
     assert warning["invalidation"]==21.
     assert warning["macd_rate_ratio"]==.25
     assert compare_legs(bars,[2.]*40,20,25,30,1,[100.]*40) is None
+
+
+def test_rejected_partition_does_not_permanently_block_later_valid_movement(monkeypatch):
+    from app.indicators import chan_f1
+    items = segments([10,20,12,18,25,22,15,19,14,25,20,10,14,22,15,25,21,12,20,15,25,17])
+    batches = [(s.evidence_dt,items[:i+1]) for i,s in enumerate(items)]
+    decisions = []
+    def reject_first(*args):
+        decisions.append(1)
+        return len(decisions) > 1
+    monkeypatch.setattr(chan_f1,"_peripheral_separated",reject_first)
+    moves, _, _ = freeze_f1(batches)
+    assert len(decisions)>1
+    assert moves

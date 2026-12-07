@@ -23,8 +23,8 @@ const theoryBadgeDefs = [
 // 迷你徽标：方向只能来自批量概览接口；无存证/证据不足一律「—」，不编造方向。
 // 箭头 + 状态点双编码，完整文案在 title/aria 中（方向词走 theoryLabels 单一映射）。
 function TheoryBadges({ symbol, item, asOf }: { symbol: string; item: TheoryOverviewItem | undefined; asOf?: string }) {
-  const query = new URLSearchParams({ symbol, view: 'theories' })
-  if (asOf) query.set('as_of', asOf)
+  const query = new URLSearchParams({ symbol, view: 'theories', basis: 'qfq', period: 'day', bi_standard: '81' })
+  if (item?.as_of || asOf) query.set('as_of', item?.as_of || asOf!)
   return (
     <span className="inline-flex items-center gap-1">
       {theoryBadgeDefs.map(({ key, short, name }) => {
@@ -161,7 +161,7 @@ export default function TodayResearch() {
                   <summary className="cursor-pointer">查看已保存的原始判断</summary>
                   <p>观察日 {item.as_of} · {item.evidence.candidate.pattern ?? item.evidence.candidate.method} · 锚点 {item.evidence.candidate.anchor_date}</p>
                   <p>目标 {item.evidence.candidate.targets.join(' / ') || '未给出'} · 失效 {formatPrice(item.evidence.candidate.invalidation)}</p>
-                  <Link className="underline" to={`/stock-analysis?symbol=${encodeURIComponent(item.symbol)}&view=theories&theory=${item.evidence.theory}&period=${item.evidence.period}&basis=raw&as_of=${item.as_of}`}>按该日期重新计算图表</Link>
+                  <Link className="underline" to={`/stock-analysis?symbol=${encodeURIComponent(item.symbol)}&view=theories&theory=${item.evidence.theory}&period=${item.evidence.period}&basis=raw&bi_standard=81&as_of=${item.as_of}`}>按该日期重新计算图表</Link>
                 </details>}
                 <p className="mt-1 break-words text-xs text-secondary">验证日 {item.due} · {labels[item.status]}{item.observed_close == null ? '' : ` · 收盘 ${formatPrice(item.observed_close)}`}{item.note ? ` · ${item.note}` : ''}</p>
                 {item.verification && <p className="text-xs text-muted">首次核验 {item.verification.checked_at.slice(0, 16).replace('T', ' ')}</p>}

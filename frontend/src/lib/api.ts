@@ -492,9 +492,18 @@ export interface TheoryOverviewItem {
   latest_bar: string | null
   error?: string
 }
+export interface TruthReport {
+  status: 'verified' | 'unavailable'
+  profile?: { period: 'day'; price_basis: 'qfq'; bi_standard: '81' }
+  algorithm_sha256?: string
+  observations?: number
+  segments?: Record<'tuning'|'holdout', Record<string, { n: number; rate: number; baseline?: number }>>
+  fdr?: { passing: number; total: number }
+}
 export interface ForwardLedgerSummary {
   registered: number
   pending: number
+  backfill_pending?: boolean
   resolved: { h5: number; h10: number; h20: number }
   hits: { h5: number; h10: number; h20: number }
 }
@@ -598,6 +607,7 @@ export interface TheoryResult {
     scope: string
   } | null
   research?: {
+    gann_wide_reversal?: { scope: string; direction: string | null; wide_two_day_exception: string } | null
     gann_hilo_holdout?: { scope: string; status: string; period: number; line?: number | null; direction?: string | null; horizons: { horizon: number; samples: number; mean_return: number | null; random_mean: number | null; p_value: number | null; win_rate: number | null }[] } | null
     gann_angle_holdout?: { next_open_replay?: { strategy_return: number; benchmark_return: number; turnover_events: number; one_price_assumed_fills: number } | null; samples: number; reason?: string; calibration_end?: string; holdout_start?: string; slope?: number; cost_bps?: number; strategy_return?: number | null; benchmark_return?: number | null; hac_t?: number | null; exposure?: number | null; placebo?: { status: string; p_value: number | null; draws?: number; placebo_mean_annual_spread?: number } } | null
   } | null
@@ -5329,6 +5339,7 @@ export const api = {
     request<{ items: TheoryOverviewItem[] }>('/api/stock-analysis/theories/overview-batch', {
       method: 'POST', body: JSON.stringify({ symbols, as_of: asOf }), quiet: true,
     }),
+  getTruthReport: () => request<TruthReport>('/api/stock-analysis/theories/truth-report', { quiet: true }),
   getForwardLedger: () =>
     request<ForwardLedgerSummary>('/api/stock-analysis/theories/forward-ledger', { quiet: true }),
   stockAnalysisLevels: (symbol: string, days = 120, includeInput = false) =>

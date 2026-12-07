@@ -1,0 +1,33 @@
+import json
+from types import SimpleNamespace
+
+from app.services import theory_truth_report as svc
+
+
+def report():
+    return {"schema":3,"profile":svc.PROFILE,"stride":"day","algorithm_sha256":"current",
+            "archive_sha256":"a"*64,"symbols":["SH600000"],"cutoffs":["2026-01-01","2026-01-02"],
+            "coverage":{"symbols_attempted":1,"symbols_loaded":1,"load_error":0,"analysis_error":0,
+                        "observations_evaluated":2,"ineligible_cutoffs":0,"stale_daily":0},
+            "evaluated_by_segment":{"tuning":1,"holdout":1},
+            "truth_fdr":{"threshold":0.05,"cells":[{"segment":"holdout","n":2,"q_value":0.5,"passes":False}]},
+            "segments":{"tuning":{"rates":{}},"holdout":{"rates":{"elliott_rank_primary":{"eligible":2,"target_first_rate":0.5}}}}}
+
+
+def test_only_current_complete_daily_report(tmp_path,monkeypatch):
+    repo=SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    monkeypatch.setattr(svc,"code_version",lambda:"current")
+    path=tmp_path/"theory-truth-report.json"
+    assert svc.current_report(repo)=={"status":"unavailable"}
+    row=report()
+    path.write_text(json.dumps(row))
+    assert svc.current_report(repo)["segments"]["holdout"]["elliott_rank_primary"]=={"n":2,"rate":0.5}
+    for key,value in (("algorithm_sha256","old"),("stride","month"),("archive_sha256","invalid"),
+                      ("profile",{**svc.PROFILE,"price_basis":"raw"})):
+        path.write_text(json.dumps({**row,key:value}))
+        assert svc.current_report(repo)=={"status":"unavailable"}
+    row["coverage"]["analysis_error"]=1
+    path.write_text(json.dumps(row))
+    assert svc.current_report(repo)=={"status":"unavailable"}
+    path.write_text("{")
+    assert svc.current_report(repo)=={"status":"unavailable"}

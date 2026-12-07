@@ -68,7 +68,7 @@ def freeze_f1(batches: Iterable, level="L1", *, state=None):
     last_segments = list(state["segments"]) if state else []
     boundary = sum(len(move.unit_ids) for move in frozen)
     cursor = CausalPartitionCursor(boundary, state.get("partition") if state else None)
-    blocked = bool(state and state.get("partition_blocked"))
+    restarts = state.get("partition_restarts", 0) if state else 0
     if state is not None:
         state.clear()
     for observed, segments in batches:
@@ -94,8 +94,6 @@ def freeze_f1(batches: Iterable, level="L1", *, state=None):
         # The checked, append-only segment prefix cannot revise a previously
         # completed partition: all of its closing evidence was already visible.
         # Preserve its original confirmation timestamp and replay the open suffix.
-        if blocked:
-            continue
         completed = cursor.advance(segments)
         current = []
         evidence_ids = tuple(_segment_id(s) for s in segments)
@@ -103,9 +101,11 @@ def freeze_f1(batches: Iterable, level="L1", *, state=None):
             if not _peripheral_separated(segments, spans, move.kind):
                 # A higher-level expansion needs its own construction. Do not
                 # call the affected interval a strict same-level trend.
-                # Its completed evidence cannot become valid by appending.
-                blocked = True
-                break
+                # Restart an independent ancestry after the rejected interval.
+                restarts += 1
+                frozen.clear()
+                current.clear()
+                continue
             group = segments[move.seg_start:move.seg_end + 1]
             identity = json.dumps([level, _segment_id(group[0])], ensure_ascii=False)
             current.append(ConfirmedMoveType(
@@ -117,7 +117,7 @@ def freeze_f1(batches: Iterable, level="L1", *, state=None):
         frozen.extend(current)
     if state is not None:
         state.update(moves=frozen, times=segment_times, observed=last_observed, segments=last_segments,
-                     partition=cursor.checkpoint(), partition_blocked=blocked)
+                     partition=cursor.checkpoint(), partition_restarts=restarts)
     evidence = [{**s.to_dict(), "id": _segment_id(s), "confirmed_dt": str(segment_times[_segment_id(s)])}
                 for s in last_segments]
     return frozen, evidence, "conditional_on_window_origin" if frozen else "insufficient_complete_structure"
@@ -325,7 +325,7 @@ def _encode_frozen_state(state):
                        list(u.unit_ids), list(u.evidence_ids), list(u.centers)] for u in state["moves"]],
             "times": {key: str(value) for key, value in state["times"].items()},
             "observed": str(state["observed"]) if state["observed"] is not None else None,
-            "partition": state["partition"], "partition_blocked": state["partition_blocked"]}
+            "partition": state["partition"], "partition_restarts": state["partition_restarts"]}
 
 
 def _restore_frozen_state(encoded, raw, saved):
@@ -336,7 +336,7 @@ def _restore_frozen_state(encoded, raw, saved):
     return {"moves": moves, "times": {k: coordinates[v] for k, v in encoded["times"].items()},
             "observed": coordinates[encoded["observed"]] if encoded["observed"] is not None else None,
             "segments": [_decode_xd(record, raw) for record in saved[-1][1]] if saved else [],
-            "partition": encoded.get("partition"), "partition_blocked": encoded.get("partition_blocked", False)}
+            "partition": encoded.get("partition"), "partition_restarts": encoded.get("partition_restarts", 0)}
 
 
 def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None):
@@ -438,12 +438,15 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
         from copy import deepcopy
         levels = deepcopy(previous_levels["levels"])
     else:
+        old_ids = previous_levels.get("base_ids", []) if previous_levels else []
+        if old_ids != [u.move_id for u in base[:len(old_ids)]] and movement_state is not None:
+            movement_state.clear()
         levels = analyze_movement_levels(base, inputs, checkpoint=movement_state)
     if checkpoint is not None and finished:
         checkpoint["movement_state"] = movement_state
     if checkpoint is not None and finished and final_segments is None:
         from copy import deepcopy
-        checkpoint["movement_levels"] = {"movement_digest": movement_digest, "levels": deepcopy(levels)}
+        checkpoint["movement_levels"] = {"movement_digest": movement_digest, "base_ids": [u.move_id for u in base], "levels": deepcopy(levels)}
     return {"status": status, "origin": "window_start_unknown",
             "confirmation_basis": "closed_bar_prefix_model",
             "force_basis": "unit_travel_proxy_and_macd_auxiliary",

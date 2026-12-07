@@ -7,7 +7,7 @@ DATES=["2025-12-31","2026-06-30"]
 
 
 def report(shard):
-    return {"schema":3,"commit":"test","controls_seed":"sha256:20261204+archive_symbol","shifts":20,
+    return {"schema":3,"algorithm_sha256":"fixed-code","profile":{"period":"day","price_basis":"qfq","bi_standard":"81"},"commit":"test","controls_seed":"sha256:20261204+archive_symbol","shifts":20,
             "panel":{"archive_sha256":"fixed","shard":shard,"shards":2,"universe_count":2,
                      "symbols":[SYMBOLS[shard]],"cutoffs":DATES,"stride":"month","split_date":"2026-03-31",
                      "evaluated_symbols":[SYMBOLS[shard]],"errors":[],"evaluated_by_segment":{"tuning":1,"holdout":1},
@@ -32,10 +32,10 @@ def test_merge_uses_sufficient_statistics_not_average_of_rates():
     assert result["truth_fdr"]["cells"][0]["passes"] is False
 
 
-@pytest.mark.parametrize("field",["commit","cutoffs","symbols","coverage"])
+@pytest.mark.parametrize("field",["commit","algorithm_sha256","cutoffs","symbols","coverage"])
 def test_merge_rejects_drift_and_incomplete_grid(field):
     changed=deepcopy(report(1))
-    if field=="commit": changed[field]="other"
+    if field in ("commit","algorithm_sha256"): changed[field]="other"
     elif field=="coverage": changed["panel"][field]["observations_evaluated"]=1
     else: changed["panel"][field]=[]
     with pytest.raises(ValueError):

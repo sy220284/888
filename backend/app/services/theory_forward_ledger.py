@@ -11,6 +11,8 @@ from datetime import date, datetime, time
 from math import isfinite
 from pathlib import Path
 
+from tivelo_contracts.errors import TiveloError
+
 from app.market_time import CN_TZ
 from app.services.theory_benchmark_metrics import day
 from app.services.theory_truth_metrics import HORIZONS, forward_excursion
@@ -181,7 +183,7 @@ def backfill(repo, as_of, *, settings=None, algorithm=None, load_bars=None):
                        or not b["low"] <= min(b["open"], b["close"]) <= max(b["open"], b["close"]) <= b["high"]
                        for b in bars):
                     raise ValueError("账本行情价格无效")
-            except (ValueError, OSError, KeyError, TypeError) as exc:
+            except (ValueError, OSError, KeyError, TypeError, TiveloError) as exc:
                 errors[symbol] = str(exc)
                 continue
             for identity, _, _, direction, entry_close, *stored in rows:

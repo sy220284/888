@@ -212,9 +212,10 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
   const [options, setChartOptions] = useState<TheoryRequest>(() => {
     if (screenPreview) return screenPreview.options
     const initial = new URLSearchParams(window.location.search)
-    const period = initial.get('period'), basis = initial.get('basis'), cutoff = initial.get('as_of')
+    const period = initial.get('period'), basis = initial.get('basis'), cutoff = initial.get('as_of'), standard = initial.get('bi_standard')
     return { period: period === 'week' || period === 'month' || period === 'minute' ? period : 'day',
       ...(basis === 'qfq' || basis === 'hfq' ? { price_basis: basis } : {}),
+      ...(standard === '81' || standard === '106' || standard === '2007-09-18' ? { bi_standard: standard } : {}),
       ...(cutoff && /^\d{4}-\d{2}-\d{2}$/.test(cutoff) ? { as_of: cutoff } : {}) }
   })
   const setOptions: typeof setChartOptions = value => { if (!locked) setChartOptions(value) }
@@ -237,10 +238,11 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
     url.searchParams.set('theory', tab)
     url.searchParams.set('period', options.period)
     url.searchParams.set('basis', options.price_basis ?? 'raw')
+    url.searchParams.set('bi_standard', options.bi_standard ?? '81')
     if (options.as_of) url.searchParams.set('as_of', options.as_of)
     else url.searchParams.delete('as_of')
     window.history.replaceState(window.history.state, '', url)
-  }, [active, locked, symbol, tab, options.period, options.price_basis, options.as_of])
+  }, [active, locked, symbol, tab, options.period, options.price_basis, options.as_of, options.bi_standard])
   useEffect(() => { setPicked(null) }, [symbol, active, tab, scenario, rangePicker, options.period, options.as_of, options.price_basis, options.minutes, options.session_count, options.anchor, options.bi_standard])
   const overlays = active ? [tab, ...extraLayers.filter(layer => layer !== tab)] : []
   const client = useQueryClient()
@@ -281,6 +283,10 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
     queryFn: () => api.getForwardLedger(),
     staleTime: 60_000,
   })
+  const truth = useQuery({ queryKey: QK.truthReport, queryFn: () => api.getTruthReport(), staleTime: 60_000,
+    enabled: active && options.period === 'day' && options.price_basis === 'qfq' && (options.bi_standard ?? '81') === '81' })
+  const truthReport = options.period === 'day' && options.price_basis === 'qfq' && (options.bi_standard ?? '81') === '81'
+    && truth.data?.algorithm_sha256 === data?.provenance?.algorithm_sha256 ? truth.data : undefined
   const drawData = data
   const observation = useMutation({
     mutationFn: api.createResearchObservation,
@@ -480,8 +486,9 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
   // 检查器「研究」页签：研究层与规则层物理分区，研究数字不进入结论条。
   const researchPane = <div className="space-y-3 text-xs">
     <p className="flex items-center gap-2 text-muted"><ResearchBadge />研究层证据仅供人工核查，不进入结论条与规则层判断。</p>
-    {ledger.data ? <p>{forwardLedgerLabel(ledger.data.registered, ledger.data.resolved)}</p>
+    {ledger.data ? <p>股票日线前复权 81 笔：{forwardLedgerLabel(ledger.data.registered, ledger.data.resolved)}{ledger.data.backfill_pending && " · 回填待重试"}</p>
       : ledger.isError ? <p className="text-muted">前向账本暂不可用。</p> : null}
+    {data?.research?.gann_wide_reversal && <p>江恩宽幅两日反转（研究）：{data.research.gann_wide_reversal.direction ?? "未确认"}，不参与方向确认。</p>}
     {!!data?.elliott_grammar?.review_candidates?.length && <details className="space-y-2">
       <summary className="cursor-pointer font-medium">波浪特殊浪型 · 研究待核 {data.elliott_grammar.review_candidate_count ?? data.elliott_grammar.review_candidates.length} <ResearchBadge /></summary>
       <p className="text-muted">子型待定和顺势平台等形态仅供人工核查，不计入普通候选或跨周期确认。</p>
@@ -584,7 +591,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
       {data?.elliott_governance && <details className="space-y-2 text-xs">
         <summary>同区间结构候选治理（{data.elliott_governance.groups.length} 组）</summary>
         <p className="text-muted">同方向、同起止区间、同相对浪级内比较。组内主选和当前活动预测分别判定。</p>
-        <p className="text-muted">{governanceDiscriminationCopy()}</p>
+        <p className="text-muted">{governanceDiscriminationCopy(truthReport)}</p>
         <div className="max-h-64 overflow-auto space-y-2">
           {data.elliott_governance.groups.map(({group,primary,co_leaders,ranking}, i) => <div key={i} className="rounded border border-border/60 p-2">
             <p>{group.start}—{group.end} · {directionName(group.direction)} · 相对浪级 {group.degree_index ?? '待定'}</p>
@@ -1194,7 +1201,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
                   <thead><tr><th>步长</th><th>自然日</th><th>交易日</th><th>第 N 根</th></tr></thead>
                   <tbody>{gann.time_windows.map(row => <tr key={row.count}><td>{row.count}</td><td>{row.calendar_date ?? "—"}</td><td>{row.session_date ?? (row.session_status ? gannWindowStatusName(row.session_status) : '—')}</td><td>{row.bar_date ?? '—'}</td></tr>)}</tbody>
                 </table>
-                {gannWindowCaveat() && <p className="text-xs text-muted">{gannWindowCaveat()}</p>}
+                {gannWindowCaveat(truthReport) && <p className="text-xs text-muted">{gannWindowCaveat(truthReport)}</p>}
               </div>
               {!!gann.original_squares?.length && <details className="space-y-2 text-xs">
                 <summary className="cursor-pointer font-medium">原版三种时价方正</summary>

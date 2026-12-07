@@ -32,7 +32,7 @@ on:
       stride:
         description: 观察网格
         type: choice
-        options: [month, quarter, year]
+        options: [day, month, quarter, year]
         default: month
 permissions:
   contents: read

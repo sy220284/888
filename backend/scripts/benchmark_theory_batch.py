@@ -386,6 +386,7 @@ def production(args):
         "first_screen_sha256": digest(first_rows), "next_screen_sha256": digest(next_rows),
         "first_screen_behavior_sha256": screen_behavior_digest(first_rows),
         "next_screen_behavior_sha256": screen_behavior_digest(next_rows),
+        "first_screen_rows": first_rows, "next_screen_rows": next_rows,
         "next_bar_full_mismatches": differences,
         "native_query_profile": native_profile,
         "raw_snapshot_build": snapshot_build,

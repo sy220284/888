@@ -23,6 +23,18 @@ def compare(old, new, tolerance=0.05):
             raise ValueError("新增行情与独立重算不一致")
     for k in BEHAVIOR:
         if len({report[k] for report in (*old, *new)}) != 1:
+            key = k.replace("_behavior_sha256", "_rows")
+            if all(key in report for report in (*old, *new)):
+                # Keep proof fields except algorithm version. Compare each symbol.
+                def normalize(rows):
+                    return {r["symbol"]: {**r, "chart_proof": {name:value for name,value in r.get("chart_proof",{}).items()
+                                   if name!="algorithm_sha256"}} for r in rows}
+                reference = normalize(old[0][key])
+                diffs = set()
+                for other in (*old[1:], *new):
+                    actual = normalize(other[key])
+                    diffs.update(s for s in reference.keys() | actual.keys() if reference.get(s)!=actual.get(s))
+                raise ValueError(f"筛选行为发生变化: {k}; 差异证券 {len(diffs)}: {', '.join(sorted(diffs))}")
             raise ValueError(f"筛选行为发生变化: {k}")
     metrics, regressions = {}, []
     for key in METRICS:

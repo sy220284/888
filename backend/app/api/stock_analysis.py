@@ -228,6 +228,12 @@ class TheoryOverviewBatchRequest(BaseModel):
     as_of: date | None = None
 
 
+@router.get("/theories/truth-report")
+def get_theories_truth_report(request: Request):
+    from app.services.theory_truth_report import current_report
+    return current_report(request.app.state.repo)
+
+
 @router.get("/theories/forward-ledger")
 def get_theories_forward_ledger(request: Request):
     """F1 前向账本计数: 已登记样本与各 horizon 已回填数, 均为描述性计数。

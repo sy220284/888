@@ -35,7 +35,7 @@ export function TheoryScreenPanel({asset,asOf,maxDate,active}: {
   const [standard,setStandard]=useState<Standard>('81')
   const [pool,setPool]=useState('')
   const [chosenDay,setDay]=useState<string|null>(null)
-  const day=chosenDay??asOf
+  const day=chosenDay??(maxDate && asOf===maxDate ? "" : asOf)
   const [filter,setFilter]=useState('all')
   const [search,setSearch]=useState('')
   const {sort,toggle,sortRows}=useTableSort<ResultRow>(sortValue)
