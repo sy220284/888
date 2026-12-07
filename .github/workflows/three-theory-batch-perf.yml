@@ -3,6 +3,7 @@ on:
   push:
     branches: [feat/three-theory-analysis]
     paths:
+      - packages/tivelo-data/src/tivelo_data/legacy/repository_files.py
       - backend/scripts/benchmark_theory_batch.py
       - backend/app/services/theory_label_review.py
       - backend/app/indicators/theory_compute.py

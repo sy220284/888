@@ -3,6 +3,8 @@ on:
   push:
     branches: [feat/three-theory-analysis]
     paths:
+      - packages/tivelo-data/src/tivelo_data/legacy/repository_files.py
+      - backend/app/services/market_raw_snapshot.py
       - backend/app/indicators/**
       - backend/app/services/three_theories.py
       - backend/app/services/theory_truth_metrics.py
@@ -19,21 +21,21 @@ on:
         default: sample150
       start:
         description: 观察起始日期
-        default: '2025-06-01'
+        default: '2026-10-12'
         type: string
       end:
         description: 观察终止日期
-        default: '2026-09-30'
+        default: '2026-11-13'
         type: string
       split:
         description: 调参与留后分界日
-        default: '2026-03-31'
+        default: '2026-10-23'
         type: string
       stride:
         description: 观察网格
         type: choice
         options: [day, month, quarter, year]
-        default: month
+        default: day
 permissions:
   contents: read
 concurrency:
@@ -42,10 +44,10 @@ concurrency:
 env:
   ARCHIVE_SHA: c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3
   UNIVERSE: ${{ inputs.universe || 'sample150' }}
-  START: ${{ inputs.start || '2025-06-01' }}
-  END: ${{ inputs.end || '2026-09-30' }}
-  SPLIT: ${{ inputs.split || '2026-03-31' }}
-  STRIDE: ${{ inputs.stride || 'month' }}
+  START: ${{ inputs.start || '2026-10-12' }}
+  END: ${{ inputs.end || '2026-11-13' }}
+  SPLIT: ${{ inputs.split || '2026-10-23' }}
+  STRIDE: ${{ inputs.stride || 'day' }}
 jobs:
   plan:
     runs-on: ubuntu-latest

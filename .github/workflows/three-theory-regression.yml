@@ -3,6 +3,8 @@ on:
   push:
     branches: [feat/three-theory-analysis]
     paths:
+      - packages/tivelo-data/src/tivelo_data/legacy/repository_files.py
+      - backend/app/services/market_raw_snapshot.py
       - backend/app/indicators/**
       - backend/app/services/theory*
       - backend/app/services/three_theories.py
