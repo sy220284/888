@@ -110,10 +110,13 @@ def main():
     ap.add_argument("--split",type=date.fromisoformat,required=True)
     ap.add_argument("--stride",choices=("day","month","quarter","year"),default="month")
     ap.add_argument("--all-symbols",action="store_true")
+    ap.add_argument("--per-exchange",type=int,default=50)
     ap.add_argument("--shards",type=int,required=True)
     args=ap.parse_args()
+    if args.per_exchange < 1:
+        ap.error("--per-exchange must be positive")
     archive=Archive(args.data)
-    symbols=sorted(archive.instruments) if args.all_symbols else sample_symbols(archive.instruments,50)
+    symbols=sorted(archive.instruments) if args.all_symbols else sample_symbols(archive.instruments,args.per_exchange)
     cutoffs=([d for d in archive.sessions if args.start <= d <= args.end] if args.stride=="day"
              else month_end_cutoffs(archive.sessions,args.start,args.end))
     if args.stride=="quarter":

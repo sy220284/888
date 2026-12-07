@@ -168,3 +168,20 @@ def test_basis_conflict_remains_pending(tmp_path):
     out = backfill(repo, cutoff + timedelta(days=30), load_bars=lambda *a: (_bars([100.0]*31, start=cutoff), "raw"))
     assert out["errors"] and summary(repo)["backfill_pending"]
     assert summary(repo)["resolved"]["h5"] == 0
+
+
+def test_daily_bars_stops_on_unexplained_gap_but_skips_confirmed_suspension(tmp_path, monkeypatch):
+    from app.services import three_theories
+    from app.services.theory_forward_ledger import _daily_bars, DEFAULT_PROFILE
+    import json
+
+    repo = _repo(tmp_path)
+    repo.resolve_asset_type = lambda symbol: "stock"
+    sessions = [START + timedelta(days=i) for i in range(8)]
+    bars = [bar for i, bar in enumerate(_bars([100.0] * 8)) if i not in (2, 4)]
+    monkeypatch.setattr(three_theories, "_prepare_history", lambda *a: SimpleNamespace(
+        source=(sessions, {sessions[2]}, None, None, bars)))
+    profile = json.dumps([DEFAULT_PROFILE[k] for k in ("asset_type", "period", "price_basis", "bi_standard")])
+    rows, basis = _daily_bars(repo, SYMBOL, START, sessions[-1], profile)
+    assert basis == "qfq"
+    assert [row["date"] for row in rows] == [sessions[i] for i in (0, 1, 3)]

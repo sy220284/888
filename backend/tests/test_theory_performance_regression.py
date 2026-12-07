@@ -35,3 +35,14 @@ def test_profile_stage_aggregation_distinguishes_inclusive_and_self_time():
     assert stages["raw_window"] == {"calls":3,"self_ms":3.0,"inclusive_ms":80.0}
     assert stages["raw_parquet_scan"]["inclusive_ms"] == 50.0
     assert stages["wave_grammar"]["calls"] == 0
+
+
+def test_behavior_diff_names_the_changed_security():
+    rows = [{"symbol": "A", "signal": "buy", "chart_proof": {"algorithm_sha256": "old"}},
+            {"symbol": "B", "signal": "sell", "chart_proof": {"algorithm_sha256": "old"}}]
+    baseline = {**report(100), "first_screen_rows": rows}
+    current = {**report(100), BEHAVIOR[0]: "changed", "first_screen_rows": [
+        {**rows[0], "chart_proof": {"algorithm_sha256": "new"}},
+        {**rows[1], "signal": "buy"}]}
+    with pytest.raises(ValueError, match="差异证券 1: B"):
+        compare([baseline, baseline], [current, current])

@@ -51,6 +51,17 @@ jobs:
             (cd "$version/backend" && uv sync --extra dev --frozen)
             git -C "$version" rev-parse HEAD >> /tmp/theory-ab/machine.txt
           done
+          # Instrument the historical runner without changing its results or timing.
+          python - <<'PY'
+          from pathlib import Path
+          p = Path("baseline/backend/scripts/benchmark_theory_batch.py")
+          s = p.read_text()
+          if '"first_screen_rows":' not in s:
+              anchor = '"next_screen_behavior_sha256": screen_behavior_digest(next_rows),'
+              if s.count(anchor) != 1:
+                  raise SystemExit("历史对照版本缺少可识别的筛选行为输出")
+              p.write_text(s.replace(anchor, anchor + '\n        "first_screen_rows": first_rows, "next_screen_rows": next_rows,'))
+          PY
           for item in baseline:1 current:1 current:2 baseline:2; do
             version="${item%:*}"
             repeat="${item#*:}"

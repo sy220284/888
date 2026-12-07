@@ -31,3 +31,19 @@ def test_only_current_complete_daily_report(tmp_path,monkeypatch):
     assert svc.current_report(repo)=={"status":"unavailable"}
     path.write_text("{")
     assert svc.current_report(repo)=={"status":"unavailable"}
+
+
+def test_publication_is_atomic_and_rejected_report_never_replaces_good(tmp_path, monkeypatch):
+    from scripts.publish_truth_report import publish
+    import pytest
+
+    monkeypatch.setattr(svc, "code_version", lambda: "current")
+    source = tmp_path / "source.json"
+    dest = tmp_path / "data"
+    source.write_text(json.dumps(report()))
+    assert publish(source, dest)["status"] == "verified"
+    original = (dest / "theory-truth-report.json").read_bytes()
+    source.write_text(json.dumps({**report(), "algorithm_sha256": "old"}))
+    with pytest.raises(ValueError, match="仅可发布"):
+        publish(source, dest)
+    assert (dest / "theory-truth-report.json").read_bytes() == original
