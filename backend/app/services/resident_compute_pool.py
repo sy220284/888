@@ -3,13 +3,12 @@
 No worker or timer starts until an admitted compute job acquires a lease.
 Workers are reused by subsequent jobs and closed with the owning store.
 """
+import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager
-import multiprocessing as mp
 from threading import Lock
 from weakref import WeakSet
-
 
 _registry_lock = Lock()
 _pools = WeakSet()

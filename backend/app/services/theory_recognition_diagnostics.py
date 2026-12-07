@@ -1,6 +1,7 @@
 """Additive recognition diagnostics, independent of production rules."""
 from collections import Counter
 from statistics import median
+
 from app.services.theory_benchmark_metrics import extrema, match_points, points
 
 

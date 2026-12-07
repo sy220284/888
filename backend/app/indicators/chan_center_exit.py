@@ -4,7 +4,6 @@ from collections import defaultdict
 from chan.completion import _visible_units
 from chan.second import _time
 
-
 PROFILE = "chan-center-exit-lesson20-v1"
 
 

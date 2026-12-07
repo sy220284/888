@@ -5,7 +5,7 @@ Position sizing and risk simulation belong to the strategy research layer.
 No price is silently converted to a chart cell or trading order.
 """
 from calendar import monthrange
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal, localcontext
 from fractions import Fraction
 from math import ceil, floor, isfinite
@@ -200,10 +200,10 @@ def level_events(bars: list[dict], levels: list[float], first_known: int = 0) ->
             up = prev <= level < c
             down = prev >= level > c
             if pending is not None:
-                if pending == "up" and c < level or pending == "down" and c > level:
+                if (pending == "up" and c < level) or (pending == "down" and c > level):
                     kind.append("retest_failed")
                     pending = None
-                elif touched and (pending == "up" and c > level or pending == "down" and c < level):
+                elif touched and ((pending == "up" and c > level) or (pending == "down" and c < level)):
                     kind.append("retest_held")
                     pending = None
             if up or down:
@@ -242,7 +242,7 @@ def point_swing(prices: list[dict], points: float) -> dict:
                 initial_turn = {**high, "kind":"top", "confirmed_at":row["date"]}
             continue
         extreme = Decimal(str(active["price"]))
-        if direction == "up" and price >= extreme or direction == "down" and price <= extreme:
+        if (direction == "up" and price >= extreme) or (direction == "down" and price <= extreme):
             active = row
         elif abs(price - extreme) >= step:
             turns.append({**active, "kind": "top" if direction == "up" else "bottom",

@@ -13,7 +13,7 @@ def guideline_score(pattern: str, prices: list[float], days: list[int], child_ki
     zigzag = pattern == "锯齿调整"
     flat = pattern in ("普通平台", "扩张平台", "顺势平台")
     triangle = pattern in ("收敛三角调整", "扩张三角调整")
-    if not ((motive or triangle) and len(prices) == 6 or (zigzag or flat) and len(prices) == 4):
+    if not (((motive or triangle) and len(prices) == 6) or ((zigzag or flat) and len(prices) == 4)):
         return {}
     p = prices
     values = []

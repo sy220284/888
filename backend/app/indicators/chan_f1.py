@@ -7,8 +7,18 @@ The window's initial segment premise is conditional on supplied history.
 import json
 from collections.abc import Iterable
 from hashlib import sha256
-from chan.xd import XD
 
+from app.indicators.chan_center_exit import center_transitions, observe_center_exits
+from app.indicators.chan_compiled import compiled_prefixes
+from app.indicators.chan_genealogy import point_genealogy, reconcile_upper_centers
+from app.indicators.chan_macd_evidence import (
+    MacdEvidence,
+    consolidation_macd,
+    macd_scan_payload,
+    nested_macd,
+    scan_macd,
+)
+from app.indicators.chan_strokes import advance_stroke
 from chan import (
     BAR_KEYS,
     ConfirmedMoveType,
@@ -24,14 +34,9 @@ from chan import (
     travel_force,
     validate_bars,
 )
-from chan.recurse import CausalPartitionCursor, _unit_dir
 from chan.completion import prepared_causal_partition
-
-from app.indicators.chan_macd_evidence import MacdEvidence, consolidation_macd, macd_scan_payload, nested_macd, scan_macd
-from app.indicators.chan_strokes import advance_stroke
-from app.indicators.chan_center_exit import center_transitions, observe_center_exits
-from app.indicators.chan_compiled import compiled_prefixes
-from app.indicators.chan_genealogy import reconcile_upper_centers, point_genealogy
+from chan.recurse import CausalPartitionCursor, _unit_dir
+from chan.xd import XD
 
 
 def _segment_id(segment):

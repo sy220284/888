@@ -6,12 +6,11 @@ Therefore raw OHLC = stored OHLC / stored factor, raw volume = stored volume * f
 The factor event ratios cancel the arbitrary normalization constant.
 This is retrospective effective-date evidence, not historical data vintages.
 """
-from bisect import bisect_left, bisect_right
-from datetime import date
-from pathlib import Path
 import math
 import re
 import struct
+from datetime import date
+from pathlib import Path
 
 import polars as pl
 

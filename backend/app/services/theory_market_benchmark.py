@@ -1,21 +1,25 @@
 """Run an immutable, deterministic historical replay using the production service."""
 import argparse
+import json
+import re
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from hashlib import sha256
 from itertools import groupby
-import json
 from pathlib import Path
 from random import Random
-import re
 from zoneinfo import ZoneInfo
 
 from app.services.theory_archive import Archive, ReplayRepo, archive_symbol
-from app.services.three_theories import analyze_three_theories
 from app.services.theory_benchmark_metrics import counters, evaluate, rates
 from app.services.theory_forward_metrics import evaluate_forward
-from app.services.theory_recognition_diagnostics import recognition_diagnostics, local_regime, instrument_group
+from app.services.theory_recognition_diagnostics import (
+    instrument_group,
+    local_regime,
+    recognition_diagnostics,
+)
+from app.services.three_theories import analyze_three_theories
 
 QUICK=("SH600519","SZ000001","SZ300750","SH688981","BJ920002","SH000300")
 PERIODS=("day","week","month")
@@ -75,7 +79,7 @@ def observation_dates(sessions, profile, start_year=2000, end_year=2026):
     groups=groupby(sessions,key=lambda d:(d.year,(d.month-1)//3 if profile=="quarterly" else 0))
     return [days[-1] for _,g in groups if (days:=list(g))
             and start_year<=days[-1].year<=end_year and period_key(days[-1],"month") != period_key(sessions[-1],"month")
-            and (days[-1].year<2026 or profile=="quarterly" and days[-1].month<=9)]
+            and (days[-1].year<2026 or (profile=="quarterly" and days[-1].month<=9))]
 
 
 def future_daily(rows, events, cutoff, basis, sessions, *, by_day=None):

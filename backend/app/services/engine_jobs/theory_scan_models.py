@@ -1,10 +1,10 @@
 """Lightweight immutable request and artifact contracts for theory scans."""
 from datetime import datetime
 from typing import Annotated, Literal, Self
+
 from pydantic import Field, model_validator
 from tivelo_contracts.artifacts import ArchiveFile
 from tivelo_contracts.base import CalendarDate, Contract, Digest, Key, UTCDateTime, fingerprint
-
 
 STRATEGY_EVIDENCE_VERSION = "theory-point-in-time-v3"
 

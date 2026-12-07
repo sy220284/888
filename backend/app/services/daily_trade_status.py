@@ -4,10 +4,10 @@ Absence from a provider response is never evidence of suspension. Keep the
 original daily observation's reason before the normalizer removes it.
 Current archive reconstruction, not historical vendor publication timestamps.
 """
-from contextlib import closing
-from pathlib import Path
 import sqlite3
+from contextlib import closing
 from datetime import date
+from pathlib import Path
 
 import polars as pl
 

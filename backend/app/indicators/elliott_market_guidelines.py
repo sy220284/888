@@ -27,7 +27,7 @@ def market_guidelines(pattern, points, bars, rsi, indexes):
     """Use only the completed pattern's own legs, not subsequent candles."""
     motive = pattern in ("五浪推动", "失败五浪", "失败五浪候选")
     corrective = pattern in ("锯齿调整", "普通平台", "扩张平台", "顺势平台")
-    if not (motive and len(points)==6 or corrective and len(points)==4):
+    if not ((motive and len(points)==6) or (corrective and len(points)==4)):
         return {}
     idx = [indexes[p["date"]] for p in points]
     def volume(a,b):

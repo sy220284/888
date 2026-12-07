@@ -3,19 +3,33 @@
 from collections.abc import Iterator, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
+from datetime import datetime
 from itertools import pairwise, product
 from math import exp, log
-from datetime import datetime
 
-from app.indicators.theory_search_budget import SearchBudget
-from app.indicators.elliott_paths import reachable_paths
-from app.indicators.elliott_grammar import WaveProofGraph, allowed_parent, axis_geometry_inputs, flat_b_deep_enough, geometry, geometry_inputs, geometry_prepared, parse_wave_grammar, projected_wave5_respects_wave3, swing_price_pair
 from app.indicators.elliott_active import active_projection, fibonacci_time_windows, projection_axis
 from app.indicators.elliott_degree import describe_degree
 from app.indicators.elliott_governance import govern_scenarios, projection_coverage
-from app.indicators.elliott_guidelines import classic_channel_evidence, guideline_score, project_channels
-from app.indicators.wavecycle_targets import calculate
+from app.indicators.elliott_grammar import (
+    WaveProofGraph,
+    allowed_parent,
+    axis_geometry_inputs,
+    flat_b_deep_enough,
+    geometry_inputs,
+    geometry_prepared,
+    parse_wave_grammar,
+    projected_wave5_respects_wave3,
+    swing_price_pair,
+)
+from app.indicators.elliott_guidelines import (
+    classic_channel_evidence,
+    guideline_score,
+    project_channels,
+)
+from app.indicators.elliott_paths import reachable_paths
 from app.indicators.theory_compute import price_axis
+from app.indicators.theory_search_budget import SearchBudget
+from app.indicators.wavecycle_targets import calculate
 
 
 @dataclass(frozen=True)
@@ -658,7 +672,12 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
                    subdivision_budget: int = 60_000, period: str | None = None,
                    selection_only: bool = False, geometry_seed=None, proof_graph_factory=None) -> dict:
     """Compute the same candidates and votes; defer chart-only enrichment for a scan."""
-    from app.indicators.elliott_market_guidelines import market_guidelines, momentum_series, scenario_zones, triangle_volume_evidence
+    from app.indicators.elliott_market_guidelines import (
+        market_guidelines,
+        momentum_series,
+        scenario_zones,
+        triangle_volume_evidence,
+    )
 
     if subdivision_budget < 0:
         raise ValueError("波浪细分预算不得为负")

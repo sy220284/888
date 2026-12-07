@@ -1,8 +1,9 @@
 """Alternative conditional origins, replaying actual frozen segment arrivals."""
 from collections import defaultdict
 from itertools import groupby
+
+from app.indicators.chan_f1 import analyze_movement_levels, freeze_f1
 from chan.xd import XD
-from app.indicators.chan_f1 import freeze_f1, analyze_movement_levels
 
 
 def review_origins(evidence, inputs, *, limit=16):

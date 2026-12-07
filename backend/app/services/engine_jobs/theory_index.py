@@ -4,7 +4,6 @@ The index is a projection, never a second theory implementation. It preserves
 the exact observation coordinate and the hash of its detailed JSON evidence.
 """
 import io
-from datetime import date
 from hashlib import sha256
 
 import polars as pl

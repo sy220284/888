@@ -1,26 +1,26 @@
 """Closed-session market screening using the same production theory service."""
 import logging
 import sqlite3
-from datetime import date,timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Literal
 
-import polars as pl
-from pydantic import BaseModel,Field,model_validator
+from pydantic import BaseModel, Field, model_validator
+from tivelo_contracts.errors import TiveloError
+from tivelo_data.legacy.repository_files import date_partition_files
+
 from app.market_time import cn_now
 from app.repository import daily_dirname
 from app.services import daily_health, strategy_run_queue, theory_screen_snapshot
 from app.services.daily_trade_status import _path as status_path
 from app.services.engine_jobs.theory_index import direction_value, strategy_evidence_grade
 from app.services.shared_work import WorkBusyError
-from app.services.theory_batch import analyze_market,CHUNK_SIZE
+from app.services.theory_batch import CHUNK_SIZE, analyze_market
 from app.services.theory_forward_ledger import backfill as backfill_forward_ledger
 from app.services.theory_forward_ledger import extract_f1_points, needs_backfill
 from app.services.theory_structure_store import code_version
-from app.services.today_research import closed_through
 from app.services.three_theories import theory_response_section
-from tivelo_data.legacy.repository_files import date_partition_files
-from tivelo_contracts.errors import TiveloError
+from app.services.today_research import closed_through
 
 
 class TheoryScreenRequest(BaseModel):

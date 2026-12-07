@@ -7,10 +7,16 @@ or invalidation boundary where available. No subsequent market data enters.
 """
 from datetime import date, datetime
 from math import isfinite
-from app.market_time import CN_TZ
+
 from app.indicators.elliott_governance import choose_active_group
-from app.indicators.gann import calibrate_swing_speed, gann_geometry, gann_swing_indicator, price_time_squares
+from app.indicators.gann import (
+    calibrate_swing_speed,
+    gann_geometry,
+    gann_swing_indicator,
+    price_time_squares,
+)
 from app.indicators.gann_original import anniversaries, price_divisions
+from app.market_time import CN_TZ
 
 
 def _joint_price_evidence(direction, chan, gann, price_overlaps):
@@ -39,7 +45,7 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
     close=float(origin["close"])
     observed_at=origin["date"] if minute else cutoff
     observed=moment(observed_at)
-    if gap or period!="minute" and origin["date"][:10]!=cutoff[:10]:
+    if gap or (period!="minute" and origin["date"][:10]!=cutoff[:10]):
         return {"version":"forward-evidence-v1","status":"unavailable","reason":"missing_observation_session_or_gap",
                 "observed_at":observed_at,"origin_date":origin["date"],"origin_close":close,"period":period,
                 "chan":[],"elliott":[],"gann":[],"gann_geometry":[],"gann_time":[],

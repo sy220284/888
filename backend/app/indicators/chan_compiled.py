@@ -8,10 +8,10 @@ Segment/movement proof stays in the original upstream analyzers.
 from base64 import b64decode, b64encode
 
 import numpy as np
-from chan import BI, sma_series
-from chan.fx import FX
 from tivelo_backtest.research.matrix_features import njit
 
+from chan import BI, sma_series
+from chan.fx import FX
 
 # Store only the populated prefixes. The packed binary representation is
 # substantially smaller than nested JSON numbers and preserves exact binary64.

@@ -1,8 +1,8 @@
 """Independent evaluation of frozen production analysis, not a trading simulator."""
+import math
 from bisect import bisect_left
 from collections import Counter, defaultdict
-from datetime import date, datetime, timedelta
-import math
+from datetime import date
 
 from app.indicators.gann import gann_swing_indicator
 
@@ -142,7 +142,7 @@ def target_eval(m, target, invalid, direction, bars, future, origin_close=None):
     if not future or not math.isfinite(target):
         return
     close=bars[-1]["close"] if origin_close is None else origin_close
-    if direction*(target-close)<=0 or invalid is not None and direction*(close-invalid)<=0:
+    if direction*(target-close)<=0 or (invalid is not None and direction*(close-invalid)<=0):
         return
     ranges=[max(b["high"]-b["low"],abs(b["high"]-a["close"]),abs(b["low"]-a["close"])) for a,b in zip(bars[-15:-1],bars[-14:])]
     atr=sum(ranges)/len(ranges) if ranges else 0

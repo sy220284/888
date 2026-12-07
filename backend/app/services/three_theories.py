@@ -1,18 +1,56 @@
 """Produce inspectable analysis from a closed, unadjusted daily-bar prefix."""
 
 import json
-from copy import deepcopy
 from contextlib import ExitStack
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from hashlib import sha256
 from functools import cached_property, lru_cache
+from hashlib import sha256
 from itertools import groupby, pairwise
-from math import isfinite
 from typing import Literal
 
 import polars as pl
 
+from app.indicators.chan_context import compare_chart_states, latest_fractal_formation, tail_state
+from app.indicators.chan_expansion import center_expansions, quasi_third_points
+from app.indicators.chan_f1 import analyze_f1
+from app.indicators.chan_strokes import BiStandard, analyze_chan_profile, chan_pen_tail
+from app.indicators.elliott import confirmed_pivots, wave_geometry_seed, wave_scenarios
+from app.indicators.elliott_coarse import coarse_wave_stability
+from app.indicators.elliott_cross_period import reconcile_candidates, reconcile_month_through_weeks
+from app.indicators.elliott_grammar import parse_wave_grammar
+from app.indicators.elliott_top_down import top_down_analysis
+from app.indicators.gann import (
+    calibrate_swing_speed,
+    frozen_atr_fan,
+    gann_calendar_replay,
+    gann_geometry,
+    gann_swing_indicator,
+    gann_timing_replay,
+    price_time_squares,
+)
+from app.indicators.gann_angle_study import angle_holdout
+from app.indicators.gann_hilo_study import hilo_holdout
+from app.indicators.gann_intraday import intraday_evidence
+from app.indicators.gann_original import original_analysis, reverse_swing_observation
+from app.indicators.theory_compute import bind_axis, theory_scope
+from app.indicators.theory_forecasts import build_forecast
+from app.indicators.theory_search_budget import SearchLedger
+from app.polars_guard import guarded_collect
+from app.repository import RawDailyUnavailable
+from app.services.shared_work import SharedWork
+from app.services.theory_checkpoints import (
+    cached_gann_swing,
+    daily_f1_checkpoint,
+    wave_proof_checkpoint,
+)
+from app.services.theory_forward_ledger import extract_f1_points
+from app.services.theory_minute import read_minutes
+from app.services.theory_price_basis import TheoryInputError, project_prices, project_prices_batch
+from app.services.theory_rulebook import rulebook_provenance
+from app.services.theory_structure_store import cached_structure, code_version, read_structure
+from app.services.today_research import CLOSE_READY, VENUES, calendar_days, closed_through
 from chan import (
     alignment_series,
     boll_state,
@@ -26,44 +64,9 @@ from chan import (
     macd_below_zero,
     same_level_decompose,
 )
-
 from chan.ma_points import ma_observation_features
 from chan.zhongyin import boll_features
 
-from app.indicators.theory_compute import bind_axis, theory_scope
-from app.indicators.chan_context import compare_chart_states, latest_fractal_formation, tail_state
-from app.indicators.chan_expansion import center_expansions, quasi_third_points
-from app.indicators.chan_f1 import analyze_f1
-from app.indicators.chan_strokes import BiStandard, analyze_chan_profile, chan_pen_tail
-from app.indicators.elliott import confirmed_pivots, wave_geometry_seed, wave_scenarios
-from app.indicators.elliott_coarse import coarse_wave_stability
-from app.indicators.theory_forecasts import build_forecast
-from app.indicators.elliott_cross_period import reconcile_candidates, reconcile_month_through_weeks
-from app.indicators.elliott_grammar import parse_wave_grammar
-from app.indicators.theory_search_budget import SearchLedger
-from app.indicators.elliott_top_down import top_down_analysis
-from app.indicators.gann import (
-    frozen_atr_fan, calibrate_swing_speed,
-    gann_calendar_replay,
-    gann_geometry,
-    gann_swing_indicator,
-    gann_timing_replay,
-    price_time_squares,
-)
-from app.indicators.gann_angle_study import angle_holdout
-from app.indicators.gann_hilo_study import hilo_holdout
-from app.indicators.gann_intraday import intraday_evidence
-from app.indicators.gann_original import original_analysis, reverse_swing_observation
-from app.services.theory_minute import read_minutes
-from app.services.theory_rulebook import rulebook_provenance
-from app.services.shared_work import SharedWork
-from app.services.theory_checkpoints import daily_f1_checkpoint, cached_gann_swing, wave_proof_checkpoint
-from app.services.theory_forward_ledger import extract_f1_points
-from app.services.theory_structure_store import cached_structure, code_version, read_structure
-from app.repository import RawDailyUnavailable
-from app.polars_guard import guarded_collect
-from app.services.theory_price_basis import TheoryInputError, project_prices, project_prices_batch
-from app.services.today_research import CLOSE_READY, VENUES, calendar_days, closed_through
 
 class TheoryEvidenceUnavailable(LookupError):
     """cache_only 路径下没有可用存证投影；调用方应降级为证据不足，不得重算。"""

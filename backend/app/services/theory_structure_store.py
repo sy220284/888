@@ -9,15 +9,22 @@ import json
 import logging
 import sqlite3
 import zlib
-from contextlib import closing, contextmanager
 from collections import OrderedDict
+from contextlib import closing, contextmanager
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 from threading import Lock
 from time import monotonic, time_ns
 
-from app.services.theory_checkpoints import _open, _ensure_structure_table, pending_cache_row, store_cache_row, checkpoint_reader, _active_write_batch
+from app.services.theory_checkpoints import (
+    _active_write_batch,
+    _ensure_structure_table,
+    _open,
+    checkpoint_reader,
+    pending_cache_row,
+    store_cache_row,
+)
 from app.services.workload import workload
 
 logger = logging.getLogger(__name__)

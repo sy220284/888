@@ -1,6 +1,6 @@
 """Track frozen scenarios across observation intervals and bounded searches."""
-from hashlib import sha256
 import json
+from hashlib import sha256
 
 
 def _identity(candidate):

@@ -1,6 +1,6 @@
 """Retrospective, cutoff-anchored views of a versioned local price prefix."""
-from hashlib import sha256
 import json
+from hashlib import sha256
 from math import isfinite, prod
 
 import polars as pl

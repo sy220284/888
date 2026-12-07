@@ -274,8 +274,8 @@ def coarse_wave_stability(bars, *, period=None):
                     status = "matched"
                 elif indexes[-1]+radius >= len(bars):
                     status = "pending_confirmation"
-                elif lane["exhausted"] or (edges and (indexes[0] < edges[0] and lane["pivot_window_limited"]
-                                                      or indexes[-1] < edges[1] and lane["pivots"]>RECENT_ENDS)):
+                elif lane["exhausted"] or (edges and ((indexes[0] < edges[0] and lane["pivot_window_limited"])
+                                                      or (indexes[-1] < edges[1] and lane["pivots"]>RECENT_ENDS))):
                     status = "search_incomplete"
                 else:
                     status = "not_matched"

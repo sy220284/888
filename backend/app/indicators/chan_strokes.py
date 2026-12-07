@@ -13,8 +13,8 @@ from chan import (
     validate_bars,
 )
 from chan.analysis import AnalysisResult, pen_evidence
-from chan.bi import _touch_ma5
 from chan.bc import find_pan_bc
+from chan.bi import _touch_ma5
 from chan.xd import find_xds
 from chan.zs import classify_trend, find_zs
 

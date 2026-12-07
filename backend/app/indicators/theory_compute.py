@@ -5,15 +5,15 @@ matrix. The matrix's trading mask is not a substitute for source gap evidence.
 Preserve float64 prices: converting to the strategy engine's default float32
 would change equal extremes and exact Elliott hard rules.
 """
-from contextlib import contextmanager
 from bisect import bisect_left
 from collections import OrderedDict
-from copy import copy
-from threading import RLock
+from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import copy
 from datetime import datetime
 from decimal import Decimal
 from functools import cached_property
+from threading import RLock
 
 import numpy as np
 import polars as pl

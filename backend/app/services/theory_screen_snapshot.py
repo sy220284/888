@@ -115,6 +115,7 @@ def publish(repo, payload, *, validate, ledger_observations=None, observed_on=No
         validate()
         if ledger_observations is not None:
             from datetime import date
+
             from app.services.theory_forward_ledger import register_in_transaction
 
             register_in_transaction(db, ledger_observations, date.fromisoformat(deadline),

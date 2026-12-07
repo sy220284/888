@@ -83,7 +83,7 @@ def allowed_parent(kind, role):
     if parent in ("Z","F"):
         return slot in ("A", "B", "C") and kind in child_templates(parent,3)[0]["ABC".index(slot)]
     if parent == "T":
-        return slot in ("A", "B", "C", "D", "E") and (kind in ("Z","MZ") or slot == "E" and kind == "T")
+        return slot in ("A", "B", "C", "D", "E") and (kind in ("Z","MZ") or (slot == "E" and kind == "T"))
     if parent in ("L","E"):
         return slot in ("1","2","3","4","5") and any(
             kind in tpl[int(slot)-1] for tpl in child_templates(parent,5))
@@ -94,7 +94,7 @@ def allowed_parent(kind, role):
             return kind in R
         if parent == "MZ":
             return slot in ("W","Y","Z") and kind == "Z"
-        return slot in ("W","Y","Z","final") and (kind in ("Z","F") or slot == "final" and kind == "T")
+        return slot in ("W","Y","Z","final") and (kind in ("Z","F") or (slot == "final" and kind == "T"))
     return False
 
 

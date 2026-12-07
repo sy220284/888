@@ -12,11 +12,11 @@ import polars as pl
 from app.indicators.theory_compute import packed_theory_axes, theory_scope
 from app.repository import RawDailyUnavailable
 from app.services import three_theories as svc
+from app.services.market_raw_snapshot import read_scope
+from app.services.resident_compute_pool import ResidentComputePool
+from app.services.theory_checkpoints import cache_write_batch
 from app.services.theory_price_basis import TheoryInputError
 from app.services.theory_structure_store import structure_cache_session
-from app.services.theory_checkpoints import cache_write_batch
-from app.services.resident_compute_pool import ResidentComputePool
-from app.services.market_raw_snapshot import read_scope
 
 CHUNK_SIZE = 64
 MAX_READ_PANEL = 3 * CHUNK_SIZE
@@ -251,7 +251,7 @@ def _worker_count(size, requested=None):
         return min(size, requested)
     if size < 32:
         return 1
-    from app.services.memory_budget import memory_budget, effective_cpu_count
+    from app.services.memory_budget import effective_cpu_count, memory_budget
     cpu = effective_cpu_count()
     # Preserve a GiB for the server; budget 768 MiB per numerical worker.
     memory_slots = max(1, (memory_budget().available_bytes - 1024**3) // (768 * 1024**2))

@@ -6,7 +6,9 @@ from functools import lru_cache
 
 import numpy as np
 import pandas as pd
+
 from app.indicators.theory_compute import hilo_state
+
 
 def hilo_activator(bars: pd.DataFrame, period: int = 10):
     """The flipping Gann Hi-Lo Activator line and its regime over ``bars.index``.

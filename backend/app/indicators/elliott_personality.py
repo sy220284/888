@@ -1,7 +1,8 @@
 """Conditional same-security historical wave geometry projection."""
 from functools import lru_cache
-from math import ceil, exp, log, isfinite
+from math import ceil, exp, isfinite, log
 from statistics import median
+
 from app.indicators.elliott_grammar import projected_wave5_respects_wave3
 
 

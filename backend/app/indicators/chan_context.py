@@ -4,8 +4,13 @@ The last closed bar of each chart is shown explicitly. Calendar periods are
 observational chart scales, not proof of an actual recursive movement degree.
 """
 from chan import (
-    ConfirmedFractalRange, SEVERITY_RANKS, bi_state, disease_stage,
-    find_fxs, fractal_range_state, remove_includes,
+    SEVERITY_RANKS,
+    ConfirmedFractalRange,
+    bi_state,
+    disease_stage,
+    find_fxs,
+    fractal_range_state,
+    remove_includes,
 )
 
 

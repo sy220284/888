@@ -1,10 +1,10 @@
 """Freeze blinded shape labels, retaining two submissions and adjudication provenance."""
 import argparse
+import json
+import re
 from datetime import date
 from hashlib import sha256
-import json
 from pathlib import Path
-import re
 
 FIELDS = {
     "chan": "acceptable_chan_movements",
@@ -118,9 +118,10 @@ def pack_sources(instruments, initial, exchange, cutoffs):
 def build_blind_pack(data, archive_sha, *, per_exchange=3):
     """Generate blind cases from actual archive prefixes, never model outputs."""
     from datetime import datetime, timedelta
+
     from app.services.theory_archive import Archive, ReplayRepo, archive_symbol
-    from app.services.theory_market_benchmark import sample_symbols, observation_dates, TZ
-    from app.services.three_theories import _prepare_history, _CHART_PERIODS, CLOSE_READY
+    from app.services.theory_market_benchmark import TZ, observation_dates, sample_symbols
+    from app.services.three_theories import _CHART_PERIODS, CLOSE_READY, _prepare_history
 
     if not re.fullmatch("[a-f0-9]{64}", archive_sha) or not 1 <= per_exchange <= 50:
         raise ValueError("无效的档案摘要或样本规模")

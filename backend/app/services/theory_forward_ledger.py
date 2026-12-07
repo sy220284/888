@@ -7,7 +7,7 @@ import json
 import sqlite3
 from collections import defaultdict
 from contextlib import closing
-from datetime import date, datetime, time
+from datetime import datetime, time
 from math import isfinite
 from pathlib import Path
 

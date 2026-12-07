@@ -5,11 +5,19 @@ frozen cutoff and actual subsequent daily path; no candidate is selected by
 its future performance. Recognition reference extrema are operational
 diagnostics, not expert annotations of original theory rules.
 """
-from collections import Counter
 from bisect import bisect_left
+from collections import Counter
 from math import isclose
+
 from app.indicators.gann import gann_swing_indicator
-from app.services.theory_benchmark_metrics import day, extrema, match_points, direction_eval, target_eval, sign
+from app.services.theory_benchmark_metrics import (
+    day,
+    direction_eval,
+    extrema,
+    match_points,
+    sign,
+    target_eval,
+)
 
 
 def assess_layers(payload, metrics):
@@ -31,7 +39,7 @@ def assess_layers(payload, metrics):
         elif not (high if kind=="top" else low):
             return
         delay=axis[day(known)]-i if known and day(known) in axis else None
-        if known and day(known)>day(payload["cutoff"]) or delay is not None and delay<0:
+        if (known and day(known)>day(payload["cutoff"])) or (delay is not None and delay<0):
             raise ValueError("future or negative confirmation")
         layers.setdefault(name,{})[i,kind]=(i,kind,float(price),delay)
     for pen in chan.get("bis",[]):

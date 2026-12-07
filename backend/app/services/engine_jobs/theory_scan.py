@@ -2,7 +2,6 @@
 from datetime import datetime, time, timedelta
 from decimal import Context, localcontext
 from hashlib import sha256
-from pathlib import Path
 from types import SimpleNamespace
 
 import polars as pl
@@ -15,8 +14,14 @@ from app.market_time import CN_TZ
 from app.services.fs_utils import atomic_write_text
 from app.services.theory_fingerprint import algorithm_digest
 from app.services.today_research import CLOSE_READY, calendar_days
+
 from .storage import JobError
-from .theory_scan_models import STRATEGY_EVIDENCE_VERSION, TheoryScanArchive, TheoryScanContents, TheoryScanFailure
+from .theory_scan_models import (
+    STRATEGY_EVIDENCE_VERSION,
+    TheoryScanArchive,
+    TheoryScanContents,
+    TheoryScanFailure,
+)
 
 
 def validate_theory_identity(reader, spec, cutoff):
@@ -136,12 +141,14 @@ class SnapshotTheoryRepo:
 
 def execute_theory_scan(store,locked,directory,observer):
     import json
-    from app.services.three_theories import theory_response_section
-    from app.services.theory_batch import analyze_market
+
     from app.indicators.elliott_lifecycle import observe_wave_lifecycle
+    from app.services.fs_utils import atomic_write_parquet
+    from app.services.theory_batch import analyze_market
+    from app.services.three_theories import theory_response_section
+
     from .artifacts import publish_document
     from .theory_index import INDEX_PATH, INDEX_VERSION, index_frame, structure_row
-    from app.services.fs_utils import atomic_write_parquet
     spec=locked.request.theory
     if algorithm_digest()!=locked.theory_code_sha256:
         raise JobError("DATA_CONFLICT","三理论计算版本已改变，请重新建立任务")
@@ -165,9 +172,9 @@ def execute_theory_scan(store,locked,directory,observer):
     wave_history={}
     total=len(spec.instruments)*len(spec.cutoffs)*len(spec.periods)
     with PortableSnapshotReader(store.path("inputs/"+locked.request.snapshot),snapshot_id=locked.snapshot_id) as reader:
-        selected=[d for d in reader.datasets if d.contents.record_type=="bar" and d.contents.price_basis=="raw"
-                  or spec.price_basis!="raw" and d.contents.record_type=="adjustment_factor"]
-        if not any(d.contents.record_type=="bar" for d in selected) or spec.price_basis!="raw" and not any(d.contents.record_type=="adjustment_factor" for d in selected):
+        selected=[d for d in reader.datasets if (d.contents.record_type=="bar" and d.contents.price_basis=="raw")
+                  or (spec.price_basis!="raw" and d.contents.record_type=="adjustment_factor")]
+        if not any(d.contents.record_type=="bar" for d in selected) or (spec.price_basis!="raw" and not any(d.contents.record_type=="adjustment_factor" for d in selected)):
             raise JobError("DATA_COVERAGE_INSUFFICIENT","快照缺少原始行情或复权因子")
         identity_datasets = [d for d in reader.datasets if d.contents.record_type == "instrument"]
         if not identity_datasets:

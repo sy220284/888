@@ -39,7 +39,7 @@ def current_report(repo):
         for cell in cells:
             if (cell["segment"] not in counts or type(cell["n"]) is not int or cell["n"] < 1
                     or not isinstance(cell["passes"], bool)
-                    or cell["q_value"] is None and cell["passes"]):
+                    or (cell["q_value"] is None and cell["passes"])):
                 raise ValueError("invalid cell")
             if cell["q_value"] is not None and cell["passes"] != (_rate(cell["q_value"]) < 0.05):
                 raise ValueError("inconsistent correction")

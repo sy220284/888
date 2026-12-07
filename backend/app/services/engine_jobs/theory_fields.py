@@ -5,23 +5,31 @@ closed-session observation time, actual ingestion time, and explicit expiry.
 Missing evidence stays null; this is a formula operand, not a trade order.
 """
 from datetime import date, datetime, time, timedelta
-from tempfile import TemporaryDirectory
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Literal
 
+import polars as pl
 from tivelo_contracts.base import Contract, fingerprint
-from tivelo_contracts.extension_fields import (ExtensionField, ExtensionValue, THEORY_CLOSE_BASIS,
-    THEORY_FIELD_READY, theory_field_policy)
+from tivelo_contracts.extension_fields import (
+    THEORY_CLOSE_BASIS,
+    THEORY_FIELD_READY,
+    ExtensionField,
+    ExtensionValue,
+    theory_field_policy,
+)
 from tivelo_contracts.providers import SyncRequest
 from tivelo_data import DataEngine
 from tivelo_data.jsonl import JSONLinesProvider
 from tivelo_data.providers import FixedSourceResolver
+
 from app.market_time import CN_TZ
+
 from .artifacts import read_document, read_published_report
 from .storage import JobError
+from .theory_index import direction_value as direction_value
+from .theory_index import read_index, strategy_evidence_grade
 from .theory_scan_models import STRATEGY_EVIDENCE_VERSION, TheoryScanArchive
-from .theory_index import direction_value, read_index, strategy_evidence_grade
-import polars as pl
 
 
 def next_trading_day(day: date, symbol: str = "600000.SH") -> date | None:
