@@ -58,9 +58,9 @@ def test_extract_skips_unconfirmed_undirected_and_future_points():
 
 def test_register_is_idempotent_and_summary_counts(tmp_path):
     repo = _repo(tmp_path)
-    assert register_points(repo, SYMBOL, _payload(), START + timedelta(days=10)) == 2
-    assert register_points(repo, SYMBOL, _payload(), START + timedelta(days=10)) == 0
-    assert register_points(repo, SYMBOL, _payload(), START + timedelta(days=11)) == 0
+    assert register_points(repo, SYMBOL, _payload(), START + timedelta(days=10), observed_on=START + timedelta(days=10)) == 2
+    assert register_points(repo, SYMBOL, _payload(), START + timedelta(days=10), observed_on=START + timedelta(days=10)) == 0
+    assert register_points(repo, SYMBOL, _payload(), START + timedelta(days=11), observed_on=START + timedelta(days=11)) == 0
     out = summary(repo)
     assert out["registered"] == 2 and out["pending"] == 2
     assert out["resolved"] == {"h5": 0, "h10": 0, "h20": 0}
@@ -69,12 +69,12 @@ def test_register_is_idempotent_and_summary_counts(tmp_path):
 
 def test_backfill_resolves_horizons_as_they_mature(tmp_path):
     repo = _repo(tmp_path)
-    register_points(repo, SYMBOL, _payload(), START + timedelta(days=10))
+    register_points(repo, SYMBOL, _payload(), START + timedelta(days=10), observed_on=START + timedelta(days=10))
     closes = [100.0] * 9 + [100.0 + (i - 8) for i in range(9, 40)]
     bars = _bars(closes)
 
     def loader(_repo, _symbol, _start, _end):
-        return [b for b in bars if _start <= b["date"] <= _end], "raw"
+        return [b for b in bars if _start <= b["date"] <= _end], "qfq"
 
     calls = []
     def counted(*args):
@@ -84,7 +84,7 @@ def test_backfill_resolves_horizons_as_they_mature(tmp_path):
     as_of = START + timedelta(days=15)
     out = backfill(repo, as_of, load_bars=counted)
     assert len(calls) == 1
-    assert out == {"examined": 2, "resolved": {"h5": 2, "h10": 0, "h20": 0}}
+    assert out == {"examined": 2, "resolved": {"h5": 2, "h10": 0, "h20": 0}, "errors": {}}
     # Buy entry rises (hit), sell entry falls in signed terms (miss).
     result = summary(repo)
     assert result["resolved"] == {"h5": 2, "h10": 0, "h20": 0}
@@ -103,11 +103,11 @@ def test_backfill_resolves_horizons_as_they_mature(tmp_path):
 
 def test_backfill_skips_entries_confirmed_after_as_of(tmp_path):
     repo = _repo(tmp_path)
-    register_points(repo, SYMBOL, _payload(), START + timedelta(days=10))
+    register_points(repo, SYMBOL, _payload(), START + timedelta(days=10), observed_on=START + timedelta(days=10))
     bars = _bars([100.0] * 40)
 
     def loader(_repo, _symbol, _start, _end):
-        return [b for b in bars if _start <= b["date"] <= _end], "raw"
+        return [b for b in bars if _start <= b["date"] <= _end], "qfq"
     assert backfill(repo, START + timedelta(days=5), load_bars=loader)["examined"] == 2
     assert summary(repo)["resolved"] == {"h5": 0, "h10": 0, "h20": 0}
 
@@ -134,5 +134,37 @@ def test_register_screen_payload(tmp_path):
     payload = _payload()
     projected = {"section": "screen", "cutoff": payload["cutoff"],
                  "f1_points": extract_f1_points(payload)}
-    assert register_points(repo, SYMBOL, projected, START + timedelta(days=10)) == 2
+    assert register_points(repo, SYMBOL, projected, START + timedelta(days=10), observed_on=START + timedelta(days=10)) == 2
     assert summary(repo)["registered"] == 2
+
+
+def test_historical_registration_and_profile_version_isolation(tmp_path):
+    repo = _repo(tmp_path)
+    cutoff = START + timedelta(days=10)
+    assert register_points(repo, SYMBOL, _payload(), cutoff, observed_on=cutoff + timedelta(days=1)) == 0
+    assert register_points(repo, SYMBOL, _payload(), cutoff, observed_on=cutoff, algorithm="A") == 2
+    assert summary(repo, algorithm="A")["registered"] == 2
+    assert summary(repo, algorithm="B")["registered"] == 0
+    from app.services.theory_forward_ledger import DEFAULT_PROFILE
+    assert summary(repo, algorithm="A", settings={**DEFAULT_PROFILE, "bi_standard": "106"})["registered"] == 0
+
+
+def test_never_backfills_before_actual_observation(tmp_path):
+    repo = _repo(tmp_path)
+    cutoff = START + timedelta(days=10)
+    register_points(repo, SYMBOL, _payload(), cutoff, observed_on=cutoff)
+    bars = _bars([100.0] * 40)
+    def loader(repo, symbol, start, end):
+        assert start == cutoff
+        return [b for b in bars if start <= b["date"] <= end], "qfq"
+    assert backfill(repo, cutoff + timedelta(days=4), load_bars=loader)["resolved"]["h5"] == 0
+    assert backfill(repo, cutoff + timedelta(days=5), load_bars=loader)["resolved"]["h5"] == 2
+
+
+def test_basis_conflict_remains_pending(tmp_path):
+    repo = _repo(tmp_path)
+    cutoff = START + timedelta(days=10)
+    register_points(repo, SYMBOL, _payload(), cutoff, observed_on=cutoff)
+    out = backfill(repo, cutoff + timedelta(days=30), load_bars=lambda *a: (_bars([100.0]*31, start=cutoff), "raw"))
+    assert out["errors"] and summary(repo)["backfill_pending"]
+    assert summary(repo)["resolved"]["h5"] == 0

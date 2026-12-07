@@ -1,46 +1,60 @@
-"""F1 forward ledger: daily registration of newly confirmed F1 points.
+"""Prospective F1 evidence, committed with the verified close snapshot.
 
-Mechanism only.  Each close snapshot registers the F1 points the frozen
-payload newly confirms (deduplicated by point identity); when h5/h10/h20
-horizons mature, outcomes are backfilled from actual later bars with the
-truth layer's own forward_excursion — no second evaluator.  Samples
-accumulate over time; the first expectation report at n>=100 is a later
-milestone, not this module.  Scores are never probabilities.
-
-Storage is a small SQLite file next to the theory screen snapshots
-(repo.store.data_dir/theory-forward-ledger.sqlite3), the same runtime-data
-pattern as theory_screen_snapshot.  Nothing here is committed to git.
+Legacy ledger files are preserved, but cannot establish prospective results.
+All horizons count actual daily bars after first observed close.
 """
 import json
 import sqlite3
 from collections import defaultdict
 from contextlib import closing
-from datetime import date, timedelta
+from datetime import date, datetime, time
+from math import isfinite
 from pathlib import Path
 
+from app.market_time import CN_TZ
 from app.services.theory_benchmark_metrics import day
 from app.services.theory_truth_metrics import HORIZONS, forward_excursion
 
-_FILE = "theory-forward-ledger.sqlite3"
+_FILE = "theory-screen.sqlite3"
 _CATEGORIES = ("first_points", "second_points", "third_points")
+_KEYS = ("asset_type", "period", "price_basis", "bi_standard")
+DEFAULT_PROFILE = dict(zip(_KEYS, ("stock", "day", "qfq", "81"), strict=True))
 
 
 def _path(repo):
     return Path(repo.store.data_dir) / _FILE
 
 
+def _scope(settings, algorithm):
+    if algorithm is None:
+        from app.services.theory_structure_store import code_version
+        algorithm = code_version()
+    profile = dict(DEFAULT_PROFILE if settings is None else settings)
+    return json.dumps([profile[k] for k in _KEYS], separators=(",", ":")), algorithm
+
+
+def _schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS forward_entries_v2 (
+        identity TEXT PRIMARY KEY, profile TEXT NOT NULL, algorithm TEXT NOT NULL,
+        symbol TEXT NOT NULL, level TEXT NOT NULL, category TEXT NOT NULL,
+        kind TEXT NOT NULL, dt TEXT NOT NULL, confirmed_dt TEXT NOT NULL,
+        registered_on TEXT NOT NULL, direction INTEGER NOT NULL,
+        entry_close REAL, h5_json TEXT, h10_json TEXT, h20_json TEXT)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS forward_status_v2 (
+        profile TEXT NOT NULL, algorithm TEXT NOT NULL, pending_on TEXT,
+        error TEXT, PRIMARY KEY(profile, algorithm))""")
+
+
 def _connect(repo):
     file = _path(repo)
     file.parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(file, timeout=15)
-    db.execute("""CREATE TABLE IF NOT EXISTS entries (
-        identity TEXT PRIMARY KEY, symbol TEXT NOT NULL,
-        level TEXT NOT NULL, category TEXT NOT NULL, kind TEXT NOT NULL,
-        dt TEXT NOT NULL, confirmed_dt TEXT NOT NULL,
-        registered_on TEXT NOT NULL, direction INTEGER NOT NULL,
-        entry_close REAL, price_basis TEXT,
-        h5_json TEXT, h10_json TEXT, h20_json TEXT)""")
-    db.commit()
+    try:
+        _schema(db)
+        db.commit()
+    except BaseException:
+        db.close()
+        raise
     return db
 
 
@@ -75,144 +89,156 @@ def extract_f1_points(payload):
     return points
 
 
-def register_points(repo, symbol, payload, cutoff):
-    """Register newly confirmed F1 points from one snapshot payload.
-
-    Idempotent by point identity; returns the number of newly registered
-    points.  Registration never raises into the screen job: a payload
-    without an F1 chain simply registers nothing.
-    """
-    return register_batch(repo, [(symbol, extract_f1_points(payload))], cutoff)
-
-
-def register_batch(repo, observations, cutoff):
-    """Register only verified observations with one durable transaction."""
-    registered_on = cutoff.isoformat() if isinstance(cutoff, date) else str(cutoff)
+def register_in_transaction(db, observations, cutoff, *, observed_on, settings=None, algorithm=None):
+    """Only the actual closed-session observation may register; never a replay."""
+    if cutoff != observed_on:
+        return 0
+    profile, algorithm = _scope(settings, algorithm)
+    _schema(db)
     values = []
     for symbol, points in observations:
         for point in points:
-            identity = "|".join((symbol, point["level"], point["category"],
-                                 point["kind"], point["dt"]))
-            values.append((identity, symbol, point["level"], point["category"],
-                           point["kind"], point["dt"], point["confirmed_dt"],
-                           registered_on, point["direction"]))
-    if not values:
-        return 0
+            if day(point["confirmed_dt"]) > cutoff or point["direction"] not in (1, -1):
+                continue
+            identity = json.dumps([profile, algorithm, symbol, point["level"], point["category"],
+                                   point["kind"], point["dt"]], separators=(",", ":"))
+            values.append((identity, profile, algorithm, symbol, point["level"], point["category"],
+                           point["kind"], point["dt"], point["confirmed_dt"], cutoff.isoformat(),
+                           point["direction"]))
+    cursor = db.executemany(
+        """INSERT OR IGNORE INTO forward_entries_v2
+           (identity,profile,algorithm,symbol,level,category,kind,dt,confirmed_dt,registered_on,direction)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)""", values)
+    db.execute("""INSERT INTO forward_status_v2 VALUES (?,?,?,NULL)
+        ON CONFLICT(profile,algorithm) DO UPDATE SET pending_on=excluded.pending_on,error=NULL""",
+               (profile, algorithm, cutoff.isoformat()))
+    return cursor.rowcount
+
+
+def register_points(repo, symbol, payload, cutoff, *, observed_on, settings=None, algorithm=None):
+    """Explicit prospective observation (tests/research); production uses the snapshot transaction."""
+    return register_batch(repo, [(symbol, extract_f1_points(payload))], cutoff,
+                          observed_on=observed_on, settings=settings, algorithm=algorithm)
+
+
+def register_batch(repo, observations, cutoff, *, observed_on, settings=None, algorithm=None):
     with closing(_connect(repo)) as db, db:
-        cursor = db.executemany(
-            """INSERT OR IGNORE INTO entries
-               (identity, symbol, level, category, kind, dt, confirmed_dt,
-                registered_on, direction) VALUES (?,?,?,?,?,?,?,?,?)""", values)
-        return cursor.rowcount
+        return register_in_transaction(db, observations, cutoff, observed_on=observed_on,
+                                       settings=settings, algorithm=algorithm)
 
 
-def _qfq_bars(repo, symbol, start, end):
-    """Daily bars in the screen's qfq basis, via the production kernel.
+def _daily_bars(repo, symbol, start, end, profile):
+    from app.services.three_theories import _prepare_history
 
-    Falls back to raw prices (basis "raw") when the symbol carries no
-    adjustment-factor record; the basis is stored per entry so a reader
-    never mistakes the two.
-    """
-    from app.services.theory_price_basis import TheoryInputError, project_prices
-
-    asset = repo.resolve_asset_type(symbol)
-    frame = repo.get_backtest_raw_daily([symbol], start, end,
-                                        asset_type=asset, include_volume=True)
-    rows = [{"date": row["date"], "open": row["raw_open"], "high": row["raw_high"],
-             "low": row["raw_low"], "close": row["raw_close"],
-             "volume": row["raw_volume"]}
-            for row in frame.sort("date").to_dicts()]
-    if not rows:
-        return [], "raw"
-    try:
-        events = [{"trade_date": row["trade_date"], "ex_factor": row["ex_factor"]}
-                  for row in repo.get_theory_factor_events(symbol, end, asset).to_dicts()]
-        bars, _meta = project_prices(rows, events, symbol, end, "qfq")
-        return bars, "qfq"
-    except TheoryInputError:
-        return rows, "raw"
+    asset, _, basis, _ = json.loads(profile)
+    if repo.resolve_asset_type(symbol) != asset:
+        raise ValueError("账本证券资产口径不一致")
+    prepared = _prepare_history(repo, symbol, start, end,
+                                datetime.combine(end, time(23, 59), CN_TZ), basis)
+    sessions, nontrading, _, _, history, *_ = prepared.source
+    if start not in sessions:
+        raise ValueError("首次观察日缺少交易日历证据")
+    by_day = {bar["date"]: bar for bar in history}
+    bars = []
+    for session in sessions:
+        if session < start:
+            continue
+        if session > end:
+            break
+        if session in by_day:
+            bars.append(by_day[session])
+        elif session not in nontrading or session == start:
+            break
+    return bars, basis
 
 
-def backfill(repo, as_of, *, load_bars=None):
-    """Resolve matured horizons for pending entries from actual later bars.
-
-    Entry is the first bar on or after confirmed_dt (the first actual
-    replay sighting, matching the truth layer); each horizon is scored
-    independently with forward_excursion as soon as its bars exist.
-    load_bars, when given, is called as (repo, symbol, start, end) and
-    must return (bars, price_basis).  Returns {"examined": n, "resolved":
-    {horizon: newly_resolved}}.
-    """
-    load = load_bars or _qfq_bars
+def backfill(repo, as_of, *, settings=None, algorithm=None, load_bars=None):
+    """Resolve each horizon from the actual first registered close, never a later substitute."""
+    profile, algorithm = _scope(settings, algorithm)
+    basis = json.loads(profile)[2]
     resolved = {f"h{h}": 0 for h in HORIZONS}
     with closing(_connect(repo)) as db:
-        pending = db.execute(
-            """SELECT identity, symbol, confirmed_dt, direction, entry_close,
-                      h5_json, h10_json, h20_json FROM entries
-               WHERE h5_json IS NULL OR h10_json IS NULL OR h20_json IS NULL"""
-        ).fetchall()
+        pending = db.execute("""SELECT identity,symbol,registered_on,direction,entry_close,
+            h5_json,h10_json,h20_json FROM forward_entries_v2 WHERE profile=? AND algorithm=?
+            AND (h5_json IS NULL OR h10_json IS NULL OR h20_json IS NULL)""",
+                             (profile, algorithm)).fetchall()
         grouped = defaultdict(list)
         for row in pending:
             known = day(row[2])
             if known <= as_of:
                 grouped[row[1], known].append(row)
         writes = defaultdict(list)
+        errors = {}
         for (symbol, known), rows in grouped.items():
             try:
-                bars, basis = load(repo, symbol, known - timedelta(days=30), as_of)
-            except (ValueError, OSError):
-                continue
-            if not bars:
-                continue
-            entry = next((i for i, bar in enumerate(bars) if day(bar["date"]) >= known), None)
-            if entry is None:
+                bars, actual_basis = (load_bars(repo, symbol, known, as_of) if load_bars
+                                      else _daily_bars(repo, symbol, known, as_of, profile))
+                if actual_basis != basis:
+                    raise ValueError("账本复权口径不一致")
+                if not bars or day(bars[0]["date"]) != known:
+                    continue
+                if any(not all(isfinite(b[k]) and b[k] > 0 for k in ("open","high","low","close"))
+                       or not b["low"] <= min(b["open"], b["close"]) <= max(b["open"], b["close"]) <= b["high"]
+                       for b in bars):
+                    raise ValueError("账本行情价格无效")
+            except (ValueError, OSError, KeyError, TypeError) as exc:
+                errors[symbol] = str(exc)
                 continue
             for identity, _, _, direction, entry_close, *stored in rows:
                 updates = {}
                 if entry_close is None:
-                    updates["entry_close"] = bars[entry]["close"]
-                    updates["price_basis"] = basis
+                    updates["entry_close"] = bars[0]["close"]
                 for horizon, existing in zip(HORIZONS, stored, strict=True):
                     if existing is not None:
                         continue
-                    outcome = forward_excursion(bars, entry, direction, horizon)
+                    outcome = forward_excursion(bars, 0, direction, horizon)
                     if outcome is None:
                         continue
                     updates[f"h{horizon}_json"] = json.dumps(
-                        {**outcome, "hit": int(outcome["fwd"] > 0)}, ensure_ascii=False)
+                        {**outcome, "hit": int(outcome["fwd"] > 0)}, allow_nan=False)
                     resolved[f"h{horizon}"] += 1
                 if updates:
                     writes[tuple(updates)].append((*updates.values(), identity))
         with db:
             for keys, values in writes.items():
-                db.executemany(
-                    "UPDATE entries SET {} WHERE identity=?".format(
-                        ", ".join(f"{key}=?" for key in keys)), values)
-    return {"examined": len(pending), "resolved": resolved}
+                db.executemany("UPDATE forward_entries_v2 SET {} WHERE identity=?".format(
+                    ", ".join(f"{key}=COALESCE({key},?)" for key in keys)), values)
+            db.execute("""INSERT INTO forward_status_v2 VALUES (?,?,?,?)
+                ON CONFLICT(profile,algorithm) DO UPDATE SET pending_on=excluded.pending_on,error=excluded.error""",
+                       (profile, algorithm, as_of.isoformat() if errors else None,
+                        json.dumps(errors, ensure_ascii=False) if errors else None))
+    return {"examined": len(pending), "resolved": resolved, "errors": errors}
 
 
-def summary(repo):
-    """Ledger counts for the UI label.  Hit counts are descriptive only."""
-    file = _path(repo)
-    if not file.exists():
-        return {"registered": 0, "pending": 0,
-                "resolved": {f"h{h}": 0 for h in HORIZONS},
-                "hits": {f"h{h}": 0 for h in HORIZONS}}
+def needs_backfill(repo, settings, algorithm=None):
+    profile, algorithm = _scope(settings, algorithm)
+    if not _path(repo).exists():
+        return False
     with closing(_connect(repo)) as db:
-        rows = db.execute(
-            "SELECT h5_json, h10_json, h20_json FROM entries").fetchall()
-    out = {"registered": len(rows), "pending": 0,
-           "resolved": {f"h{h}": 0 for h in HORIZONS},
-           "hits": {f"h{h}": 0 for h in HORIZONS}}
+        row = db.execute("SELECT pending_on FROM forward_status_v2 WHERE profile=? AND algorithm=?",
+                         (profile, algorithm)).fetchone()
+    return bool(row and row[0])
+
+
+def summary(repo, *, settings=None, algorithm=None):
+    """Only current matching prospective evidence; old ledger is never mixed in."""
+    profile, algorithm = _scope(settings, algorithm)
+    out = {"registered": 0, "pending": 0, "resolved": {f"h{h}": 0 for h in HORIZONS},
+           "hits": {f"h{h}": 0 for h in HORIZONS}, "backfill_pending": False}
+    if not _path(repo).exists():
+        return out
+    with closing(_connect(repo)) as db:
+        rows = db.execute("SELECT h5_json,h10_json,h20_json FROM forward_entries_v2 WHERE profile=? AND algorithm=?",
+                          (profile, algorithm)).fetchall()
+        status = db.execute("SELECT pending_on,error FROM forward_status_v2 WHERE profile=? AND algorithm=?",
+                            (profile, algorithm)).fetchone()
+    out["registered"] = len(rows)
+    out["backfill_pending"] = bool(status and status[0])
     for row in rows:
-        done = 0
+        out["pending"] += int(any(raw is None for raw in row))
         for horizon, raw in zip(HORIZONS, row, strict=True):
-            if raw is None:
-                continue
-            done += 1
-            key = f"h{horizon}"
-            out["resolved"][key] += 1
-            out["hits"][key] += int(json.loads(raw)["hit"])
-        if done < len(HORIZONS):
-            out["pending"] += 1
+            if raw is not None:
+                key = f"h{horizon}"
+                out["resolved"][key] += 1
+                out["hits"][key] += int(json.loads(raw)["hit"])
     return out

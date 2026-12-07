@@ -31,13 +31,16 @@ def _reader(repo):
     if not file.exists():
         yield None
         return
-    with closing(sqlite3.connect(file.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
-        db.execute("PRAGMA query_only=ON")
-        # A just-created first publication may not have committed its schema.
-        initialized = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshots'"
-        ).fetchone()
-        yield db if initialized else None
+    try:
+        with closing(sqlite3.connect(file.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+            db.execute("PRAGMA query_only=ON")
+            # A just-created first publication may not have committed its schema.
+            initialized = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshots'"
+            ).fetchone()
+            yield db if initialized else None
+    except sqlite3.DatabaseError as exc:
+        raise SnapshotCorrupt("收盘快照数据库损坏，请保留原文件并重建收盘快照") from exc
 
 
 def _decode(row):
@@ -51,6 +54,8 @@ def _decode(row):
         payload = json.loads(raw)
     except (zlib.error, UnicodeError, json.JSONDecodeError) as exc:
         raise SnapshotCorrupt("收盘快照无法读取") from exc
+    if not isinstance(payload, dict) or not {"rows", "errors", "settings", "as_of", "source_version"}.issubset(payload):
+        raise SnapshotCorrupt("收盘快照结构不完整")
     version = payload.get("snapshot_schema")
     if version not in (1, _VERSION) or payload.get("task_id") != task_id:
         raise SnapshotCorrupt("收盘快照版本或身份不一致")
@@ -87,7 +92,7 @@ def latest(repo, settings, cutoff, *, exact=False):
         return None
 
 
-def publish(repo, payload, *, validate):
+def publish(repo, payload, *, validate, ledger_observations=None, observed_on=None, algorithm=None):
     settings, deadline, source = (payload[k] for k in ("settings", "as_of", "source_version"))
     symbols = [row["symbol"] for row in payload["rows"]] + list(payload["errors"])
     if (not payload["complete"] or not payload["done"] or payload["absent"]
@@ -108,6 +113,12 @@ def publish(repo, payload, *, validate):
             checksum TEXT NOT NULL, packed BLOB NOT NULL, PRIMARY KEY(profile, deadline)
         )""")
         validate()
+        if ledger_observations is not None:
+            from datetime import date
+            from app.services.theory_forward_ledger import register_in_transaction
+
+            register_in_transaction(db, ledger_observations, date.fromisoformat(deadline),
+                                    observed_on=observed_on, settings=settings, algorithm=algorithm)
         db.execute("""INSERT INTO snapshots VALUES (?, ?, ?, ?, ?)
                      ON CONFLICT(profile, deadline) DO UPDATE SET
                      task_id=excluded.task_id, checksum=excluded.checksum, packed=excluded.packed""",

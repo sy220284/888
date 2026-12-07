@@ -160,3 +160,23 @@ def test_legacy_failed_publication_does_not_hide_previous_complete_close(tmp_pat
     assert storage.read_id(r, raw_id) is None
     assert storage.latest(r, SETTINGS, NEXT, exact=True) is None
     assert storage.latest(r, SETTINGS, NEXT) == previous
+
+
+def test_snapshot_and_ledger_share_one_transaction(tmp_path, monkeypatch):
+    from app.services import theory_forward_ledger as ledger
+    r = repo(tmp_path)
+    previous = storage.publish(r, result(), validate=lambda: None)
+    def fail(db, *args, **kwargs):
+        ledger._schema(db)
+        raise ValueError("registration failed")
+    monkeypatch.setattr(ledger, "register_in_transaction", fail)
+    with pytest.raises(ValueError, match="registration failed"):
+        storage.publish(r, result(NEXT), validate=lambda: None, ledger_observations=[], observed_on=NEXT)
+    assert storage.latest(r, SETTINGS, NEXT) == previous
+
+
+def test_corrupt_snapshot_reports_actionable_error(tmp_path):
+    r = repo(tmp_path)
+    storage._path(r).write_bytes(b"broken data")
+    with pytest.raises(storage.SnapshotCorrupt, match="损坏"):
+        storage.latest(r, SETTINGS, DAY)

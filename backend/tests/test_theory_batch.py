@@ -310,7 +310,8 @@ def test_screen_rejects_midrun_revision_without_publishing_rows(tmp_path,monkeyp
     monkeypatch.setattr(screen,"source_identity",lambda *args:version[0])
     ledger_calls = []
     monkeypatch.setattr(screen, "extract_f1_points", lambda payload: [{"kind": "buy"}])
-    monkeypatch.setattr(screen, "register_forward_ledger_batch", lambda *args: ledger_calls.append(args))
+    from app.services import theory_forward_ledger
+    monkeypatch.setattr(theory_forward_ledger, "register_in_transaction", lambda *args, **kwargs: ledger_calls.append(args))
     def analyze(repo,symbols,*args,**kwargs):
         for symbol in symbols:
             if symbol=="600064.SH":

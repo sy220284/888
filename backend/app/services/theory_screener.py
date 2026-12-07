@@ -15,7 +15,7 @@ from app.services.engine_jobs.theory_index import direction_value, strategy_evid
 from app.services.shared_work import WorkBusyError
 from app.services.theory_batch import analyze_market,CHUNK_SIZE
 from app.services.theory_forward_ledger import backfill as backfill_forward_ledger
-from app.services.theory_forward_ledger import extract_f1_points, register_batch as register_forward_ledger_batch
+from app.services.theory_forward_ledger import extract_f1_points, needs_backfill
 from app.services.theory_structure_store import code_version
 from app.services.today_research import closed_through
 from app.services.three_theories import theory_response_section
@@ -93,7 +93,7 @@ def check_screen_source(repo, snapshot, cutoff):
     settings = snapshot["settings"]
     try:
         current = source_identity(repo, settings["asset_type"], cutoff, settings["price_basis"])
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         raise ScreenSnapshotError("扫描行情版本已不可核验，请重新扫描") from exc
     if current != snapshot["source_version"]:
         raise ScreenSnapshotError("扫描行情版本已变化，请重新扫描或显式重算")
@@ -144,8 +144,8 @@ def _cutoff(request, now):
     return cutoff
 
 
-def published(repo, request):
-    cutoff = _cutoff(request, cn_now())
+def published(repo, request, *, now=None):
+    cutoff = _cutoff(request, now or cn_now())
     snapshot = theory_screen_snapshot.latest(repo, _settings(request), cutoff, exact=request.as_of is not None)
     if snapshot is None:
         return None
@@ -166,9 +166,21 @@ def submit(repo,request,on_submit, *, bypass_snapshot=False):
     asset=request.asset_type
     version=source_identity(repo,asset,cutoff,request.price_basis)
     settings=_settings(request)
+    algorithm = code_version()
+    def backfill_if_pending():
+        if cutoff != cn_now().date():
+            return
+        try:
+            if needs_backfill(repo, settings, algorithm):
+                backfill_forward_ledger(repo, cutoff, settings=settings, algorithm=algorithm)
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+            # The atomic publication already marked the pending retry in SQLite.
+            logging.getLogger(__name__).warning("前向账本回填待重试: %s", exc)
+
     if request.symbols is None and not bypass_snapshot:
         snapshot=theory_screen_snapshot.latest(repo,settings,cutoff,exact=True)
         if snapshot and snapshot["source_version"]==version:
+            backfill_if_pending()
             return {k:snapshot[k] for k in ("task_id","as_of","total")}
     # Historical universe is taken from the actual cutoff partition, never
     # the current listing list. No-data and suspended symbols are disclosed.
@@ -244,38 +256,23 @@ def submit(repo,request,on_submit, *, bypass_snapshot=False):
             if source_identity(repo,asset,cutoff,request.price_basis)!=version:
                 raise WorkBusyError("扫描期间行情、复权或停牌凭证发生更新，请重新扫描")
 
-        def publish_ledger():
-            try:
-                register_forward_ledger_batch(repo, ledger_observations, cutoff)
-            except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
-                logging.getLogger(__name__).warning("前向账本登记失败: %s", exc)
-
-        def verify_and_register():
-            verify_source()
-            publish_ledger()
-
         def persist():
             theory_screen_snapshot.publish(repo, {
                 "settings": settings, "as_of": cutoff.isoformat(), "source_version": version,
                 "rows": [row for chunk in staged.values() for row in chunk["rows"]],
                 "errors": {symbol: error for chunk in staged.values() for symbol, error in chunk["errors"].items()},
                 "total": total, "processed": total, "absent": [], "done": True, "complete": True, "error": None,
-            }, validate=verify_source)
-            publish_ledger()
-            # Forward ledger: resolve matured h5/h10/h20 horizons once the
-            # verified close snapshot is durable.  Never fail publication.
-            try:
-                backfill_forward_ledger(repo, cutoff)
-            except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
-                logging.getLogger(__name__).warning("前向账本回填失败: %s", exc)
+            }, validate=verify_source, ledger_observations=ledger_observations,
+                observed_on=cn_now().date(), algorithm=algorithm)
         has_errors = any(chunk["errors"] for chunk in staged.values())
         has_rows = any(chunk["rows"] for chunk in staged.values())
         if request.symbols is None and not has_errors:
             handle.publish_verified(staged, persist=persist)
+            backfill_if_pending()
         else:
             # Keep per-security diagnostics in the task. Only a fully
             # successful universe can replace the durable verified close.
-            handle.publish_verified(staged, persist=verify_and_register)
+            handle.publish_verified(staged, persist=verify_source)
             if not has_rows:
                 handle.fail("所有证券计算失败，请检查错误详情后重试", status_code=422)
     # The durable snapshot is the only completed-result cache for full
