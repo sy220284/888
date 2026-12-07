@@ -243,31 +243,35 @@ def prepare(table: Path, scan, *, cancelled=None) -> dict:
 
 def _read_plan(table, files, entries):
     """Resolve coverage once per verified manifest, independent of symbols."""
-    guards = []
+    guards = {}
     missing = {}
-    for month, group in _groups(files, catalog=entries).items():
-        entry = entries.get(month)
-        if not entry:
-            missing.update(group)
+    dates = []
+    indexed_days = {}
+    actual_by_day = defaultdict(dict)
+    # The selector has already verified direct date=<ISO>/file.parquet paths.
+    # Use their two path components once, rather than reconstructing and
+    # sorting a relative-path manifest for every trading day.
+    for path, stamp in files.items():
+        actual_by_day[path.parent.name][path] = stamp
+    for day, actual in actual_by_day.items():
+        month = day[5:12]
+        block = month[:4] if month[:4] in entries else month
+        entry = entries.get(block)
+        if entry is None:
+            missing.update(actual)
             continue
-        # Compare complete daily partitions, not the whole month. A revised
-        # day can be read from the archive while the other days remain valid.
-        indexed_by_day = defaultdict(dict)
-        for name, stamp in entry["sources"].items():
-            indexed_by_day[name.split("/", 1)[0]][name] = stamp
-        actual_by_day = defaultdict(dict)
-        for path, stamp in group.items():
-            actual_by_day[path.parent.name][path] = stamp
-        covered = False
-        for day, actual in actual_by_day.items():
-            if indexed_by_day.get(day) == _manifest(table, actual):
-                covered = True
-            else:
-                missing.update(actual)
-        if covered:
-            guards.append(entry)
-    dates = sorted({date.fromisoformat(p.parent.name[5:]) for p in files if p not in missing})
-    return guards, missing, dates
+        if block not in indexed_days:
+            by_day = defaultdict(dict)
+            for name, stamp in entry["sources"].items():
+                by_day[name.split("/", 1)[0]][name] = stamp
+            indexed_days[block] = by_day
+        observed = {f"{day}/{path.name}": list(stamp) for path, stamp in actual.items()}
+        if indexed_days[block].get(day) == observed:
+            guards[block] = entry
+            dates.append(date.fromisoformat(day[5:]))
+        else:
+            missing.update(actual)
+    return list(guards.values()), missing, sorted(dates)
 
 
 def read(table, files, symbols, fields, scan):

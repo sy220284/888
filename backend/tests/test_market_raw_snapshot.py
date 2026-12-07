@@ -203,3 +203,18 @@ def test_full_market_staging_preserves_all_instruments_and_daily_factors(tmp_pat
     ingest(stage, tmp_path, later, after=first)
     assert pl.read_parquet(tmp_path / "kline_daily" / f"date={later}" / "part.parquet").height == 2
     assert pl.read_parquet(tmp_path / "adj_factor" / "all.parquet").height == 4
+
+
+def test_read_plan_rejects_entire_day_when_only_one_partition_file_changes(tmp_path):
+    table = tmp_path / "kline_daily"
+    a, b = (table / "date=2025-01-02" / name for name in ("a.parquet", "b.parquet"))
+    c = table / "date=2025-01-03" / "a.parquet"
+    old = (1, 2, 3, 4, 5)
+    revised = (1, 2, 3, 4, 6)
+    entry = {"sources": {p.relative_to(table).as_posix(): list(old) for p in (a, b, c)}}
+    guards, missing, dates = snapshot._read_plan(table, {a: old, b: revised, c: old}, {"2025-01": entry})
+    assert guards == [entry]
+    assert missing == {a: old, b: revised}
+    assert dates == [date(2025, 1, 3)]
+    # A removed file means the remainder of that day must also use the archive.
+    assert snapshot._read_plan(table, {a: old, c: old}, {"2025": entry})[1] == {a: old}
