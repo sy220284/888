@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { StrategyParamDef } from '@/lib/api'
-import { groupParams, isParamVisible, paramDisplayLabel, visibleParams } from '@/lib/strategyParams'
+import { groupParams, isParamVisible, normalizeStrategyOptions, paramDisplayLabel, visibleParams } from '@/lib/strategyParams'
 
 const p = (id: string, extra: Partial<StrategyParamDef> = {}): StrategyParamDef => ({
   id,
@@ -101,5 +101,17 @@ describe('paramDisplayLabel', () => {
       .toBe('黄金 159934.SZ · 止盈')
     expect(paramDisplayLabel(p('m_days', { label: '动量窗口(交易日)' })))
       .toBe('动量窗口(交易日)')
+  })
+})
+
+describe('normalizeStrategyOptions', () => {
+  it('preserves values and renders labels for both string and object options', () => {
+    expect(normalizeStrategyOptions([
+      'legacy', { value: 'v', label: '显示名' }, { label: '仅标签' }, { value: 'id' },
+    ])).toEqual([
+      { value: 'legacy', label: 'legacy' }, { value: 'v', label: '显示名' },
+      { value: '仅标签', label: '仅标签' }, { value: 'id', label: 'id' },
+    ])
+    expect(normalizeStrategyOptions(undefined)).toEqual([])
   })
 })

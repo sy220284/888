@@ -6,7 +6,7 @@ import { api, type StrategyDetail, type StrategyParamDef, type CompositeChildInf
 import { QK } from '@/lib/queryKeys'
 import { selectableStrategies, strategyOptionLabel } from '@/lib/strategyLibrary'
 import { toPercentages, normalizeWeights } from '@/lib/weights'
-import { groupParams, visibleParams } from '@/lib/strategyParams'
+import { groupParams, normalizeStrategyOptions, visibleParams } from '@/lib/strategyParams'
 import { toast } from '@/components/Toast'
 import { BUILTIN_COLUMNS } from '@/lib/watchlist-columns'
 import { color } from '@/lib/colors'
@@ -200,6 +200,7 @@ const ParamField = memo(function ParamField({ def, value, onChange, onApplyValue
     )
   }
   if (def.type === 'select' && def.options) {
+    const options = normalizeStrategyOptions(def.options)
     return (
       <div className="flex items-center gap-2">
         <span className={PARAM_LABEL_CLS} title={def.label}>{def.label}</span>
@@ -216,7 +217,7 @@ const ParamField = memo(function ParamField({ def, value, onChange, onApplyValue
           }}
           className={`${FIELD_INPUT_CLS} w-full max-w-[240px] px-1.5`}
         >
-          {def.options.map(o => <option key={o} value={o}>{o}</option>)}
+          {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
         </select>
       </div>
     )
