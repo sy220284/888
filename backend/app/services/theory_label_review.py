@@ -232,7 +232,10 @@ def main():
     hashes = {"pack": pack_sha, "review_1": first_sha, "review_2": second_sha}
     if decision_sha is not None:
         hashes["adjudication"] = decision_sha
-    receipt = {"schema": "three-theory-label-freeze-v1", "archive_sha256": pack["archive_sha256"],
+    schema = ("three-theory-regression-label-freeze-v1"
+              if pack.get("schema") == "three-theory-regression-blind-pack-v1"
+              else "three-theory-label-freeze-v1")
+    receipt = {"schema": schema, "archive_sha256": pack["archive_sha256"],
                "source_sha256": hashes, "labels_sha256": sha256(data).hexdigest()}
     Path(args.receipt).write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
 

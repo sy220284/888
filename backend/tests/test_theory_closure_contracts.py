@@ -87,6 +87,17 @@ def test_blind_label_freeze_checks_disputes_and_pins_archive(tmp_path, monkeypat
     assert load_labels(labels)[("518880.SH", "day", date(2024, 6, 28))] == {"elliott": {"五浪推动"}}
     assert json.loads(labels.read_text())["reviewed_cases"]["elliott"]["review_2"]["labels"] == ["平台"]
     assert check_receipt(labels, receipt, "a"*64) == sha256(receipt.read_bytes()).hexdigest()
+    pack["schema"] = "three-theory-regression-blind-pack-v1"
+    path.write_text(json.dumps(pack))
+    pack_sha = sha256(path.read_bytes()).hexdigest()
+    for name, doc in (("one", submission("Reviewer1", "五浪推动")),
+                      ("two", submission("Reviewer2", "平台")),
+                      ("three", submission("Reviewer3", "五浪推动"))):
+        (tmp_path/name).write_text(json.dumps(doc))
+    freeze_main()
+    assert json.loads(receipt.read_text())["schema"] == "three-theory-regression-label-freeze-v1"
+    with pytest.raises(ValueError, match="不一致"):
+        check_receipt(labels, receipt, "a"*64)
     with pytest.raises(ValueError, match="不一致"):
         check_receipt(labels, receipt, "b"*64)
     labels.write_text("{}")
