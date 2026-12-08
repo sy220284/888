@@ -471,7 +471,7 @@ export interface TheoryForecast {
   origin_date: string
   origin_close: number
   period: TheoryPeriod
-  elliott_selection_status?: 'primary' | 'tied' | 'unavailable'
+  elliott_selection_status?: 'primary' | 'tied' | 'unavailable' | 'watch_only' | 'no_valid_projection'
   chan: TheoryForecastCandidate[]
   elliott: TheoryForecastCandidate[]
   gann: TheoryForecastCandidate[]
@@ -497,7 +497,7 @@ export interface TruthReport {
   profile?: { period: 'day'; price_basis: 'qfq'; bi_standard: '81' }
   algorithm_sha256?: string
   observations?: number
-  segments?: Record<'tuning'|'holdout', Record<string, { n: number; rate: number; baseline?: number }>>
+  segments?: Record<'tuning'|'holdout', Record<string, { n: number; rate: number; baseline?: number; paired_n?: number; paired_rate?: number }>>
   fdr?: { passing: number; total: number }
 }
 export interface ForwardLedgerSummary {

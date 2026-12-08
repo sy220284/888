@@ -60,6 +60,28 @@ def current_report(repo):
                     if type(n) is not int or n < 1:
                         raise ValueError("invalid denominator")
                     clean[key] = {"n":n,"rate":_rate(row["matched_hit_rate"]),"baseline":_rate(row["baseline_rate"])}
+            for bucket in ("early_chan_watch", "early_chan_strengthening",
+                           "early_elliott_structure_watch", "early_gann_minor_direction",
+                           "early_gann_main_direction"):
+                row = rates.get(bucket, {})
+                for horizon in (5, 10, 20):
+                    n = row.get(f"h{horizon}_n", 0)
+                    if type(n) is not int or n < 0:
+                        raise ValueError("invalid early denominator")
+                    if not n:
+                        continue
+                    hit = row[f"h{horizon}_hit"]
+                    paired = row.get(f"h{horizon}_paired_n", 0)
+                    if type(hit) is not int or not 0 <= hit <= n or type(paired) is not int or not 0 <= paired <= n:
+                        raise ValueError("invalid early outcome")
+                    value = {"n": n, "rate": hit / n}
+                    if paired:
+                        a = row[f"h{horizon}_paired_signal_hit"]
+                        b = row[f"h{horizon}_paired_momentum_hit"]
+                        if any(type(x) is not int or not 0 <= x <= paired for x in (a, b)):
+                            raise ValueError("invalid paired outcome")
+                        value.update(paired_n=paired, paired_rate=a/paired, baseline=b/paired)
+                    clean[f"{bucket}_h{horizon}"] = value
             segments[segment] = clean
         return {"status":"verified", "profile":PROFILE, "algorithm_sha256":report["algorithm_sha256"],
                 "observations":sum(counts.values()), "segments":segments,

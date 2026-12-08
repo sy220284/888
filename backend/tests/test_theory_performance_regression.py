@@ -46,3 +46,51 @@ def test_behavior_diff_names_the_changed_security():
         {**rows[1], "signal": "buy"}]}
     with pytest.raises(ValueError, match="差异证券 1: B"):
         compare([baseline, baseline], [current, current])
+
+
+def test_audit_keeps_both_dates_per_field_and_speed_even_on_failure(tmp_path):
+    import json
+    from scripts.compare_theory_performance import audit, main
+    old = report(100)
+    old.update(first_screen_rows=[{"symbol": "A", "wave": {"direction": -1}}],
+               next_screen_rows=[{"symbol": "B", "f1": 1}])
+    new = report(120)
+    new.update(first_screen_rows=[{"symbol": "A", "wave": {"direction": 1}}],
+               next_screen_rows=[{"symbol": "B", "f1": 0}])
+    for key in BEHAVIOR:
+        new[key] = "new"
+    result = audit([old, old], [new, new])
+    assert result["regressions"] == list(METRICS)
+    assert len(result["errors"]) == 2
+    assert result["behavior"][BEHAVIOR[0]]["baseline-1:current-1"]["differences"] == [
+        {"symbol": "A", "fields": [{"path": "wave.direction", "before": -1, "after": 1}]}]
+    assert result["behavior"][BEHAVIOR[1]]["baseline-2:current-2"]["differences"][0]["symbol"] == "B"
+    for name, value in (("baseline", old), ("current", new)):
+        for i in (1, 2):
+            (tmp_path / f"{name}-{i}.json").write_text(json.dumps(value))
+    with pytest.raises(SystemExit):
+        main(tmp_path)
+    assert json.loads((tmp_path / "comparison.json").read_text()) == result
+
+
+def test_audit_detects_rows_despite_equal_digest_and_repeatability():
+    from scripts.compare_theory_performance import audit
+    old = {**report(100), "first_screen_rows": [{"symbol": "A", "value": 1}]}
+    new = {**old, "first_screen_rows": [{"symbol": "A", "value": 2}]}
+    result = audit([old, old], [old, new])
+    assert result["behavior"][BEHAVIOR[0]]["current-1:current-2"]["kind"] == "repeatability"
+    assert result["errors"]
+
+
+def test_regression_review_deduplicates_repeats_but_keeps_dates():
+    from scripts.audit_theory_regressions import changed_cases
+    fields = [{"path": "elliott", "before": 1, "after": -1}]
+    change = {"symbol": "A", "fields": fields}
+    pair = {"kind": "cross_version", "differences": [change]}
+    comparison = {"behavior": {key: {
+        "baseline-1:current-1": pair, "baseline-2:current-2": pair,
+        "current-1:current-2": {"kind": "repeatability", "differences": [{"symbol": "B"}]},
+    } for key in BEHAVIOR}}
+    cases = list(changed_cases(comparison))
+    assert [(key, symbol) for key, symbol, _ in cases] == [(key, "A") for key in BEHAVIOR]
+    assert all(len(changes) == 2 for _, _, changes in cases)

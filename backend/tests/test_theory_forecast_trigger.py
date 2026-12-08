@@ -53,3 +53,14 @@ def test_trigger_leg_for_chan_elliott_and_gann():
     assert screen["selected"]["chan"]["trigger"] == {"date": "2025-01-08 00:00:00", "price": 9.0}
     assert screen["selected"]["elliott"]["trigger"] == {"date": "2025-01-06", "price": 8}
     assert screen["selected"]["gann"]["trigger"] == {"date": "2025-01-09", "price": 10.8}
+
+
+def test_structural_primary_without_valid_projection_does_not_claim_forecast():
+    invalid = {**_active_c(), "targets": [{"price": 11}]}
+    alternate = {**_active_c(), "points": _active_c()["points"][1:], "targets": [{"price": 14}]}
+    for screen_only in (False, True):
+        result = build_forecast(_payload(), {"day": [invalid, alternate]}, None, [],
+                                screen_only=screen_only)
+        assert result["elliott_selection_status"] == "no_valid_projection"
+        assert result["selected"]["elliott"] is None
+        assert "elliott" not in result["agreement"]["directions"]

@@ -328,6 +328,7 @@ def test_developing_impulse_retains_projection_without_direction_or_fallback():
     result=build_forecast(payload,{"day":active},None,[],include_gann=False)
     assert result["elliott"][0]["targets"] == [12]
     assert result["elliott"][0]["scope"] == "structure_watch"
+    assert result["elliott_selection_status"] == "watch_only"
     assert result["selected"]["elliott"] is None
     assert "elliott" not in result["agreement"]["directions"]
     assert result["joint_paths"][0]["status"] == "partial_evidence"
@@ -456,3 +457,28 @@ def test_main_table_fdr_archived_real_data_verdicts():
     assert by_cell["tuning/gann_time_price_time_square"]["passes"] is False
     assert by_cell["holdout/gann_time_price_time_square"]["passes"] is False
     assert by_cell["tuning/chan/chan_pen_type3/h5"]["passes"] is False
+
+
+def test_early_observations_have_separate_causal_matched_denominators():
+    from app.services.theory_truth_metrics import evaluate_early_observations, main_table_fdr
+    bars = make_bars([100. + i for i in range(40)])
+    cutoff = bars[19]["date"].isoformat()
+    anchor = bars[15]["date"].isoformat()
+    def item(**extra):
+        return {"anchor_date": anchor, "observed_at": cutoff, "direction": "up", **extra}
+    payload = _chan_payload(bars, 19, {"early_warning": item(status="watch")})
+    payload["forecast"] = {"status": "available", "elliott": [
+        item(scope="structure_watch", evidence_known_at=cutoff, pattern="推动浪进行中", points=[]),
+        item(scope="active_conditional", evidence_known_at=cutoff),
+    ], "gann": [item(method="main_direction", evidence_known_at=cutoff),
+                 item(method="main_structural_break_direction", evidence_known_at=cutoff)]}
+    metrics, seen, samples = truth_counters(), set(), []
+    evaluate_early_observations(payload, bars, metrics, seen, samples)
+    evaluate_early_observations(payload, bars, metrics, seen, samples)
+    assert set(metrics) == {"early_chan_watch", "early_elliott_structure_watch", "early_gann_main_direction"}
+    for row in metrics.values():
+        assert row["observations"] == row["h5_n"] == row["h5_hit"] == row["h5_paired_n"] == 1
+    assert {cell["table"] for cell in main_table_fdr({"holdout": truth_rates(metrics)})["cells"]} == {"early"}
+    payload["chan"]["early_warning"]["observed_at"] = bars[20]["date"].isoformat()
+    with pytest.raises(ValueError, match="未来"):
+        evaluate_early_observations(payload, bars, truth_counters(), set(), [])

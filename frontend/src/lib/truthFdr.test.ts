@@ -22,3 +22,13 @@ describe('truthFdr', () => {
     expect(forwardLedgerLabel(0, { h5: 0, h10: 0, h20: 0 })).toContain('n=0')
   })
 })
+
+it('keeps early observations separate and exposes matching baseline denominators', async () => {
+  const { earlyObservationCopy } = await import('./truthFdr')
+  expect(earlyObservationCopy('chan')).toContain('尚无已核验')
+  const report = {status:'verified' as const, segments:{tuning:{},holdout:{
+    early_chan_watch_h5:{n:10,rate:.6,paired_n:8,paired_rate:.625,baseline:.375},
+  }}}
+  expect(earlyObservationCopy('chan', report)).toContain('n=8，观察 62.5% / 动量 37.5%')
+  expect(earlyObservationCopy('elliott', report)).toContain('样本尚不足')
+})

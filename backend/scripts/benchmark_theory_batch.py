@@ -162,6 +162,8 @@ def measure_screen(repo, symbols, cutoff):
 
 
 PRODUCTION_PERF_TARGETS = {
+    "cold_day_query_median": 200,
+    "next_bar_day_query_median": 20,
     "cold_all_periods_median": 200,
     "next_bar_all_periods_median": 20,
     "cold_market_screen": 10000,
@@ -372,8 +374,8 @@ def production(args):
     summary = {
         "previous_close": previous.isoformat(), "next_close": cutoff.isoformat(),
         "selected_symbols": len(symbols), "sample_sha256": digest(symbols), "query_probes": probes,
-        "cold_day_query_median": target(median(parts["day"] for _, _, parts in cold), 200),
-        "next_bar_day_query_median": target(median(parts["day"] for _, _, parts in append), 20),
+        "cold_day_query_median": target(median(parts["day"] for _, _, parts in cold), PRODUCTION_PERF_TARGETS["cold_day_query_median"]),
+        "next_bar_day_query_median": target(median(parts["day"] for _, _, parts in append), PRODUCTION_PERF_TARGETS["next_bar_day_query_median"]),
         "cold_all_periods_median": target(median(total for total, _, _ in cold), PRODUCTION_PERF_TARGETS["cold_all_periods_median"]),
         "next_bar_all_periods_median": target(median(total for total, _, _ in append), PRODUCTION_PERF_TARGETS["next_bar_all_periods_median"]),
         "cold_market_screen": target(cold_scan, PRODUCTION_PERF_TARGETS["cold_market_screen"]),

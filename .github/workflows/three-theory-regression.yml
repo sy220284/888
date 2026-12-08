@@ -15,6 +15,7 @@ on:
       - backend/chan/**
       - packages/tivelo-backtest/**
       - backend/scripts/compare_theory_performance.py
+      - backend/scripts/audit_theory_regressions.py
       - backend/scripts/benchmark_theory_batch.py
       - .github/workflows/three-theory-regression.yml
   workflow_dispatch:
@@ -70,6 +71,13 @@ jobs:
             (cd "$version/backend" && PYTHONPATH="$PWD" uv run --frozen python scripts/benchmark_theory_batch.py production --data "$(cat /tmp/market-root)" --output "/tmp/theory-ab/$version-$repeat.json")
           done
           python current/backend/scripts/compare_theory_performance.py /tmp/theory-ab
+      - name: 对全部差异生成逐证券原始行情复算证据
+        if: always()
+        working-directory: current/backend
+        run: |
+          if test -f /tmp/theory-ab/comparison.json; then
+            PYTHONPATH="$PWD" uv run --frozen python -m scripts.audit_theory_regressions --reports /tmp/theory-ab --data "$(cat /tmp/market-root)" --output /tmp/theory-ab/regression-review.json
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

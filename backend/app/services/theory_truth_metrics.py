@@ -52,14 +52,15 @@ def main_table_fdr(segments_rates):
         rates = segments_rates[segment] or {}
         for bucket in sorted(rates):
             row = rates[bucket]
-            if bucket.startswith("chan_"):
+            if bucket.startswith(("chan_", "early_")):
                 for horizon in HORIZONS:
                     n = row.get(f"h{horizon}_n", 0)
                     if not n:
                         continue
                     k = row.get(f"h{horizon}_hit", 0)
-                    cells.append({"cell": f"{segment}/chan/{bucket}/h{horizon}",
-                                  "table": "chan", "segment": segment,
+                    table = "early" if bucket.startswith("early_") else "chan"
+                    cells.append({"cell": f"{segment}/{table}/{bucket}/h{horizon}",
+                                  "table": table, "segment": segment,
                                   "n": n, "k": k, "rate": k / n, "null": 0.5,
                                   "test": "binomial_hit_vs_chance",
                                   "p_value": binomial_sf(k, n, 0.5)})
@@ -109,7 +110,7 @@ def main_table_fdr(segments_rates):
     for cell, q in zip(cells, bh_fdr_qvalues([c["p_value"] for c in cells]), strict=True):
         cell["q_value"] = q
         cell["passes"] = q is not None and q < FDR_THRESHOLD
-    return {"family": "main truth tables (chan x elliott x gann, tuning + holdout pooled)",
+    return {"family": "truth tables (chan x elliott x gann x early, tuning + holdout pooled)",
             "method": "BH step-up over exact binomial / pooled two-proportion one-sided p-values",
             "threshold": FDR_THRESHOLD,
             "cells": cells}
@@ -218,6 +219,65 @@ def evaluate_chan_points(payload, all_bars, metrics, seen, samples, *, after=Non
                     continue
                 seen.add(identity)
                 score(f"chan_f1_{category}", direction, origin)
+
+
+def evaluate_early_observations(payload, all_bars, metrics, seen, samples, *, after=None):
+    """Score observation-only stages at first visible close, never as confirmed points.
+
+    Same-origin five-session momentum is the matched directional reference.
+    Keep the stages distinct from production votes and existing main tables.
+    """
+    bars = payload.get("bars") or []
+    cutoff = day(payload["cutoff"])
+    if not bars or day(bars[-1]["date"]) != cutoff:
+        return
+    axis = {day(bar["date"]): i for i, bar in enumerate(all_bars)}
+    if cutoff not in axis:
+        return
+    origin = axis[cutoff]
+    momentum = bars[-1]["close"] - bars[-6]["close"] if len(bars) >= 6 else 0
+    forecast = payload.get("forecast") or {}
+    warning = (payload.get("chan") or {}).get("early_warning")
+    candidates = []
+    if warning and warning["status"] in ("watch", "strengthening"):
+        candidates.append(("early_chan_" + warning["status"], warning, warning["observed_at"]))
+    if forecast.get("status") == "available":
+        candidates.extend(("early_elliott_structure_watch", row, row["evidence_known_at"])
+                          for row in forecast.get("elliott", []) if row.get("scope") == "structure_watch")
+        candidates.extend(("early_gann_" + row["method"], row, row["evidence_known_at"])
+                          for row in forecast.get("gann", [])
+                          if row.get("method") in ("minor_direction", "main_direction"))
+    for bucket, row, known in candidates:
+        anchor, known = day(row["anchor_date"]), day(known)
+        observed = day(row["observed_at"])
+        if not anchor <= known <= observed <= cutoff:
+            raise ValueError("提前观察包含未来或倒序证据")
+        if after is not None and known <= after:
+            continue
+        direction = {"up": 1, "down": -1}[row["direction"]]
+        identity = (bucket, anchor, direction, row.get("pattern"),
+                    tuple(p["date"] for p in row.get("points", ())))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        counts = metrics[bucket]
+        counts["observations"] += 1
+        for horizon in HORIZONS:
+            outcome = forward_excursion(all_bars, origin, direction, horizon)
+            prefix = f"h{horizon}_"
+            if outcome is None:
+                counts[prefix + "unavailable"] += 1
+                continue
+            counts[prefix + "n"] += 1
+            counts[prefix + "hit"] += int(outcome["fwd"] > 0)
+            counts[prefix + "excursion_win"] += int(outcome["fav"] > outcome["adv"])
+            for field in ("fwd", "fav", "adv"):
+                counts[prefix + field + "_sum"] += outcome[field]
+            if momentum:
+                counts[prefix + "paired_n"] += 1
+                counts[prefix + "paired_signal_hit"] += int(outcome["fwd"] > 0)
+                counts[prefix + "paired_momentum_hit"] += int(outcome["fwd"] * direction * momentum > 0)
+            samples.append({"bucket": bucket, "horizon": horizon, **outcome})
 
 
 def _identity_key(identity):
@@ -434,7 +494,7 @@ def truth_rates(metrics):
     out = {}
     for name, m in metrics.items():
         row = dict(m)
-        if name.startswith("chan_"):
+        if name.startswith(("chan_", "early_")):
             for horizon in HORIZONS:
                 n = m.get(f"h{horizon}_n", 0)
                 if n:

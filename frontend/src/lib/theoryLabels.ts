@@ -166,6 +166,7 @@ export function waveDegreeLabel(index: number | null | undefined, label: string)
 // 不同的无主选原因，展示时必须区分。
 const elliottSelectionStatusNames: Record<string, string> = {
   primary: '治理主选已定', tied: '平票弃权', unavailable: '暂无主选',
+  watch_only: '仅观察结构', no_valid_projection: '主选暂无有效预测',
 }
 export function elliottSelectionStatusName(status: string): string {
   return elliottSelectionStatusNames[status] ?? status

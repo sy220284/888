@@ -120,6 +120,7 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
         ordered = [selection, *(i for i in ordered if i != selection)]
     waves=[]
     wave_primary = None
+    selected_watch = False
     for index in ordered:
         item = active[index]
         candidate=result("elliott","active_"+item["active_leg"],item["forecast_direction"],item["points"][-1]["date"],
@@ -137,8 +138,15 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
             if item.get("extension_targets"):
                 wave["extension_targets"]=item["extension_targets"]
             waves.append(wave)
-            if index == selection and wave["scope"] != "structure_watch":
-                wave_primary = wave
+            if index == selection:
+                if wave["scope"] == "structure_watch":
+                    selected_watch = True
+                else:
+                    wave_primary = wave
+    # Structural governance and executable forecast are different decisions.
+    # Preserve a withheld primary's identity without promoting an alternate.
+    if selection_status == "primary" and wave_primary is None:
+        selection_status = "watch_only" if selected_watch else "no_valid_projection"
     indicators = {}
     if include_gann:
         indicators = payload.get("gann_trend_indicators") or swing_states or {

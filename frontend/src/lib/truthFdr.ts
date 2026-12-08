@@ -21,3 +21,26 @@ export function forwardLedgerLabel(registered: number, resolved: { h5: number; h
   const base = `F1 前向样本积累中 n=${registered} · h5/h10/h20 已回填 ${resolved.h5}/${resolved.h10}/${resolved.h20}`
   return registered < 100 ? `${base} · 满 100 后出首份期望报告` : base
 }
+
+const earlyLabels: Record<string, string> = {
+  early_chan_watch: '缠论力度衰减',
+  early_chan_strengthening: '缠论回撤证据增强',
+  early_elliott_structure_watch: '波浪形成中',
+  early_gann_minor_direction: '江恩短期趋势',
+  early_gann_main_direction: '江恩主趋势',
+}
+
+export function earlyObservationCopy(theory: 'chan'|'elliott'|'gann', report?: TruthReport): string {
+  if (report?.status !== 'verified') return '提前观察仅供研究；当前口径尚无已核验的逐日评价。'
+  const holdout = report.segments?.holdout ?? {}
+  const rows = Object.entries(earlyLabels).filter(([key]) => key.startsWith('early_' + theory + '_'))
+    .flatMap(([key, label]) => {
+      const row = holdout[key + '_h5']
+      if (!row) return []
+      const paired = row.paired_n && row.paired_rate != null && row.baseline != null
+        ? `；同样本动量对照 n=${row.paired_n}，观察 ${(100*row.paired_rate).toFixed(1)}% / 动量 ${(100*row.baseline).toFixed(1)}%` : ''
+      return [`${label} n=${row.n}，5日同向 ${(100*row.rate).toFixed(1)}%${paired}`]
+    })
+  if (!rows.length) return '提前观察的留后样本尚不足，不参与方向确认。'
+  return '留后提前观察（描述性统计）：' + rows.join('；') + '。不参与方向确认。'
+}

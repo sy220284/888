@@ -25,7 +25,7 @@ import {
 import type { PlotSeries } from '@/lib/lightweight-model'
 import type { PlotDrawing } from '@/lib/custom-chart-indicators'
 import { QK } from '@/lib/queryKeys'
-import { forwardLedgerLabel, gannWindowCaveat, governanceDiscriminationCopy } from '@/lib/truthFdr'
+import { earlyObservationCopy, forwardLedgerLabel, gannWindowCaveat, governanceDiscriminationCopy } from '@/lib/truthFdr'
 import { StrictChanEvidence } from './StrictChanEvidence'
 import { ResearchBadge, TheoryStatus } from './TheoryStatus'
 import { TheoryWatch, watchDistances } from './TheoryWatch'
@@ -69,7 +69,7 @@ function ForecastPanel({forecast,tab,joint}:{forecast:TheoryForecast;tab:Tab;joi
   return <section className="space-y-2 rounded-md border border-border/60 p-3 text-xs" aria-label="当前走势条件研判">
     <header className="flex flex-wrap items-center justify-between gap-1"><h3 className="font-medium text-sm">当前走势条件研判</h3>{joint && <span className="text-muted">{status[forecast.agreement.status]??'待证'}</span>}</header>
     <p className="text-muted">观察 {forecast.origin_date} · 截面价 {formatPrice(forecast.origin_close)} · 历史形态与当前候选独立；规则得分未经概率校准。</p>
-    {tab === 'elliott' && forecast.elliott_selection_status && <p>波浪主选 {elliottSelectionStatusName(forecast.elliott_selection_status)}{forecast.elliott_selection_status === 'tied' ? '：同区间多组主选证据打平，系统主动弃权，未指定主选情景。' : forecast.elliott_selection_status === 'unavailable' ? '：当前证据不足以指定主选。' : '。'}</p>}
+    {tab === 'elliott' && forecast.elliott_selection_status && <p>波浪主选 {elliottSelectionStatusName(forecast.elliott_selection_status)}{forecast.elliott_selection_status === 'tied' ? '：同区间多组主选证据打平，系统主动弃权，未指定主选情景。' : forecast.elliott_selection_status === 'unavailable' ? '：当前证据不足以指定主选。' : forecast.elliott_selection_status === 'watch_only' ? '：结构仍在形成，只展示观察情景，暂不投方向票。' : forecast.elliott_selection_status === 'no_valid_projection' ? '：主选的目标或失效条件未通过当前价格检查，不以备选替代。' : '。'}</p>}
     {joint && <dl className="grid grid-cols-3 gap-2">{(Object.keys(tabs) as Tab[]).map(key=><div key={key}><dt className="text-muted">{tabs[key]}</dt><dd>{forecast.selected[key]?forecast.selected[key]!.direction==='up'?'向上':'向下':'证据不足'}</dd></div>)}</dl>}
     {forecast.selected[tab] ? <ForecastRow row={forecast.selected[tab]!}/>
       : tab==='elliott'&&forecast.elliott[0]?.scope==='structure_watch' ? <ForecastRow row={forecast.elliott[0]}/>
@@ -538,6 +538,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
 
   // 检查器「证据」页签：随当前理论页签切换的规则层证据。
   const evidencePane = <div className="space-y-3">
+    <p className="text-xs text-muted">{earlyObservationCopy(tab, truthReport)}</p>
     {tab === 'chan' && <>
       {chan?.early_warning && <p className="text-xs">潜在{chan.early_warning.direction==="up"?"底部":"顶部"} · {chan.early_warning.status==="strengthening"?"回撤证据增强":"力度衰减观察"} · MACD 均值比 {(chan.early_warning.macd_rate_ratio*100).toFixed(0)}% · 失效边界 {formatPrice(chan.early_warning.invalidation)}</p>}
       {chan?.f1?.point_readiness && <p className="text-xs text-muted">
@@ -832,7 +833,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
                 <p className="text-sm font-medium">波浪</p>
                 {data.elliott.length > 0 ? <>
                   <p>主情景 {data.elliott[0].pattern} · {directionName(data.elliott[0].direction)} · {data.elliott[0].status}</p>
-                  {data.forecast?.elliott_selection_status && <p className="text-muted">治理 {elliottSelectionStatusName(data.forecast.elliott_selection_status)}{data.forecast.elliott_selection_status === 'tied' ? '：多组主选并列，暂不指定主选' : data.forecast.elliott_selection_status === 'unavailable' ? '：证据不足' : ''}</p>}
+                  {data.forecast?.elliott_selection_status && <p className="text-muted">治理 {elliottSelectionStatusName(data.forecast.elliott_selection_status)}{data.forecast.elliott_selection_status === 'tied' ? '：多组主选并列，暂不指定主选' : data.forecast.elliott_selection_status === 'unavailable' ? '：证据不足' : data.forecast.elliott_selection_status === 'watch_only' ? '：仅作结构观察，不参与方向判断' : data.forecast.elliott_selection_status === 'no_valid_projection' ? '：当前无有效目标或失效条件不满足' : ''}</p>}
                   {(() => { const count = data.elliott_top_down?.counts.find(c => c.period === options.period)
                     return count?.wave_path
                       ? <p>浪位路径 <span className="font-medium">{count.wave_path}</span> · <TheoryStatus kind={count.wave_path_basis === 'reconciled' ? 'confirmed' : 'pending'}>{wavePathBasisName(count.wave_path_basis ?? 'reconciled')}</TheoryStatus></p>

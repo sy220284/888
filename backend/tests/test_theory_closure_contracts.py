@@ -142,3 +142,8 @@ def test_performance_gate_covers_all_periods_and_batch_even_if_daily_is_fast():
         "cold_market_screen": {"met": False},
     }
     assert production_performance_failures(report) == ["cold_all_periods_median", "cold_market_screen"]
+    report["cold_day_query_median"]["met"] = False
+    report["next_bar_day_query_median"]["met"] = False
+    assert production_performance_failures(report) == [
+        "cold_day_query_median", "next_bar_day_query_median",
+        "cold_all_periods_median", "cold_market_screen"]

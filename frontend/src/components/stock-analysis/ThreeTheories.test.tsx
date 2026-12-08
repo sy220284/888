@@ -453,3 +453,26 @@ it('draws the selected wider wave range without giving it a prediction', async (
     host.remove()
   }
 })
+
+it.each([
+  ['watch_only', '仅作结构观察，不参与方向判断', '结构仍在形成，只展示观察情景，暂不投方向票。'],
+  ['no_valid_projection', '当前无有效目标或失效条件不满足', '主选的目标或失效条件未通过当前价格检查，不以备选替代。'],
+] as const)('explains withheld Elliott primary %s', async (status, summary, detail) => {
+  const expanded: TheoryResult = {...response, forecast: {version: 'forward-evidence-v1', status: 'available',
+    observed_at: date, origin_date: date, origin_close: 11, period: 'day', chan: [], elliott: [], gann: [],
+    gann_geometry: [], gann_time: [], elliott_selection_status: status,
+    selected: {chan: null, elliott: null, gann: null}, agreement: {directions: {}, status: 'insufficient'}}}
+  fetchTheories.mockResolvedValue(expanded)
+  const client = new QueryClient()
+  client.setQueryData(QK.stockTheories('600000.SH', {period: 'day', section: 'elliott', detail_only: true}), expanded)
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><ThreeTheories symbol="600000.SH"/></QueryClientProvider>))
+    await vi.waitFor(() => expect(host.textContent).toContain(summary))
+    const button = [...host.querySelectorAll('button')].find(el => el.textContent === '波浪理论')!
+    await act(async () => button.click())
+    expect(host.textContent).toContain(detail)
+    expect(host.textContent).not.toContain('治理主选已定')
+  } finally { await act(async () => root.unmount()); client.clear(); host.remove() }
+})

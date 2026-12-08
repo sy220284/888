@@ -45,6 +45,7 @@ from app.services.theory_paired_evidence import evidence_pairs, summarize_eviden
 from app.services.theory_truth_metrics import (
     HORIZONS,
     evaluate_chan_points,
+    evaluate_early_observations,
     evaluate_elliott_ranks,
     evaluate_gann_time_windows,
     forward_excursion,
@@ -247,6 +248,8 @@ def main():
             symbol_evaluated = True
             evaluate_chan_points(payload, all_bars, metrics[segment], seen,
                                  samples[segment], after=args.split if segment == "holdout" else None)
+            evaluate_early_observations(payload, all_bars, metrics[segment], seen, samples[segment],
+                                        after=args.split if segment == "holdout" else None)
             scenarios = wave_scenarios([{**b} for b in payload["bars"]], period="day")
             evaluate_elliott_ranks(scenarios, future, metrics[segment], seen)
             records, personalities = {}, {}

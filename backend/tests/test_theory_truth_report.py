@@ -47,3 +47,21 @@ def test_publication_is_atomic_and_rejected_report_never_replaces_good(tmp_path,
     with pytest.raises(ValueError, match="仅可发布"):
         publish(source, dest)
     assert (dest / "theory-truth-report.json").read_bytes() == original
+
+
+def test_current_report_exposes_early_observations_and_matched_denominator(tmp_path, monkeypatch):
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    monkeypatch.setattr(svc, "code_version", lambda: "current")
+    row = report()
+    path = tmp_path / "theory-truth-report.json"
+    row["segments"]["holdout"]["rates"]["early_chan_watch"] = {
+        "h5_n": 10, "h5_hit": 6, "h5_paired_n": 8,
+        "h5_paired_signal_hit": 5, "h5_paired_momentum_hit": 3,
+    }
+    path.write_text(json.dumps(row))
+    assert svc.current_report(repo)["segments"]["holdout"]["early_chan_watch_h5"] == {
+        "n": 10, "rate": .6, "paired_n": 8, "paired_rate": .625, "baseline": .375,
+    }
+    row["segments"]["holdout"]["rates"]["early_chan_watch"]["h5_paired_n"] = 11
+    path.write_text(json.dumps(row))
+    assert svc.current_report(repo) == {"status": "unavailable"}
