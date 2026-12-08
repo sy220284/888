@@ -476,3 +476,24 @@ it.each([
     expect(host.textContent).not.toContain('治理主选已定')
   } finally { await act(async () => root.unmount()); client.clear(); host.remove() }
 })
+
+it('shows a review-only wave without marking it as a primary count', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  fetchLedger.mockResolvedValue(null)
+  const expanded: TheoryResult = { ...response, elliott: [{
+    ...response.elliott[0], pattern: '顺势平台', status: '仅供复核',
+    targets: [], active_leg: null, invalidation: null,
+  }] }
+  fetchTheories.mockResolvedValue(expanded)
+  const client = new QueryClient()
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><ThreeTheories symbol="600000.SH" /></QueryClientProvider>))
+    await act(async () => [...host.querySelectorAll('button')].find(el => el.textContent === '波浪理论')!.click())
+    await vi.waitFor(() => expect(host.textContent).toContain('顺势平台'))
+    expect(host.textContent).not.toContain('主情景 顺势平台')
+    expect(host.textContent).not.toContain('排序首选顺势平台')
+    expect(host.textContent).toContain('不参与主浪选择')
+  } finally { await act(async () => root.unmount()); client.clear(); host.remove() }
+})

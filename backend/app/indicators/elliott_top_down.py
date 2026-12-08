@@ -64,6 +64,8 @@ def constrain_candidates(context: dict, candidates: list[dict]) -> tuple[list[di
     width = context["window_high"] - context["window_low"]
     tolerance = width * .15
     for index, candidate in enumerate(candidates):
+        if candidate.get("status") == "仅供复核":
+            continue
         points = candidate["points"]
         if len(points) < 2 or points[-1]["date"] < context["earliest_start"]:
             continue
@@ -111,20 +113,21 @@ def top_down_analysis(period_counts: dict[str, list[dict]]) -> dict:
     counts, links = [], []
     for period in ("month", "week", "day"):
         candidates = period_counts[period]
+        eligible = [i for i, c in enumerate(candidates) if c.get("status") != "仅供复核"]
+        fallback = eligible[0] if eligible else None
         ranked = []
         if parent is not None:
             ranked, verdict, reason = constrain_candidates(parent, candidates)
             links.append({"parent": parent_period, "child": period, "verdict": verdict, "reason": reason,
                           "context": parent, "survivors": len(ranked)})
-            index = ranked[0]["index"] if ranked else (0 if candidates else None)
+            index = ranked[0]["index"] if ranked else fallback
         else:
             # Completed counts have no forward target in 888. Prefer the
             # highest-ranked developing count that supplies a real context.
-            index = next((i for i, c in enumerate(candidates) if derive_context(c, period) is not None),
-                         0 if candidates else None)
+            index = next((i for i in eligible if derive_context(candidates[i], period) is not None), fallback)
         selection_status = None
         if index is not None and candidates[index].get("forecast_direction"):
-            ordered = [row["index"] for row in ranked] if ranked else list(range(len(candidates)))
+            ordered = [row["index"] for row in ranked] if ranked else eligible
             # A local context may restart after a contradiction, but no
             # candidate rejected by an existing parent may win its group.
             ordered = [i for i in ordered if candidates[i].get("forecast_direction")]

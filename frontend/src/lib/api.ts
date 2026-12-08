@@ -579,6 +579,7 @@ export interface TheoryResult {
   elliott_coarse_search?: { candidate_count: number; displayed: number; scope: string; lanes: { radius: number; pivots: number; examined: number; pivot_window_limited: boolean; exhausted: boolean }[] } | null
   elliott: {
     recognition_scope?: "coarse_geometry_only"; skipped_pivots?: number
+    discovery_basis?: "nested_counter_swing"
     radius_stability?: {status:"stable"|"param_sensitive"|"untested"; neighbors: Record<string,string>; scope:string}
     pattern: string; direction: string; status: string; as_of: string
     span: { bars: number; pivot_radius: number }; points: TheoryPoint[]

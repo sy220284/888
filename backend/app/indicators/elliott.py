@@ -117,9 +117,11 @@ class Shape:
     labels: tuple[str, ...]
     invalidation: float | None = None
     developing: bool = False
+    review_only: bool = False
 
 
-def _shape(points: Sequence[Pivot], bars: Sequence[dict] | None = None) -> list[Shape]:
+def _shape(points: Sequence[Pivot], bars: Sequence[dict] | None = None, *,
+           include_review: bool = False) -> list[Shape]:
     """Enumerate display candidates under the recursive parser's price rules."""
     if len(points) < 3 or any(a.high == b.high for a, b in pairwise(points)):
         return []
@@ -150,9 +152,18 @@ def _shape(points: Sequence[Pivot], bars: Sequence[dict] | None = None) -> list[
                 prepared = geometry_inputs(prices, [p.index for p in points])
         return geometry_prepared(kind, prepared)
 
+    def retracement_holds(leg, boundary):
+        left, right = points[leg - 1:leg + 1]
+        if right.price * direction <= boundary:
+            return False
+        if bars is None or right.index - left.index <= 1:
+            return True
+        lo, hi = price_axis(bars).interval(left.index + 1, right.index - 1)
+        return (lo if direction == 1 else -hi) > boundary
+
     labels = ("0", "1", "2", "3", "4", "5")
     if len(points) == 3:
-        return [Shape("推动浪进行中", labels[:3], prices[0], True)] if c > a else []
+        return [Shape("推动浪进行中", labels[:3], prices[0], True)] if retracement_holds(2, a) else []
     d = tail[0]
     if len(points) == 4:
         shapes = []
@@ -162,11 +173,15 @@ def _shape(points: Sequence[Pivot], bars: Sequence[dict] | None = None) -> list[
         name = {"expanded": "扩张平台", "regular": "普通平台"}.get(flat.get("subtype"))
         if flat["status"] == "geometry_pass" and name:
             shapes.append(Shape(name, ("0", "A", "B", "C")))
-        if c > a and d > b:
+        if include_review and flat["status"] == "review_only" and flat["subtype"] == "running":
+            shapes.append(Shape("顺势平台", ("0", "A", "B", "C"), review_only=True))
+        if d > b and retracement_holds(2, a):
             shapes.append(Shape("推动浪进行中", labels[:4], prices[0], True))
         return shapes
     if len(points) == 5:
-        return [Shape("推动浪进行中", labels[:5], prices[1], True)] if c > a and d > b and tail[1] > b else []
+        if d > b and retracement_holds(2, a) and retracement_holds(4, max(b, c)):
+            return [Shape("推动浪进行中", labels[:5], prices[1], True)]
+        return []
     shapes = []
     impulse = check("I")
     if impulse["status"] == "geometry_pass":
@@ -452,7 +467,8 @@ def _record(points: Sequence[Pivot], shape: Shape, bars: Sequence[dict], radius:
     confirmation = max(p.confirmed_at for p in points)
     score = 2 * end / len(bars) + magnitude / scale + (0 if shape.developing else 0.25)
     return {
-        "pattern": shape.name, "radius": radius, "status": "形成中" if shape.developing else "价格形态候选",
+        "pattern": shape.name, "radius": radius,
+        "status": "仅供复核" if shape.review_only else "形成中" if shape.developing else "价格形态候选",
         "span": {"bars": end - start, "pivot_radius": radius},
         "direction": "上行" if points[1].high else "下行",
         "as_of": bars[confirmation]["date"], "score": round(score, 6),
@@ -659,6 +675,23 @@ def _connector_evidence(record, bars, budget, cache, fine_query):
     return rows
 
 
+def _coarsened_completed_paths(pivots, end, count, axis):
+    """Recover one nested counter-swing without hiding a real range breakout.
+
+    Discovery only: subsequent grammar/child proof is unchanged. A missing
+    lower-degree reversal can be subsumed by the enclosing parent leg only
+    when the complete OHLC interval stays between that leg's visible extrema.
+    """
+    if end < count + 2:
+        return
+    window = pivots[end - count - 2:end]
+    for i in range(1, count):
+        left, right = window[i - 1], window[i + 2]
+        low, high = axis.interval(left.index + 1, right.index - 1)
+        if min(left.price, right.price) <= low <= high <= max(left.price, right.price):
+            yield (*window[:i], *window[i + 2:])
+
+
 def wave_geometry_seed(bars):
     """Only closed-axis geometry; reusable when the later suffix changes."""
     scenarios = []
@@ -673,13 +706,24 @@ def wave_geometry_seed(bars):
                     continue
                 points = pivots[end - count:end]
                 # Developing counts represent the current end of this swing scale.
-                shapes = _shape(points, bars) if count <= 6 else [_correction_chain(points, bars)]
+                shapes = (_shape(points, bars, include_review=True) if count <= 6
+                          else [_correction_chain(points, bars)])
                 for shape in shapes:
                     if shape is None or (shape.developing and end != len(pivots)):
                         continue
                     record = _record(points, shape, bars, radius)
                     if record:
                         scenarios.append(record)
+            # Limit the alternate discovery lane to the latest three
+            # confirmed endpoints; full recursive proof has its own budget.
+            if end > len(pivots) - 3:
+                for count in (4, 6):
+                    for alternate in _coarsened_completed_paths(pivots, end, count, lattice.axis):
+                        for shape in _shape(alternate, bars, include_review=True):
+                            if not shape.developing:
+                                record = _record(alternate, shape, bars, radius)
+                                record["discovery_basis"] = "nested_counter_swing"
+                                scenarios.append(record)
             if end == len(pivots) and end >= 3:
                 # A/B only. Distinguish a feasible zigzag and a potential flat.
                 start, a, b = pivots[end - 3:end]
@@ -733,7 +777,9 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
     observed_axis = projection_axis(bars, post_bars)
     indexes = observed_axis[0]
     # Only expand the bounded set eligible for display; keep alternate hypotheses inspectable.
-    recognition_keys = list(unique)[:24]
+    review_keys = [key for key, row in unique.items() if row["status"] == "仅供复核"][:1]
+    recognition_keys = [key for key, row in unique.items() if row["status"] != "仅供复核"][:24]
+    recognition_keys += review_keys
     # Independently admit active hypotheses before the historical display cap.
     # A fixed per-(leg,scale) quota avoids one family monopolizing the pool.
     active_records = {}
@@ -864,11 +910,17 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
                 "state": "unknown" if None in (v1, v3, v5) else
                          "pass" if v3 > v1 and v3 > v5 else "fail",
                 "basis": "framework_volume_personality"}
-        governance = govern_scenarios(candidates, personalities)
-    historical = sorted(recognition, key=lambda record: (
-        record["status"] != "价格结构与直接细分符合",
-        -(record["score"] + record["guidelines"].get("score", 0) * .5), record["radius"],
-    ))[:12]
+        governance = govern_scenarios(
+            [record for record in candidates if record["status"] != "仅供复核"], personalities,
+        )
+    historical = sorted(
+        (record for record in recognition if record["status"] != "仅供复核"),
+        key=lambda record: (
+            record["status"] != "价格结构与直接细分符合",
+            -(record["score"] + record["guidelines"].get("score", 0) * .5), record["radius"],
+        ),
+    )[:12 - len(review_keys)]
+    historical.extend(unique[key] for key in review_keys)
     active=[]
     for key, projected in active_records.items():
         enriched=unique[key]

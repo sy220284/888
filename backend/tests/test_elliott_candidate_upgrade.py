@@ -1,0 +1,106 @@
+"""Independent geometric expectations for the public Elliott candidate list."""
+from datetime import date, timedelta
+
+import pytest
+
+from app.indicators.elliott import Pivot, _shape, wave_scenarios
+
+
+def _bars(prices):
+    return [
+        {"date": (date(2025, 1, 1) + timedelta(days=i)).isoformat(),
+         "open": float(price), "close": float(price), "high": float(price) + .01,
+         "low": float(price) - .01, "volume": 100.}
+        for i, price in enumerate(prices)
+    ]
+
+
+def _connected_bars(levels):
+    prices = []
+    for start, end in zip(levels, levels[1:], strict=False):
+        prices.extend(start + (end - start) * i / 5 for i in range(5))
+    return _bars([*prices, levels[-1]])
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_recovers_impulse_containing_one_internal_counter_swing(sign):
+    # The 128→125 counter-swing lives inside wave 3 at this parent degree.
+    levels = [110, 100, 120, 112, 128, 125, 154, 136, 160, 150]
+    bars = _connected_bars([200 + sign * (p - 100) for p in levels])
+    expected = [bars[i * 5]["date"] for i in (1, 2, 3, 6, 7, 8)]
+
+    def matches(rows):
+        return [row for row in rows if row["pattern"] == "五浪推动"
+                and [p["date"] for p in row["points"]] == expected]
+
+    assert not matches(wave_scenarios(bars[:42], selection_only=True)["recognition"])
+    result = wave_scenarios(bars, selection_only=True)
+    found = matches(result["recognition"])
+    assert found
+    assert found[0]["discovery_basis"] == "nested_counter_swing"
+    assert found[0]["as_of"] == max(p["confirmed_at"] for p in found[0]["points"])
+    assert found[0]["as_of"] > expected[-1]
+    assert found[0]["status"] != "价格结构与直接细分符合"
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_developing_wave_four_must_respect_wave_one_wick_not_only_endpoint(sign):
+    bars = _bars([200 + sign * (p - 100) for p in (100, 120, 115, 110, 140, 119, 130)])
+    nodes = [Pivot(i, bars[i]["high" if top else "low"], top, i)
+             for step, i in enumerate((0, 1, 3, 4, 6))
+             for top in [bool(step % 2) == (sign == 1)]]
+    assert not _shape(nodes, bars)
+
+
+def test_running_flat_is_visible_for_review_without_becoming_a_confirmed_pattern():
+    bars = _connected_bars([110, 100, 130, 95, 121, 113])
+    dates = [bars[5 * i]["date"] for i in (1, 2, 3, 4)]
+    for selection_only in (True, False):
+        evidence = wave_scenarios(bars, selection_only=selection_only)
+        assert any(row["pattern"] == "顺势平台" and row["status"] == "仅供复核"
+                   and [p["date"] for p in row["points"]] == dates
+                   for row in evidence["recognition"])
+        assert all(row["pattern"] != "顺势平台" for row in evidence["active"])
+
+
+def test_review_only_cannot_be_the_top_down_count():
+    from app.indicators.elliott_top_down import top_down_analysis
+
+    bars = _connected_bars([110, 100, 130, 95, 121, 113])
+    optional = next(row for row in wave_scenarios(bars)["recognition"] if row["pattern"] == "顺势平台")
+    proof = top_down_analysis({"day": [optional], "week": [], "month": []})
+    assert proof["counts"][-1]["candidate_index"] is None
+    assert proof["counts"][-1]["status"] == "证据不足"
+
+
+def test_nested_swing_cannot_hide_an_intervening_wick_outside_parent_leg():
+    from app.indicators.elliott import _coarsened_completed_paths, confirmed_pivots
+    from app.indicators.theory_compute import price_axis
+
+    bars = _connected_bars([110, 100, 120, 112, 128, 125, 154, 136, 160, 150])
+    pivots = confirmed_pivots(bars, 2)
+    endpoints = (5, 10, 15, 30, 35, 40)
+    assert endpoints in {tuple(p.index for p in path) for path in
+                         _coarsened_completed_paths(pivots, len(pivots), 6, price_axis(bars))}
+    # The discovery lane must still inspect every observed OHLC bar even when
+    # its input scale does not expose a wick as a separate pivot.
+    bad_bars = [{**bar, "low": 111.0} if i == 23 else bar for i, bar in enumerate(bars)]
+    assert endpoints not in {tuple(p.index for p in path) for path in
+                             _coarsened_completed_paths(pivots, len(pivots), 6, price_axis(bad_bars))}
+
+
+def test_frozen_beijing_daily_zigzag_is_visible_with_exact_endpoints():
+    import json
+    from pathlib import Path
+
+    fixture = Path(__file__).parent / "fixtures/theory_manual/ai_market_review.json"
+    frozen = json.loads(fixture.read_text())
+    chart_id = "430047.BJ:day:2025-09-30"
+    row = next(row for row in frozen["reviews"] if row["case_id"] == chart_id + ":elliott")
+    bars = frozen["charts"][chart_id]["bars"]
+    dates = [p["date"] for p in row["endpoints"]]
+    found = next(item for item in wave_scenarios(bars, period="day")["recognition"]
+                 if item["pattern"] == "锯齿调整" and [p["date"] for p in item["points"]] == dates)
+    assert found["discovery_basis"] == "nested_counter_swing"
+    assert dates[-1] < found["as_of"] <= bars[-1]["date"]
+    assert not found["targets"]

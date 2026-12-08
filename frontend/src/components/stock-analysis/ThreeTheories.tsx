@@ -320,6 +320,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
     }
   }, [data, rangeGroup, rangeVariant])
   const wave = rangeWave ?? waves[scenario]
+  const primaryWave = data?.elliott.find(item => item.status !== '仅供复核')
   const gann = data?.gann
   const chan = data?.chan
   const currentMovements = data?.overview?.f1_count ?? chan?.f1?.levels[0]?.movements.length ?? 0
@@ -386,7 +387,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
       }
     }
     if ((tab === 'elliott' || extraLayers.includes('elliott')) && data && wave) {
-      series.push(line('waves', wave.points, '#a78bfa', !wave.recognition_scope && wave.status !== '形成中' && wave.points.every(point => point.confirmed_at) ? 0 : 2, intraday))
+      series.push(line('waves', wave.points, '#a78bfa', !wave.recognition_scope && wave.status !== '形成中' && wave.status !== '仅供复核' && wave.points.every(point => point.confirmed_at) ? 0 : 2, intraday))
       // 备选情景以灰色虚线幽灵线同图呈现，分歧落在哪一浪一眼可见。
       waves.forEach((item, i) => {
         if (i !== scenario && !item.recognition_scope && item.points.length > 1) series.push(line(`wave-alt-${i}`, item.points, '#71717a', 2, intraday))
@@ -831,14 +832,14 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
               </div>
               <div className="space-y-1 rounded-md border border-border/60 p-3 text-xs">
                 <p className="text-sm font-medium">波浪</p>
-                {data.elliott.length > 0 ? <>
-                  <p>主情景 {data.elliott[0].pattern} · {directionName(data.elliott[0].direction)} · {data.elliott[0].status}</p>
+                {primaryWave ? <>
+                  <p>主情景 {primaryWave.pattern} · {directionName(primaryWave.direction)} · {primaryWave.status}</p>
                   {data.forecast?.elliott_selection_status && <p className="text-muted">治理 {elliottSelectionStatusName(data.forecast.elliott_selection_status)}{data.forecast.elliott_selection_status === 'tied' ? '：多组主选并列，暂不指定主选' : data.forecast.elliott_selection_status === 'unavailable' ? '：证据不足' : data.forecast.elliott_selection_status === 'watch_only' ? '：仅作结构观察，不参与方向判断' : data.forecast.elliott_selection_status === 'no_valid_projection' ? '：当前无有效目标或失效条件不满足' : ''}</p>}
                   {(() => { const count = data.elliott_top_down?.counts.find(c => c.period === options.period)
                     return count?.wave_path
                       ? <p>浪位路径 <span className="font-medium">{count.wave_path}</span> · <TheoryStatus kind={count.wave_path_basis === 'reconciled' ? 'confirmed' : 'pending'}>{wavePathBasisName(count.wave_path_basis ?? 'reconciled')}</TheoryStatus></p>
                       : <p className="text-muted">浪位路径 —（无父结构，不显示）</p> })()}
-                  <p className="text-muted">失效位 {formatPrice(data.elliott[0].invalidation)}</p>
+                  <p className="text-muted">失效位 {formatPrice(primaryWave.invalidation)}</p>
                   {data.elliott_governance && (() => {
                     const groups = data.elliott_governance!.groups
                     const primaries = groups.map(g => g.primary?.pattern).filter((p): p is string => !!p)
@@ -852,7 +853,8 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
                     return <p className="text-muted">盯盘 最近目标 {formatPrice(distance.target)} · 失效 {formatPrice(row.invalidation)}{distance.remaining != null && distance.adverse != null ? ` · 距目标 ${formatPrice(distance.remaining)} / 距失效 ${formatPrice(distance.adverse)}` : ''}</p>
                   })()}
                   {(data.elliott_subdivision_search?.[data.period]?.exhausted || data.elliott_search_budget?.exhausted) && <p className="text-warning">部分细分搜索触及上限，未找到 ≠ 不存在（见检查器溯源）</p>}
-                </> : <p className="text-muted">{adjacentStatus === 'exact_month_week_day' ? adjacentStatusName(adjacentStatus)
+                </> : <p className="text-muted">{data.elliott.some(item => item.status === '仅供复核') ? '仅有复核候选，暂无主情景'
+                  : adjacentStatus === 'exact_month_week_day' ? adjacentStatusName(adjacentStatus)
                   : crossStatus ? crossPeriodStatusName(crossStatus)
                     : data.overview ? `${data.overview.elliott_count} 套候选数浪（摘要）` : '当前样本没有通过规则的候选浪型'}</p>}
               </div>
@@ -1097,12 +1099,13 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
               <div className="flex flex-wrap gap-2" aria-label="浪型方案">
                 {waves.map((item, i) => <button key={i} type="button" aria-pressed={!rangeWave && i === scenario} onClick={() => setScenario(i)}
                   className={`space-y-0.5 rounded-md border p-2.5 text-left text-xs ${!rangeWave && i === scenario ? 'border-violet-400/60 bg-violet-400/10' : 'border-border/60 text-muted'}`}>
-                  <span className="block font-medium text-foreground">{item.recognition_scope ? (item.skipped_pivots ? '跨小拐点备选' : '细粒度备选') : i === 0 ? '排序首选' : `备选 ${i}`}</span>
+                  <span className="block font-medium text-foreground">{item.status === '仅供复核' ? '复核候选' : item.recognition_scope ? (item.skipped_pivots ? '跨小拐点备选' : '细粒度备选') : i === 0 ? '排序首选' : `备选 ${i}`}</span>
                   <span className="block">{item.pattern}</span>
                   <span className="block">{directionName(item.direction)} · {item.status}{item.guidelines?.score != null ? ` · 排序分 ${(item.guidelines.score * 100).toFixed(1)}（非概率）` : ''}</span>
                 </button>)}
               </div>
-              <p className="text-xs text-muted">{wave.recognition_scope ? (wave.skipped_pivots ? `已核对跨过的 ${wave.skipped_pivots} 个小拐点及其间 K 线，只画形态，子浪待确认。` : "已核对相邻确认拐点及其间 K 线，只画形态，子浪待确认。") : "排序首选紫色实线，备选情景灰色虚线同图对照；组内治理见证据页。"}</p>
+              <p className="text-xs text-muted">{wave.status === '仅供复核' ? '仅展示价格形态，不参与主浪选择或目标推演。' : wave.recognition_scope ? (wave.skipped_pivots ? `已核对跨过的 ${wave.skipped_pivots} 个小拐点及其间 K 线，只画形态，子浪待确认。` : "已核对相邻确认拐点及其间 K 线，只画形态，子浪待确认。") : "排序首选紫色实线，备选情景灰色虚线同图对照；组内治理见证据页。"}</p>
+              {wave.discovery_basis === 'nested_counter_swing' && <p className="text-xs text-muted">跨过一对内部拐点；已核对区间全部高低价，子浪证据另列。</p>}
               {wave.radius_stability && <p className="text-xs text-muted">相邻拐点尺度 · {
                 wave.radius_stability.status==='stable'?'端点一致':
                 wave.radius_stability.status==='param_sensitive'?'对尺度敏感':'等待确认或搜索未测完'}</p>}
