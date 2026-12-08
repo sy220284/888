@@ -9,6 +9,29 @@ def _identity(candidate):
     return sha256(json.dumps(shape, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
+def _target_touches(row, bars, invalidation, cutoff, recorded):
+    """Grade only targets in the previous snapshot; OHLC has no intrabar sequence."""
+    direction = row["direction"]
+    key = row["scenario_id"]
+    pending = sorted({target for target in row["targets"] if (key, target) not in recorded},
+                     reverse=direction == "down")
+    for observed in bars:
+        if not pending:
+            return
+        day = str(observed["date"])
+        stopped = observed is invalidation
+        touched = [target for target in pending if
+                   (observed["high"] >= target if direction == "up" else observed["low"] <= target)]
+        for target in touched:
+            pending.remove(target)
+            recorded.add((key, target))
+            yield {"scenario_id": key, "role": row["role"], "target": target,
+                   "touched_at": day, "known_at": cutoff,
+                   "status": "same_bar_order_unknown" if stopped else "target_touched"}
+        if stopped:
+            return
+
+
 def observe_wave_lifecycle(payload, previous=None, *, observation_bars=None):
     forecast = payload.get("forecast") or {}
     cutoff = payload["cutoff"]
@@ -62,6 +85,9 @@ def observe_wave_lifecycle(payload, previous=None, *, observation_bars=None):
         events.append({"scenario_id": key, "status": status, "previous_role": old["role"] if old else None,
                        "role": row["role"]})
     archived = list(previous.get("invalidated", ())) if previous else []
+    target_history = list(previous.get("targets_observed", ())) if previous else []
+    recorded_targets = {(row["scenario_id"], row["target"]) for row in target_history}
+    target_events = []
     event_index = {event["scenario_id"]: i for i, event in enumerate(events)}
     for key, old in before.items():
         if key not in current:
@@ -87,6 +113,7 @@ def observe_wave_lifecycle(payload, previous=None, *, observation_bars=None):
         limit = old["invalidation"]
         hit = next((row for row in subsequent
                     if (row["low"] <= limit if old["direction"] == "up" else row["high"] >= limit)), None)
+        target_events.extend(_target_touches(old, subsequent, hit, cutoff, recorded_targets))
         if hit is None:
             continue
         reason = "observed_bar_breached_invalidation"
@@ -112,10 +139,11 @@ def observe_wave_lifecycle(payload, previous=None, *, observation_bars=None):
         else:
             tracked.pop(key, None)
     last = max(stamp, default=None)
-    return {"version": "wave-observation-ledger-v3", "cutoff": cutoff,
+    return {"version": "wave-observation-ledger-v4", "cutoff": cutoff,
             "previous_cutoff": previous["cutoff"] if previous else None,
             "scope": "observed_scenarios_and_verified_interval_breaches",
             "scenarios": list(current.values()), "events": events, "first_observations": seen,
             "invalidated": archived, "tracking": tracked,
+            "target_events": target_events, "targets_observed": [*target_history, *target_events],
             "observation_prices": stamp or (previous or {}).get("observation_prices", {}),
             "last_bar": [last, stamp[last]] if last is not None else preceding}

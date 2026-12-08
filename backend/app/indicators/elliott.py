@@ -724,27 +724,37 @@ def wave_geometry_seed(bars):
                                 record["discovery_basis"] = "nested_counter_swing"
                                 scenarios.append(record)
             if end == len(pivots) and end >= 3:
-                # A/B only. Distinguish a feasible zigzag and a potential flat.
+                # An A/B prefix cannot infer the internal type of A. At a
+                # deep B that stops short of A's origin, both families are
+                # viable under their hard rules. Let governance resolve the
+                # competing counts or explicitly abstain.
                 start, a, b = pivots[end - 3:end]
-                length = abs(a.price - start.price)
-                if length and (a.price > start.price) != (b.price > a.price):
-                    label = ("平台 C 浪候选" if flat_b_deep_enough(start.price,a.price,b.price)
-                             else "锯齿 C 浪候选")
+                sign = 1 if a.high else -1
+                if not (leg_envelope_holds(start, a, lattice.axis)
+                        and leg_envelope_holds(a, b, lattice.axis)):
+                    continue
+                after_b = bars[b.index + 1:]
+                invalidated = any(bar["low"] <= b.price if sign > 0 else bar["high"] >= b.price
+                                  for bar in after_b)
+                if invalidated:
+                    continue
+                families = []
+                if sign * (b.price - start.price) > 0:
+                    families.append("锯齿 C 浪候选")
+                if flat_b_deep_enough(start.price, a.price, b.price):
+                    families.append("平台 C 浪候选")
+                if not families:
+                    continue
+                projected = calculate(start.price, a.price, "projection", (0.618, 1., 1.618),
+                                      b.price, "up" if sign > 0 else "down")
+                for label in families:
                     shape = Shape(label, ("0", "A", "B"), None, True)
                     record = _record((start, a, b), shape, bars, radius)
                     if record:
-                        sign = 1 if a.high else -1
-                        after_b = bars[b.index + 1:]
-                        invalidated = any(
-                            bar["high"] > b.price if sign < 0 else bar["low"] < b.price for bar in after_b
-                        )
-                        if not invalidated:
-                            record["invalidation"] = b.price
-                            record["active_leg"] = "C"
-                            projected = calculate(start.price, a.price, "projection", (0.618, 1., 1.618),
-                                                  b.price, "up" if sign > 0 else "down")
-                            record["targets"] = [item for item in projected["values"] if item["price"] > 0]
-                            scenarios.append(record)
+                        record["invalidation"] = b.price
+                        record["active_leg"] = "C"
+                        record["targets"] = [value for value in projected["values"] if value["price"] > 0]
+                        scenarios.append(record)
     unique: dict[tuple, dict] = {}
     for record in sorted(scenarios, key=lambda item: (-item["score"], item["radius"])):
         key = (record["pattern"], tuple(point["date"] for point in record["points"]))
@@ -790,7 +800,8 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
         candidate = active_projection(record, bars, post_bars, observed_axis=observed_axis)
         if candidate is None:
             continue
-        family = (candidate["active_leg"], candidate["radius"])
+        family = (candidate["active_leg"], candidate["radius"],
+                  candidate["pattern"] if candidate["active_leg"] == "C" else None)
         if quota.get(family,0)>=3:
             continue
         quota[family]=quota.get(family,0)+1

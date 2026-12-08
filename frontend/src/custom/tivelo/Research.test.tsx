@@ -1071,3 +1071,16 @@ test('legacy theory reports stay readable but cannot publish obsolete timing evi
   expect(host.textContent).toContain('重新运行研究后才能发布策略字段')
   expect(host.textContent).not.toContain('发布到数据引擎')
 })
+
+test('distinguishes verified wave target touches from unknown same-bar ordering', async () => {
+  await render(<Report report={{...report('theory','research.report'),
+    execution:{kind:'theory_scan',identity:'wave-review',path:'output'},
+    summary:{kind:'theory_scan',rows:[
+      {period:'day',symbol:'600000.SH',wave_lifecycle:{target_events:{target_touched:2,same_bar_order_unknown:1}}},
+      {period:'week',symbol:'000001.SH'},
+    ]},
+  }} />)
+  expect(host.textContent).toContain('目标触及 2 项')
+  expect(host.textContent).toContain('目标与失效同根，先后不明 1 项')
+  expect(host.textContent).not.toContain('目标触及 3 项')
+})

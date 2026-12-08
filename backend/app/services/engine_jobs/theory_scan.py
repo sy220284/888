@@ -227,6 +227,8 @@ def execute_theory_scan(store,locked,directory,observer):
                              "evidence":path,"sha256":files[-1].sha256,"strategy_evidence_eligible":not reasons,
                              "wave_lifecycle":{"main":next((r["scenario_id"] for r in wave["scenarios"] if r["role"]=="main"),None),
                                                "alternatives":sum(r["role"]=="alternative" for r in wave["scenarios"]),
+                                               "target_events": {status: sum(e["status"] == status for e in wave["target_events"])
+                                                                 for status in ("target_touched", "same_bar_order_unknown")},
                                                "events":{status:sum(e["status"]==status for e in wave["events"])
                                                          for status in sorted({e["status"] for e in wave["events"]})}}})
                 count+=1

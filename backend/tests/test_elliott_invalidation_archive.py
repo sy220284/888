@@ -113,3 +113,47 @@ def test_unchanged_last_daily_bar_does_not_hide_an_earlier_revision():
         bar("2025-01-06", 103, 110), daily[-1], bar("2025-01-08", 99, 110)])
     assert later["invalidated"] == []
     assert later["events"][0]["status"] == "invalidation_coverage_unverified"
+
+
+def test_targets_use_previous_observation_and_archive_first_touch_once():
+    wave = item("推动")
+    wave["targets"] = [130.0, 140.0]
+    first = observe_wave_lifecycle(case("2025-01-06", [wave]), observed_range=(101, 135))
+    later = production_observe({**case("2025-01-09", []), "bars": [
+        bar("2025-01-06", 101, 135), bar("2025-01-07", 105, 130),
+        bar("2025-01-08", 99, 145), bar("2025-01-09", 102, 155)]}, first)
+    assert not first["target_events"]
+    assert [(r["target"], r["touched_at"], r["known_at"], r["status"]) for r in later["target_events"]] == [
+        (130.0, "2025-01-07", "2025-01-09", "target_touched"),
+        (140.0, "2025-01-08", "2025-01-09", "same_bar_order_unknown"),
+    ]
+    assert later["invalidated"][0]["invalidated_at"] == "2025-01-08"
+    again = observe_wave_lifecycle(case("2025-01-10", []), later, observed_range=(105, 160))
+    assert not again["target_events"]
+    assert again["targets_observed"] == later["target_events"]
+
+
+def test_target_after_invalidation_or_across_missing_axis_is_not_counted():
+    wave = item("下跌", 120.0, "down")
+    wave["targets"] = [90.0]
+    first = observe_wave_lifecycle(case("2025-01-06", [wave]), observed_range=(100, 115))
+    broken = production_observe({**case("2025-01-09", []), "bars": [
+        bar("2025-01-06", 100, 115), bar("2025-01-07", 100, 120),
+        bar("2025-01-08", 88, 115)]}, first)
+    gap = production_observe({**case("2025-01-09", []), "bars": [
+        bar("2025-01-08", 88, 115)]}, first)
+    assert broken["invalidated"] and not broken["target_events"]
+    assert gap["events"][0]["status"] == "invalidation_coverage_unverified"
+    assert not gap["target_events"]
+
+
+def test_target_admitted_later_is_never_backdated_or_double_counted():
+    wave = item("推动")
+    first = observe_wave_lifecycle(case("2025-01-06", [wave]))
+    supplemented = {**wave, "targets": [130.0, 140.0]}
+    second = observe_wave_lifecycle(case("2025-01-07", [supplemented]), first, observed_range=(105, 141))
+    assert [r["target"] for r in second["target_events"]] == [130.0]
+    third = observe_wave_lifecycle(case("2025-01-08", [supplemented]), second, observed_range=(103, 142))
+    assert [r["target"] for r in third["target_events"]] == [140.0]
+    fourth = observe_wave_lifecycle(case("2025-01-09", []), third, observed_range=(103, 145))
+    assert not fourth["target_events"]

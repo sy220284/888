@@ -148,3 +148,33 @@ def test_nested_path_checks_unmerged_legs_for_hidden_price_extremes(sign):
                 for i, bar in enumerate(bars)]
     assert endpoints not in {tuple(p.index for p in path) for path in
                              _coarsened_completed_paths(pivots, len(pivots), 6, price_axis(bad_bars))}
+
+
+@pytest.mark.parametrize(("b", "families"), [
+    (113, {"锯齿 C 浪候选"}),
+    (101, {"锯齿 C 浪候选", "平台 C 浪候选"}),
+    (98, {"平台 C 浪候选"}),
+])
+@pytest.mark.parametrize("sign", [1, -1])
+def test_ab_prefix_discloses_all_eligible_families_without_promoting_a_tie(b, families, sign):
+    from app.indicators.theory_forecasts import build_forecast
+
+    levels = [110, 100, 120, b, b + 4]
+    bars = _connected_bars([200 + sign * (value - 100) for value in levels])
+    dates = [bars[i]["date"] for i in (5, 10, 15)]
+
+    def observation(data):
+        return [row for row in wave_scenarios(data, period="day")["active"]
+                if row["active_leg"] == "C" and [p["date"] for p in row["points"]] == dates]
+
+    assert not observation(bars[:16])
+    counts = observation(bars)
+    assert {row["pattern"] for row in counts} == families
+    cutoff = bars[-1]["date"]
+    payload = {"bars": bars, "period": "day", "cutoff": cutoff}
+    forecast = build_forecast(payload, {"day": counts}, None, [], include_gann=False)
+    assert {row["pattern"] for row in forecast["elliott"]} == families
+    if len(families) == 2:
+        assert forecast["selected"]["elliott"] is None
+        assert forecast["elliott_selection_status"] == "tied"
+        assert "elliott" not in forecast["agreement"]["directions"]
