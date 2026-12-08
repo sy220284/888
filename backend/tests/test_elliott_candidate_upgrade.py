@@ -104,3 +104,47 @@ def test_frozen_beijing_daily_zigzag_is_visible_with_exact_endpoints():
     assert found["discovery_basis"] == "nested_counter_swing"
     assert dates[-1] < found["as_of"] <= bars[-1]["date"]
     assert not found["targets"]
+
+
+def test_nested_discovery_does_not_take_the_ordinary_subdivision_slots(monkeypatch):
+    from app.indicators import elliott
+
+    bars = _bars(([100, 110, 104, 128, 118, 139] * 7))
+    entries = []
+    for start in (*range(24, 32), *range(24)):
+        points = [Pivot(i, bars[i]["high" if j % 2 else "low"], bool(j % 2), i)
+                  for j, i in enumerate(range(start, start + 6))]
+        row = elliott._record(points, elliott.Shape("五浪推动", ("0", "1", "2", "3", "4", "5")), bars, 2)
+        if start >= 24:
+            row["discovery_basis"] = "nested_counter_swing"
+        entries.append((start, row))
+    inspected = []
+
+    def inspect(pattern, points, *args, **kwargs):
+        inspected.append(points[0].index)
+        return []
+
+    monkeypatch.setattr(elliott, "_subdivision", inspect)
+    wave_scenarios(bars, geometry_seed=((), {}, entries), selection_only=True)
+    assert inspected[:24] == list(range(24))
+    assert 0 < len(inspected[24:]) <= 3
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_nested_path_checks_unmerged_legs_for_hidden_price_extremes(sign):
+    from app.indicators.elliott import _coarsened_completed_paths, confirmed_pivots
+    from app.indicators.theory_compute import price_axis
+
+    levels = [110, 100, 120, 112, 128, 125, 154, 136, 160, 150]
+    bars = _connected_bars([200 + sign * (p - 100) for p in levels])
+    pivots = confirmed_pivots(bars, 2)
+    endpoints = (5, 10, 15, 30, 35, 40)
+    assert endpoints in {tuple(p.index for p in path) for path in
+                         _coarsened_completed_paths(pivots, len(pivots), 6, price_axis(bars))}
+    # On a leg with no skipped pivots, a finer wick can break the endpoint's
+    # price envelope. Its existence does not depend on discovery resolution.
+    field = "high" if sign == 1 else "low"
+    bad_bars = [{**bar, field: bars[10][field] + sign * .5} if i == 8 else bar
+                for i, bar in enumerate(bars)]
+    assert endpoints not in {tuple(p.index for p in path) for path in
+                             _coarsened_completed_paths(pivots, len(pivots), 6, price_axis(bad_bars))}

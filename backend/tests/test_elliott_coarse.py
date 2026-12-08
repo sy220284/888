@@ -85,3 +85,19 @@ def test_dense_latest_wave_endpoint_does_not_hide_other_observed_endpoints():
     assert alternatives <= set(selected)
     assert ("I", 0, 100) in selected
     assert selected == _bounded_range_keys(reversed(sorted(dense | alternatives)), 5)
+
+
+def test_fixed_neighbor_geometry_is_not_rejected_by_discovery_window():
+    import json
+    from pathlib import Path
+
+    from app.indicators.elliott_coarse import coarse_wave_stability
+
+    fixture = Path(__file__).parent / "fixtures/theory_manual/ai_market_review.json"
+    bars = json.loads(fixture.read_text())["charts"]["000001.SZ:month:2026-09-30"]["bars"]
+    endpoints = ("2024-09-30", "2024-10-31", "2025-04-30", "2025-07-31")
+    result = coarse_wave_stability(bars, period="month")
+    row = next(row for row in result["candidates"] if tuple(p["date"] for p in row["points"]) == endpoints)
+    # At radius 3 these four extrema are all confirmed. They form an adjacent
+    # path there, which is omitted from the additional-candidate discovery list.
+    assert row["radius_stability"]["neighbors"]["3"] == "matched"

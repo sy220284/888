@@ -28,7 +28,7 @@ from app.indicators.elliott_guidelines import (
     guideline_score,
     project_channels,
 )
-from app.indicators.elliott_paths import reachable_paths
+from app.indicators.elliott_paths import leg_envelope_holds, reachable_paths
 from app.indicators.theory_compute import price_axis
 from app.indicators.theory_search_budget import SearchBudget
 from app.indicators.wavecycle_targets import calculate
@@ -685,10 +685,9 @@ def _coarsened_completed_paths(pivots, end, count, axis):
     if end < count + 2:
         return
     window = pivots[end - count - 2:end]
+    edges = tuple(leg_envelope_holds(left, right, axis) for left, right in pairwise(window))
     for i in range(1, count):
-        left, right = window[i - 1], window[i + 2]
-        low, high = axis.interval(left.index + 1, right.index - 1)
-        if min(left.price, right.price) <= low <= high <= max(left.price, right.price):
+        if all(edges[:i - 1]) and all(edges[i + 2:]) and leg_envelope_holds(window[i - 1], window[i + 2], axis):
             yield (*window[:i], *window[i + 2:])
 
 
@@ -778,8 +777,11 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
     indexes = observed_axis[0]
     # Only expand the bounded set eligible for display; keep alternate hypotheses inspectable.
     review_keys = [key for key, row in unique.items() if row["status"] == "仅供复核"][:1]
-    recognition_keys = [key for key, row in unique.items() if row["status"] != "仅供复核"][:24]
-    recognition_keys += review_keys
+    ordinary_keys = [key for key, row in unique.items() if row["status"] != "仅供复核"
+                     and row.get("discovery_basis") != "nested_counter_swing"][:24]
+    nested_keys = [key for key, row in unique.items() if row["status"] != "仅供复核"
+                   and row.get("discovery_basis") == "nested_counter_swing"][:3]
+    recognition_keys = [*ordinary_keys, *nested_keys, *review_keys]
     # Independently admit active hypotheses before the historical display cap.
     # A fixed per-(leg,scale) quota avoids one family monopolizing the pool.
     active_records = {}
@@ -793,7 +795,9 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
             continue
         quota[family]=quota.get(family,0)+1
         active_records[key]=candidate
-    candidate_keys = dict.fromkeys((*recognition_keys, *active_records))
+    # New completed alternatives cannot consume the subdivision budget that
+    # ordinary and active candidates would have received.
+    candidate_keys = dict.fromkeys((*ordinary_keys, *active_records, *nested_keys, *review_keys))
     for key in candidate_keys:
         unique[key] = deepcopy(unique[key])
     recognition = [unique[key] for key in recognition_keys]

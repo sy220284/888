@@ -7,6 +7,7 @@ from math import log
 from app.indicators.elliott import Shape, _record, pivot_events
 from app.indicators.elliott_degree import describe_degree
 from app.indicators.elliott_grammar import geometry
+from app.indicators.elliott_paths import leg_envelope_holds
 from app.indicators.theory_compute import price_axis
 
 # Each radius gets its own budget. A dense fine lattice may not starve
@@ -37,10 +38,8 @@ def _legs(pivots, axis):
                 continue
             # An endpoint bar contributes its chosen extreme. Its opposite
             # extreme has no assumed intraday order.
-            if right.index - left.index > 1:
-                inner_low, inner_high = axis.interval(left.index + 1, right.index - 1)
-                if inner_low < low or inner_high > high:
-                    continue
+            if not leg_envelope_holds(left, right, axis):
+                continue
             predecessors[j].append(i)
     return predecessors
 
@@ -243,45 +242,40 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII)
 
 
 def coarse_wave_stability(bars, *, period=None):
-    """Diagnostic only. Exact endpoints, bounded search, no votes or penalties."""
-    base = coarse_wave_recognition(bars, period=period, diagnostic=True)
+    """Verify a fixed path on neighboring radii, without rediscovering it."""
+    base = coarse_wave_recognition(bars, period=period)
     visible = base["candidates"]
-    if visible:
-        # Create only the additional lanes needed by the visible shortlist.
-        vicinity = {k for row in visible for k in (row["radius"]-1,row["radius"]+1) if k > 0}
-        extra = tuple(sorted(vicinity-set(RADII)))
-        compared = coarse_wave_recognition(bars, period=period, diagnostic=True, radii=extra) if extra else None
-        coverage = {lane["radius"]: lane for lane in base["lanes"]}
-        limits = dict(base["lane_limits"])
-        paths = dict(base["path_lanes"])
-        if compared:
-            coverage.update((lane["radius"],lane) for lane in compared["lanes"])
-            limits.update(compared["lane_limits"])
-            for key, value in compared["path_lanes"].items():
-                paths[key] = paths.get(key, frozenset()) | value
-        dates = {row["date"]: i for i, row in enumerate(bars)}
-        families = {shape.name: kind for kind, shape in SHAPES.items()}
-        for row in visible:
-            indexes = tuple(dates[point["date"]] for point in row["points"])
-            available = paths.get((families[row["pattern"]], indexes), ())
-            checks = {}
-            for radius in (row["radius"]-1, row["radius"]+1):
-                if radius <= 0:
-                    continue
-                lane = coverage[radius]
-                edges = limits[radius]
-                if radius in available:
-                    status = "matched"
-                elif indexes[-1]+radius >= len(bars):
-                    status = "pending_confirmation"
-                elif lane["exhausted"] or (edges and ((indexes[0] < edges[0] and lane["pivot_window_limited"])
-                                                      or (indexes[-1] < edges[1] and lane["pivots"]>RECENT_ENDS))):
-                    status = "search_incomplete"
-                else:
-                    status = "not_matched"
-                checks[str(radius)] = status
-            verdict = ("untested" if any(v in ("pending_confirmation","search_incomplete") for v in checks.values())
-                       else "param_sensitive" if "not_matched" in checks.values() else "stable")
-            row["radius_stability"] = {"status": verdict, "neighbors": checks,
-                                       "scope": "coarse_geometry_same_endpoints_only"}
-    return {k:v for k,v in base.items() if k not in ("path_lanes","paths","lane_limits")}
+    if not visible:
+        return base
+
+    @lru_cache(None)
+    def coordinates(radius):
+        return {(point.index, point.high, point.price) for point in pivot_events(bars, radius)}
+
+    dates = {row["date"]: i for i, row in enumerate(bars)}
+    for row in visible:
+        up = row["direction"] == "上行"
+        path = [(dates[point["date"]], up == (i % 2 == 1), point["price"])
+                for i, point in enumerate(row["points"])]
+        checks = {}
+        for radius in (row["radius"] - 1, row["radius"] + 1):
+            if radius <= 0:
+                continue
+            # A discovered path has already passed the identical OHLC leg
+            # envelope and grammar at these exact coordinates. Neither test
+            # depends on radius. Only confirmation of the very same extrema
+            # remains; shortlist limits and adjacency exclusions are irrelevant.
+            observed = coordinates(radius)
+            missing = [point for point in path if point not in observed]
+            if not missing:
+                status = "matched"
+            elif any(i < radius or i + radius < len(bars) for i, _, _ in missing):
+                status = "not_matched"
+            else:
+                status = "pending_confirmation"
+            checks[str(radius)] = status
+        verdict = ("untested" if "pending_confirmation" in checks.values()
+                   else "param_sensitive" if "not_matched" in checks.values() else "stable")
+        row["radius_stability"] = {"status": verdict, "neighbors": checks,
+                                   "scope": "coarse_geometry_same_endpoints_only"}
+    return base

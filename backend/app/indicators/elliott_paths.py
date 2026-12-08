@@ -1,6 +1,16 @@
 """Exact bounded-leg paths over confirmed pivot extrema."""
 
 
+def leg_envelope_holds(left, right, axis):
+    """Confirm each interior OHLC bar lies inside the two admitted endpoints."""
+    if right.index <= left.index:
+        return False
+    if right.index == left.index + 1:
+        return True
+    low, high = axis.interval(left.index + 1, right.index - 1)
+    return min(left.price, right.price) <= low <= high <= max(left.price, right.price)
+
+
 def reachable_paths(nodes, count):
     """Yield exhaustive paths in ascending index order using backward bitsets.
 
