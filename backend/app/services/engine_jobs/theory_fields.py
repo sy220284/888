@@ -12,7 +12,7 @@ from typing import Literal
 import polars as pl
 from tivelo_contracts.base import Contract, fingerprint
 from tivelo_contracts.extension_fields import (
-    THEORY_CLOSE_BASIS,
+    THEORY_SAME_SESSION_BASIS,
     THEORY_FIELD_READY,
     ExtensionField,
     ExtensionValue,
@@ -77,7 +77,7 @@ def publish_theory_field(store, job_id, node_id, request):
     field = ExtensionField(table_id="theory_scan",table_version=archive.contents.algorithm_sha256,
         field_id=f"{request.period}_{request.theory}_selected_direction",
         field_version=archive.archive_id,value_type="int",unit="direction",granularity="instrument",
-        time_basis=THEORY_CLOSE_BASIS)
+        time_basis=THEORY_SAME_SESSION_BASIS)
     digest = fingerprint(field)
     dataset_id = f"theory.{archive.archive_id}.{request.asset}.{field.field_id}"
     source_id = f"theory.derived.{archive.archive_id}"
@@ -94,7 +94,6 @@ def publish_theory_field(store, job_id, node_id, request):
     held_observations=0
     frame=read_index(store,root,archive).with_row_index("sequence").filter(
         (pl.col("asset")==request.asset)&(pl.col("period")==request.period))
-    symbols_by_id = {instrument.instrument_id: instrument.symbol for instrument in instruments}
     theory = request.theory
     observations=frame.select("instrument_id","cutoff",theory+"_direction","evidence_sha256","sequence",
                               theory+"_method",theory+"_scope").iter_rows()
@@ -106,7 +105,7 @@ def publish_theory_field(store, job_id, node_id, request):
             held_observations+=1
             value=None
         observed=datetime.combine(cutoff,THEORY_FIELD_READY,CN_TZ)
-        expires=field_valid_until(cutoff, symbols_by_id[instrument_id])
+        expires=datetime.combine(cutoff+timedelta(days=1),time.min,CN_TZ)
         nonnull+=int(value is not None)
         records.append(ExtensionValue(field_sha256=digest,instrument_id=instrument_id,
             effective_at=observed,available_at=observed,valid_until=expires,
@@ -133,6 +132,6 @@ def publish_theory_field(store, job_id, node_id, request):
             "observations":len(records),"non_null":nonnull,"withheld":withheld,
             "observation_only_withheld":held_observations,
             "execution_policy":theory_field_policy(field),
-            "availability":"15:35 Asia/Shanghai; valid through the next trading day",
+            "availability":"15:35 Asia/Shanghai; new decisions only on the observation day",
             "scope":"historical_input_derived_hypothesis_not_trade_order",
             "archive_id":archive.archive_id}

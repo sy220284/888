@@ -21,16 +21,20 @@ class ExtensionField(Contract):
 
 
 THEORY_CLOSE_BASIS = "derived_at_closed_observation"
+THEORY_SAME_SESSION_BASIS = "derived_at_same_session_close_v4"
 THEORY_FIELD_READY = time(15, 35)
 THEORY_FIELD_MIN_DELAY = 35 * 60
 THEORY_FIELD_ASSETS = ("equity", "fund")
 
 
 def theory_field_policy(field):
-    if field is None or field.table_id != "theory_scan" or field.time_basis != THEORY_CLOSE_BASIS:
+    if field is None or field.table_id != "theory_scan" or field.time_basis not in (
+            THEORY_CLOSE_BASIS, THEORY_SAME_SESSION_BASIS):
         return None
+    same_session = field.time_basis == THEORY_SAME_SESSION_BASIS
     return {"timezone":"Asia/Shanghai", "available_from":THEORY_FIELD_READY.isoformat(),
-            "valid_until":"through_next_trading_day", "minimum_delay_seconds":THEORY_FIELD_MIN_DELAY,
+            "valid_until":"through_observation_day" if same_session else "through_next_trading_day",
+            "same_session_only":same_session, "minimum_delay_seconds":THEORY_FIELD_MIN_DELAY,
             "fill_at":"next_open"}
 
 

@@ -50,3 +50,26 @@ def test_calendar_uses_venue_and_publication_time(monkeypatch):
     monkeypatch.setattr(today_research, "calendar_days", calendar)
     assert next_trading_day(date(2025, 1, 3), "000001.SZ") is None
     assert seen == ["XSHE"]
+
+
+def test_failed_monday_cannot_reuse_friday_direction_at_the_decision():
+    from types import SimpleNamespace
+    from tivelo_backtest.controlled_fields import extension_observations
+    from tivelo_contracts.base import fingerprint
+    from tivelo_contracts.extension_fields import ExtensionField, ExtensionValue
+
+    old, monday = date(2025, 1, 3), date(2025, 1, 6)
+    mark = datetime.combine(old, time(15, 35), CN_TZ)
+    decision = datetime.combine(monday, time(15, 35), CN_TZ)
+    field = ExtensionField(table_id="theory_scan", table_version="test", field_id="day_chan_selected_direction",
+        field_version="test", value_type="int", unit="direction", granularity="instrument",
+        time_basis="derived_at_same_session_close_v4")
+    digest = fingerprint(field)
+    old_row = ExtensionValue(field_sha256=digest, instrument_id="A", effective_at=mark,
+        available_at=mark, ingested_at=mark, valid_until=field_valid_until(old),
+        revision_id="test", source_id="test", int_value=1)
+    reader = SimpleNamespace(extension_values=lambda _: (old_row,))
+    reference = SimpleNamespace(dataset_id="test", field_sha256=digest)
+    version = SimpleNamespace(contents=SimpleNamespace(scope=SimpleNamespace(extension_field=field), source_ids=("test",)))
+    assert extension_observations(reader, [(reference, version, ("A",))], mark) == (old_row,)
+    assert extension_observations(reader, [(reference, version, ("A",))], decision) == ()
