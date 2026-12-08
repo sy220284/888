@@ -71,3 +71,15 @@ def test_screen_chart_api_preserves_verified_coordinate_and_refuses_revision(mon
     source["version"] = "original"
     monkeypatch.setattr(api,"analyze_three_theories",lambda *a,**k: {"provenance":{**proof,"input_bars_sha256":"different"}})
     assert client.get("/api/stock-analysis/theories", params=params).status_code == 409
+
+
+def test_screen_refuses_different_direction_with_same_input_proof(monkeypatch):
+    day = date(2025, 1, 6)
+    proof = {key: "f"*64 for key in screen.screen_proof({})}
+    stored = {"chart_proof": proof, "elliott": 1, "signal_evidence": {}}
+    payload = {"provenance": proof, "forecast": {
+        "status": "available", "observed_at": str(day), "origin_date": str(day),
+        "selected": {"elliott": {"direction": "down", "evidence_known_at": str(day), "observed_at": str(day)}}}}
+    monkeypatch.setattr(screen, "check_screen_source", lambda *args: None)
+    with pytest.raises(screen.ScreenSnapshotError, match="方向"):
+        screen.check_screen_chart(None, {}, stored, day, payload)

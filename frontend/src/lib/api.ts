@@ -509,6 +509,7 @@ export interface ForwardLedgerSummary {
 }
 export interface TheoryResult {
   chart_reused?: boolean
+  observation_draft_sha256?: Partial<Record<'chan' | 'elliott' | 'gann', string>>
   section?: TheoryRequest['section']
   overview?: { f1_count: number; elliott_count: number; cross_status: string | null; adjacent_status: string | null; gann_anchor: { date: string; price: number } | null; gann_session: { samples?: number; hits?: number; baseline_hits?: number } }
   forecast?: TheoryForecast
@@ -3323,7 +3324,7 @@ export interface ResearchObservationInput {
   note: string
   theory_draft?: { theory: 'chan' | 'elliott' | 'gann'; period: 'day' | 'week' | 'month';
     bi_standard?: '81' | '106' | '2007-09-18'; method: string; anchor_date: string;
-    input_bars_sha256: string; raw_daily_sha256: string; visible_sessions_sha256: string }
+    input_bars_sha256: string; raw_daily_sha256: string; visible_sessions_sha256: string; candidate_sha256: string }
 }
 
 interface ResearchVerification {

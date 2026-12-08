@@ -14,6 +14,7 @@ from app.repository import daily_dirname
 from app.services import daily_health, strategy_run_queue, theory_screen_snapshot
 from app.services.daily_trade_status import _path as status_path, status_pending
 from app.services.engine_jobs.theory_index import direction_value, strategy_evidence_grade
+from app.services.engine_jobs.storage import JobError
 from app.services.shared_work import WorkBusyError
 from app.services.theory_batch import CHUNK_SIZE, analyze_market
 from app.services.theory_forward_ledger import backfill as backfill_forward_ledger
@@ -106,9 +107,26 @@ def check_screen_source(repo, snapshot, cutoff):
         raise ScreenSnapshotError("扫描行情版本已变化，请重新扫描或显式重算")
 
 
-def check_screen_chart(repo, snapshot, row, cutoff, payload):
+def _signal_evidence(signal, theory):
+    evidence = {k: signal.get(k) for k in (
+        "anchor_date", "evidence_known_at", "method", "scope", "targets", "invalidation",
+    )}
+    evidence["grade"] = strategy_evidence_grade(theory, signal.get("method"), signal.get("scope"))
+    return evidence
+
+
+def check_screen_chart(repo, snapshot, row, cutoff, payload, *, theory=None):
     if screen_proof(payload) != row["chart_proof"]:
         raise ScreenSnapshotError("图表来源与选股扫描记录不一致，请重新扫描或显式重算")
+    selected = (payload.get("forecast") or {}).get("selected", {})
+    for name in (theory,) if theory else ("chan", "elliott", "gann"):
+        try:
+            direction = direction_value(payload, name, cutoff)
+        except JobError as exc:
+            raise ScreenSnapshotError("图表方向证据超出选股截面，请显式重算") from exc
+        evidence = _signal_evidence(selected[name], name) if direction is not None else None
+        if direction != row.get(name) or evidence != (row.get("signal_evidence") or {}).get(name):
+            raise ScreenSnapshotError("图表方向或证据与已发布选股不一致，请保留原结果并显式重算")
     check_screen_source(repo, snapshot, cutoff)
 
 
@@ -127,10 +145,7 @@ def screen_row(payload,cutoff):
         row[theory]=direction_value(payload,theory,cutoff)
         signal = selected.get(theory)
         if row[theory] is not None and signal:
-            evidence[theory] = {k: signal.get(k) for k in (
-                "anchor_date", "evidence_known_at", "method", "scope", "targets", "invalidation",
-            )}
-            evidence[theory]["grade"] = strategy_evidence_grade(theory,signal.get("method"),signal.get("scope"))
+            evidence[theory] = _signal_evidence(signal, theory)
     row["signal_evidence"] = evidence
     proof = screen_proof(payload)
     if all(proof.values()):

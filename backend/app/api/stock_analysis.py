@@ -32,7 +32,7 @@ from app.services.stock_analyzer import analyze_stock_stream
 from app.services.three_theories import (
     Period, add_coarse_wave_observation, analyze_three_theories, theory_response_section,
 )
-from app.services.today_research import closed_through
+from app.services.today_research import closed_through, observation_draft_digest
 from app.services.shared_work import WorkBusyError
 
 logger = logging.getLogger(__name__)
@@ -207,10 +207,14 @@ def get_theories(
             minutes=minutes, session_count=session_count, theory=theory,
         )
         if snapshot is not None:
-            theory_screener.check_screen_chart(repo, snapshot, row, as_of, payload)
+            theory_screener.check_screen_chart(repo, snapshot, row, as_of, payload, theory=theory)
         if section == "elliott" or (section == "all" and wave_coarse):
             payload = add_coarse_wave_observation(payload)
         result = theory_response_section(payload, section)
+        if result.get("forecast") and period != "minute" and price_basis == "raw" and as_of is None:
+            drafts = {name: digest for name in ("chan", "elliott", "gann")
+                      if (digest := observation_draft_digest(payload, name)) is not None}
+            result = {**result, "observation_draft_sha256": drafts}
         if chart_sha256 is not None and result.get("bars") and result["provenance"]["input_bars_sha256"] == chart_sha256:
             return {**result, "bars": [], "chart_reused": True}
         return result

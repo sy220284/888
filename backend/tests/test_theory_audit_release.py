@@ -29,7 +29,7 @@ def test_f1_checkpoint_writers_share_wal_without_disabling_other_symbols(tmp_pat
     repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
     start = Barrier(2)
 
-    def calculate(inputs, standard, final_segments, *, checkpoint=None):
+    def calculate(inputs, standard, final_segments, *, checkpoint=None, _source_version=None):
         if checkpoint is not None:
             start.wait(timeout=10)
             checkpoint.update(value=inputs[0])
@@ -114,16 +114,25 @@ def test_theory_observation_verifies_identity_and_rejects_opening_auction(tmp_pa
     monkeypatch.setattr(theory_scan, "algorithm_digest", lambda: "f" * 64)
     h = "a" * 64
     proof = dict(input_bars_sha256=h, raw_daily_sha256=h, visible_sessions_sha256=h)
-    candidate = {"method": "active_3", "anchor_date": str(as_of), "direction": "up", "targets": [11.], "invalidation": 9.}
-    monkeypatch.setattr(three_theories, "analyze_three_theories", lambda *a, **kw: {
-        "provenance": proof, "forecast": {"status": "available", "selected": {"elliott": candidate}}})
+    candidate = {"origin_close": 11., "method": "active_3", "anchor_date": str(as_of), "direction": "up", "targets": [11.], "invalidation": 9.}
+    payload = {"symbol": "600000.SH", "period": "day", "cutoff": str(as_of),
+        "provenance": proof, "forecast": {"status": "available", "origin_close": 11., "origin_date": str(as_of), "selected": {"elliott": candidate}}}
+    monkeypatch.setattr(three_theories, "analyze_three_theories", lambda *a, **kw: payload)
     base = dict(symbol="600000.SH", as_of=as_of, direction="above", threshold=11.)
-    draft = dict(theory="elliott", period="day", method="active_3", anchor_date=as_of, **proof)
+    draft = dict(theory="elliott", period="day", method="active_3", anchor_date=as_of,
+                 candidate_sha256=routes.research.observation_draft_digest(payload, "elliott"), **proof)
     with pytest.raises(HTTPException) as stale:
         routes.create(request, routes.ObservationRequest(**base, theory_draft={**draft, "raw_daily_sha256": "b"*64}))
     assert stale.value.status_code == 409
     body = routes.ObservationRequest(**base, theory_draft=draft)
+    candidate["targets"] = [12.]
+    with pytest.raises(HTTPException) as changed:
+        routes.create(request, body)
+    assert changed.value.status_code == 409
+    assert not routes.research.list_items(tmp_path)
+    candidate["targets"] = [11.]
     saved = routes.create(request, body)
+    assert saved["anchor_close"] == 11.  # the separately read raw quote is stale at 10
     assert saved["evidence"]["candidate"] == candidate
     assert saved["created_at"] == clock.isoformat()
     assert routes.create(request, body)["id"] == saved["id"]

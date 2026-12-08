@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date, datetime, time
+from math import isfinite
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -26,6 +27,7 @@ class TheoryObservationDraft(BaseModel):
     visible_sessions_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     method: str = Field(min_length=1, max_length=120)
     anchor_date: date
+    candidate_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class ObservationRequest(BaseModel):
@@ -88,15 +90,16 @@ def create(request: Request, body: ObservationRequest):
         raise HTTPException(409, "本地交易日历未覆盖验证日期")
     if not body.theory_draft and (now.date() > due or (now.date() == due and now.time() >= time(15))):
         raise HTTPException(409, "验证日已收盘，请更新行情后再建立观察")
-    close = research.read_prices(repo, [body.symbol], body.as_of, body.as_of).get((body.symbol, body.as_of))
-    if close is None:
-        raise HTTPException(409, "所选标的缺少该日原始收盘价")
     item = {**body.model_dump(mode="json", exclude={"theory_draft"}), "note": body.note.strip(),
-            "due": due.isoformat(), "anchor_close": close}
+            "due": due.isoformat()}
+    if not body.theory_draft:
+        close = research.read_prices(repo, [body.symbol], body.as_of, body.as_of).get((body.symbol, body.as_of))
+        if close is None:
+            raise HTTPException(409, "所选标的缺少该日原始收盘价")
+        item["anchor_close"] = close
     if body.theory_draft:
         if body.as_of != research.expected_day(now):
             raise HTTPException(409, "只有最近一个已收盘、数据完整的交易日可以生成理论观察")
-        from app.services.engine_jobs.theory_scan import algorithm_digest
         from app.services.shared_work import WorkBusyError
         from app.services.three_theories import analyze_three_theories
 
@@ -114,7 +117,8 @@ def create(request: Request, body: ObservationRequest):
         forecast = result.get("forecast") or {}
         candidate = (forecast.get("selected") or {}).get(draft.theory)
         if (not matches or forecast.get("status") != "available" or not candidate
-                or candidate.get("method") != draft.method or candidate.get("anchor_date") != str(draft.anchor_date)):
+                or candidate.get("method") != draft.method or candidate.get("anchor_date") != str(draft.anchor_date)
+                or research.observation_draft_digest(result, draft.theory) != draft.candidate_sha256):
             raise HTTPException(409, "图上的结构证据已变化，请刷新个股分析后重新确认")
         if candidate.get("direction") not in ("up", "down") or body.direction != (
             "above" if candidate["direction"] == "up" else "below"
@@ -122,10 +126,16 @@ def create(request: Request, body: ObservationRequest):
             raise HTTPException(422, "观察方向必须与保存的理论候选一致")
         if result.get("daily_coverage", {}).get("calendar_tail_unverified"):
             raise HTTPException(409, "日历覆盖待核验，暂不能登记理论观察")
+        close = forecast.get("origin_close")
+        if (forecast.get("origin_date") != body.as_of.isoformat() or not isinstance(close, (int, float))
+                or not isfinite(close) or close <= 0 or candidate.get("origin_close") != close):
+            raise HTTPException(409, "理论候选没有同一截面的原始收盘价，请刷新后重试")
+        item["anchor_close"] = close
         item["kind"] = "theory_close_before_open_v1"
         item["verification_policy"] = "freeze_first_raw_close_v1"
-        item["evidence"] = {"algorithm_sha256": algorithm_digest(), "theory": draft.theory, "period": draft.period,
-                            "candidate": candidate, "provenance": proof, "basis": "raw"}
+        item["evidence"] = {"algorithm_sha256": proof.get("algorithm_sha256"), "theory": draft.theory, "period": draft.period,
+                            "candidate": candidate, "candidate_sha256": draft.candidate_sha256,
+                            "provenance": proof, "basis": "raw"}
     try:
         if body.theory_draft:
             return research.save(repo.store.data_dir, item, admission_clock=cn_now,

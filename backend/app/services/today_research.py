@@ -69,6 +69,20 @@ def snapshot_day(repo, now: datetime) -> date | None:
     return latest
 
 
+def observation_draft_digest(payload: dict, theory: str) -> str | None:
+    forecast = payload.get("forecast") or {}
+    candidate = (forecast.get("selected") or {}).get(theory)
+    if forecast.get("status") != "available" or not candidate:
+        return None
+    proof = payload.get("provenance") or {}
+    identity = {
+        "symbol": payload.get("symbol"), "period": payload.get("period"), "cutoff": payload.get("cutoff"),
+        "proof": proof, "theory": theory, "candidate": candidate,
+        "origin_date": forecast.get("origin_date"), "origin_close": forecast.get("origin_close"),
+    }
+    return sha256(json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
 def read_prices(repo, symbols, start: date, end: date) -> dict:
     if not symbols or start > end:
         return {}

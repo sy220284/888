@@ -293,9 +293,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
     onSuccess: () => { void client.invalidateQueries({ queryKey: QK.todayResearch }) },
   })
   const candidate = data?.forecast?.status === 'available' && data.forecast.selected[tab] || null
-  const draftSignature = candidate && data?.provenance ? [symbol, data.cutoff, options.period, options.price_basis ?? 'raw',
-    options.bi_standard ?? '81', tab, candidate.method, candidate.anchor_date, data.provenance.input_bars_sha256,
-    data.provenance.raw_daily_sha256, data.provenance.visible_sessions_sha256].join('|') : null
+  const draftSignature = candidate ? data?.observation_draft_sha256?.[tab] ?? null : null
   const [observationDraft, setObservationDraft] = useState<{signature: string; threshold: string} | null>(null)
   const waves = data ? [...data.elliott, ...(data.elliott_coarse ?? [])] : []
   const coarseRanges = data?.elliott_coarse_ranges ?? []
@@ -925,7 +923,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
                 threshold, note: '', theory_draft: { theory: tab, period: options.period as 'day' | 'week' | 'month',
                   bi_standard: options.bi_standard, method: candidate.method, anchor_date: candidate.anchor_date.slice(0,10),
                   input_bars_sha256: proof.input_bars_sha256, raw_daily_sha256: proof.raw_daily_sha256,
-                  visible_sessions_sha256: proof.visible_sessions_sha256 } })
+                  visible_sessions_sha256: proof.visible_sessions_sha256, candidate_sha256: draftSignature } })
             }}>
               <p className="text-xs text-muted">仅限自选 A 股。下一交易日以不复权收盘价核验 {candidate.direction === 'up' ? '≥' : '≤'} 你确认的阈值。不会下单。</p>
               <label className={labelClass}>核验阈值<input type="number" min="0.0001" step="any" required className={inputClass} value={observationDraft.threshold}
