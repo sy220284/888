@@ -274,7 +274,7 @@ def _cooling_down(retry_key):
 _CACHE_ERRORS = (OSError, sqlite3.Error, ValueError, zlib.error)
 
 
-def daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard, *, period="day", final_segments=None):
+def daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard, *, period="day", final_segments=None, _source_version=None):
     root = getattr(getattr(repo, "store", None), "data_dir", None)
     if root is None:
         return chan_f1.analyze_f1(inputs, standard, final_segments)
@@ -292,7 +292,7 @@ def daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard, *, period="
     # daily cutoff. Store the completed result alongside its resumable state
     # and require both exact bar identity and final-segment evidence to match.
     # No numerical work or SQLite rewrite is needed on an unchanged chart.
-    source = chan_f1._prefix_digest(inputs)
+    source = _source_version if _source_version is not None else chan_f1._prefix_digest(inputs)
     supplied_segments = None if final_segments is None else [
         (segment.to_dict(), segment.start_index, segment.end_index)
         for segment in final_segments
@@ -304,7 +304,7 @@ def daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard, *, period="
 
     # Keep numerical errors outside the storage exception boundary.
     checkpoint.pop("completed_result", None)
-    result = chan_f1.analyze_f1(inputs, standard, final_segments, checkpoint=checkpoint)
+    result = chan_f1.analyze_f1(inputs, standard, final_segments, checkpoint=checkpoint, _source_version=source)
     if checkpoint:
         checkpoint["completed_result"] = {"signature": signature, "result": result}
         try:

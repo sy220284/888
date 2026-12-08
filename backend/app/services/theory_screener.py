@@ -181,7 +181,7 @@ def published(repo, request, *, now=None):
     return {**snapshot, "snapshot_state": state, "requested_as_of": cutoff.isoformat()}
 
 
-def submit(repo,request,on_submit, *, bypass_snapshot=False):
+def submit(repo,request,on_submit, *, bypass_snapshot=False, diagnostics=None):
     now=cn_now()
     cutoff=_cutoff(request,now)
     root=str(Path(repo.store.data_dir).resolve())
@@ -250,7 +250,7 @@ def submit(repo,request,on_submit, *, bypass_snapshot=False):
         for symbol, period, payload in analyze_market(
                 repo, observed, (request.period,), now, cutoff, price_basis=request.price_basis,
                 bi_standard=request.bi_standard, on_error=record_error, screen_only=True,
-                cancelled=handle.cancel_requested):
+                cancelled=handle.cancel_requested, **({"diagnostics": diagnostics} if diagnostics is not None else {})):
             if handle.cancel_requested():
                 break
             try:

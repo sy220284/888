@@ -344,7 +344,7 @@ def _restore_frozen_state(encoded, raw, saved):
             "partition": encoded.get("partition"), "partition_restarts": encoded.get("partition_restarts", 0)}
 
 
-def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None):
+def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None, _source_version=None):
     """Use only the identical closed input prefix for a persisted checkpoint.
 
     Revisions, shortened/sliding windows or changed rules rebuild from zero.
@@ -353,6 +353,8 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
     if not inputs:
         return {"status": "insufficient_complete_structure", "levels": [], "segments": []}
     validate_bars(inputs)
+    # The checkpoint layer hashes this same, unmodified input before admission.
+    source_version = _source_version if _source_version is not None else _prefix_digest(inputs)
     raw = [{key: (bar[key] if key == "dt" else float(bar[key])) for key in BAR_KEYS} for bar in inputs]
     count = 0
     saved = []
@@ -369,7 +371,7 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
         if final_segments is not None and old >= len(raw):
             old = 0
         if (0 < old <= len(raw) and checkpoint.get("standard") == bi_standard
-                and checkpoint.get("prefix") == _prefix_digest(inputs[:old])):
+                and checkpoint.get("prefix") == (source_version if old == len(inputs) else _prefix_digest(inputs[:old]))):
             count = old
             previous_levels = checkpoint.get("movement_levels")
             movement_state = checkpoint.get("movement_state", {})
@@ -422,7 +424,6 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
                 yield inputs[i]["dt"], segments
         finished = True
     base, segments, status = freeze_f1(batches(), state=state)
-    source_version = _prefix_digest(inputs)
     if checkpoint is not None and finished:
         reusable = len(inputs) - int(final_segments is not None)
         prefix = source_version if reusable == len(inputs) else _prefix_digest(inputs[:reusable])

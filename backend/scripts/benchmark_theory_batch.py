@@ -139,12 +139,12 @@ def materialize_history(root, histories, start, *, end=None):
     factors.write_parquet(root / "adj_factor" / "all.parquet")
 
 
-def measure_screen(repo, symbols, cutoff):
+def measure_screen(repo, symbols, cutoff, *, diagnostics=None):
     from app.services.theory_screener import TheoryScreenRequest, result, submit
 
     request = TheoryScreenRequest(as_of=cutoff, symbols=symbols)
     started = perf_counter()
-    task_id = submit(repo, request, lambda: None)["task_id"]
+    task_id = submit(repo, request, lambda: None, diagnostics=diagnostics)["task_id"]
     while True:
         snapshot = result(repo, task_id)
         if snapshot is None:
@@ -307,6 +307,10 @@ def production(args):
     from app.services.three_theories import analyze_three_theories
     from app.indicators.theory_compute import _PIVOT_PREFIXES
 
+    profile_scan = getattr(args, "profile_scan", False)
+    if profile_scan and args.enforce_targets:
+        raise ValueError("性能诊断不能作为验收计时")
+    scan_diagnostics = {"initial": {}, "append": {}} if profile_scan else None
     archive = Archive(args.data)
     previous, cutoff = archive.sessions[-2:]
     symbols, probes, histories = production_sample(archive, previous, cutoff)
@@ -337,7 +341,8 @@ def production(args):
         # No selected security or cache entry is shared between individual
         # query probes and the first full screening task.
         cold = [timed(repo, symbol, previous) for symbol in probes]
-        cold_scan, first_rows = measure_screen(repo, symbols, previous)
+        cold_scan, first_rows = measure_screen(repo, symbols, previous,
+            diagnostics=scan_diagnostics["initial"] if profile_scan else None)
         started = perf_counter()
         materialize_history(root, histories, cutoff, end=cutoff)
         append_ingest_ms = round((perf_counter() - started) * 1000, 2)
@@ -347,7 +352,8 @@ def production(args):
             append_build = repo.prepare_raw_market_snapshot("stock")
             append_build["elapsed_ms"] = round((perf_counter() - started) * 1000, 2)
         append = [timed(repo, symbol, cutoff) for symbol in probes]
-        append_scan, next_rows = measure_screen(repo, symbols, cutoff)
+        append_scan, next_rows = measure_screen(repo, symbols, cutoff,
+            diagnostics=scan_diagnostics["append"] if profile_scan else None)
         store.close()
         native_profile = profile_native_queries(root, probes[0], previous, cutoff, analyze,
                                                 prepare_raw=not args.legacy_raw)
@@ -395,6 +401,9 @@ def production(args):
         "next_bar_ingest_ms": append_ingest_ms,
         "next_bar_snapshot_build": append_build,
     }
+    if scan_diagnostics is not None:
+        summary["profiled_diagnostic_only"] = True
+        summary["screen_diagnostics"] = scan_diagnostics
     # Diagnose the actual remaining cold-compute cost, outside timed samples.
     import cProfile
     import pstats
@@ -450,6 +459,7 @@ if __name__ == "__main__":
     p.add_argument("--data", required=True)
     p.add_argument("--output", required=True)
     p.add_argument("--legacy-raw", action="store_true", help="Measure without prebuilt raw read model")
+    p.add_argument("--profile-scan", action="store_true", help="Profile sampled workers; not for acceptance timing")
     p.add_argument("--enforce-targets", action="store_true", help="Fail if any recorded production latency exceeds its target")
     args=parser.parse_args()
     {"run": run, "merge": merge, "production": production}[args.action](args)

@@ -125,7 +125,7 @@ def _shared_wave_grammar(repo, bars, chart_digest, budget, calculate, *, durable
 def _cached_daily_f1(inputs, standard, repo=None, symbol=None, price_basis=None):
     # Key the whole observed prefix, including revisions, volume and standard.
     key = (standard, sha256(json.dumps(inputs, default=str, sort_keys=True).encode()).hexdigest())
-    return _F1_WORK.run(key, lambda: daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard), ttl_s=300)
+    return _F1_WORK.run(key, lambda: daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard, _source_version=key[1]), ttl_s=300)
 
 
 def _period_key(day: date, period: Period) -> tuple[int, int]:

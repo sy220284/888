@@ -57,10 +57,11 @@ def ingest(stage, root, cutoff, *, after=None):
         pl.col("trade_date") <= cutoff).collect().write_parquet(factors / "all.parquet")
 
 
-def scan(repo, cutoff, *, timeout, force=False):
+def scan(repo, cutoff, *, timeout, force=False, profile=False):
     request = TheoryScreenRequest(as_of=cutoff)
     started = perf_counter()
-    task = submit(repo, request, None, bypass_snapshot=force)
+    diagnostics = {} if profile else None
+    task = submit(repo, request, None, bypass_snapshot=force, diagnostics=diagnostics)
     while True:
         value = result(repo, task["task_id"])
         if value and value["done"]:
@@ -76,6 +77,8 @@ def scan(repo, cutoff, *, timeout, force=False):
     report = {"elapsed_ms": elapsed, "complete": value["complete"],
               "total": value["total"], "processed": value["processed"],
               "errors": value["errors"], "absent": value["absent"], "error": value["error"]}
+    if diagnostics is not None:
+        report["diagnostics"] = diagnostics
     if value["complete"]:
         report["behavior_sha256"] = screen_behavior_digest(value["rows"])
         start = perf_counter()
@@ -91,7 +94,7 @@ def main(args):
     previous, cutoff = archive.sessions[-2:]
     output = Path(args.output)
     report = {"archive_instruments": len(archive.instruments), "previous": str(previous),
-              "cutoff": str(cutoff), "acceptance_targets_ms": {"initial": 300000, "daily": 60000,
+              "cutoff": str(cutoff), "profiled_diagnostic_only": args.profile, "acceptance_targets_ms": {"initial": 300000, "daily": 60000,
                                                                 "published_read": 20}}
     def save():
         output.write_text(json.dumps(report, ensure_ascii=False, indent=2))
@@ -108,7 +111,7 @@ def main(args):
             report["initial_build"] = repo.prepare_raw_market_snapshot("stock")
             report["initial_build"]["elapsed_ms"] = round((perf_counter()-start)*1000, 2)
             save()
-            report["initial"] = scan(repo, previous, timeout=args.timeout)
+            report["initial"] = scan(repo, previous, timeout=args.timeout, profile=args.profile)
             save()
             if not report["initial"]["complete"]:
                 raise SystemExit(1)
@@ -118,7 +121,7 @@ def main(args):
             start = perf_counter()
             report["daily_build"] = repo.prepare_raw_market_snapshot("stock")
             report["daily_build"]["elapsed_ms"] = round((perf_counter()-start)*1000, 2)
-            report["daily"] = scan(repo, cutoff, timeout=args.timeout)
+            report["daily"] = scan(repo, cutoff, timeout=args.timeout, profile=args.profile)
             save()
             if not report["daily"]["complete"]:
                 raise SystemExit(1)
@@ -144,7 +147,7 @@ def main(args):
         try:
             repo = KlineRepository(store)
             repo.prepare_raw_market_snapshot("stock")
-            report["independent"] = scan(repo, cutoff, timeout=args.timeout, force=True)
+            report["independent"] = scan(repo, cutoff, timeout=args.timeout, force=True, profile=args.profile)
         finally:
             store.close()
         report["exact_match"] = bool(report["independent"]["complete"] and
@@ -167,4 +170,5 @@ if __name__ == "__main__":
     parser.add_argument("--output", required=True)
     parser.add_argument("--workdir", required=True)
     parser.add_argument("--timeout", type=int, default=900)
+    parser.add_argument("--profile", action="store_true", help="Sample worker stages; never use these timings as acceptance")
     main(parser.parse_args())

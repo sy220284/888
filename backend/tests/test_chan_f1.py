@@ -669,3 +669,26 @@ def test_unchanged_closed_period_reuses_durable_f1_result_without_recalculation(
     changed[-1]["volume"] += 1
     assert store.daily_f1_checkpoint(repo, "600000.SH", "raw", changed, "81",
                                      period="week", final_segments=[]) == chan_f1.analyze_f1(changed, "81", [])
+
+
+def test_f1_checkpoint_does_not_hash_full_new_input_twice(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    from app.indicators import chan_f1
+    from app.services.theory_checkpoints import daily_f1_checkpoint
+
+    start = datetime(2025, 1, 2)
+    inputs = [{"dt": start+timedelta(days=i), "open": float(20+i%5), "high": float(21+i%5),
+               "low": float(19+i%5), "close": float(20+i%5), "volume": 100.} for i in range(160)]
+    expected = chan_f1.analyze_f1(inputs)
+    original = chan_f1._prefix_digest
+    count = []
+    def source_digest(data):
+        if data == inputs:
+            count.append(len(data))
+        return original(data)
+    monkeypatch.setattr(chan_f1, "_prefix_digest", source_digest)
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    actual = daily_f1_checkpoint(repo, "600000.SH", "raw", inputs, "81")
+    assert actual == expected
+    assert count == [len(inputs)]

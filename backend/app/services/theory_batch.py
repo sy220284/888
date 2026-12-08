@@ -1,10 +1,11 @@
 """Shared multi-security closed-market calculation for screening and snapshots."""
 from concurrent.futures import TimeoutError as FutureTimeout
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 from types import SimpleNamespace
 
 import polars as pl
@@ -233,15 +234,52 @@ def _init_market_worker(stop):
     _WORKER_STOP = stop
 
 
-def _run_shard(chunk, members, *args):
+_PROFILE_STAGES = {
+    "ipc_map": ("theory_batch.py", "open"),
+    "prepare": ("three_theories.py", "_prepare_history"),
+    "adjust": ("three_theories.py", "_project_histories"),
+    "chan": ("three_theories.py", "_calculate_chan"),
+    "wave_grammar": ("three_theories.py", "_shared_wave_grammar"),
+    "wave_cross_period": ("three_theories.py", "_cross_period_wave"),
+    "gann": ("three_theories.py", "_calculate_gann"),
+    "checkpoint_read": ("theory_checkpoints.py", "_read_checkpoint"),
+    "checkpoint_commit": ("theory_checkpoints.py", "_persist_cache_rows"),
+}
+_MAX_PROFILE_SAMPLES = 32
+
+
+def profile_market_call(calculate, *, enabled):
+    """Diagnostic only. Preserve rows and separately report sampled worker time."""
+    if not enabled:
+        return calculate(), {}
+    import cProfile
+    from pstats import Stats
+
+    profile = cProfile.Profile()
+    started = perf_counter()
+    rows = profile.runcall(calculate)
+    elapsed = (perf_counter()-started)*1000
+    stats = Stats(profile).stats
+    stages = {}
+    for name, (filename, function) in _PROFILE_STAGES.items():
+        entries = [row for (path, _, code), row in stats.items() if code == function and Path(path).name == filename]
+        stages[name] = {"calls": sum(row[1] for row in entries),
+                        "self_ms": round(sum(row[2] for row in entries)*1000, 3),
+                        "inclusive_ms": round(sum(row[3] for row in entries)*1000, 3)}
+    return rows, {"shard_wall_ms": round(elapsed, 3), "stages": stages}
+
+
+def _run_shard(chunk, members, profile, *args):
     # Error identity is data across the process boundary. Arbitrary exception
     # classes need not be pickleable; MemoryError still propagates.
-    if isinstance(chunk, MappedMarketShard):
-        chunk = chunk.open()
-    with cache_write_batch(chunk):
-        return [(s, p, value, None if exc is None else (type(exc).__name__, str(exc)))
-                for s, p, value, exc in _calculate_chunk(
-                    chunk, members, *args, cancelled=_WORKER_STOP.is_set)]
+    def calculate():
+        view = chunk.open() if isinstance(chunk, MappedMarketShard) else chunk
+        with cache_write_batch(view):
+            return [(s, p, value, None if exc is None else (type(exc).__name__, str(exc)))
+                    for s, p, value, exc in _calculate_chunk(
+                        view, members, *args, cancelled=_WORKER_STOP.is_set)]
+    rows, timings = profile_market_call(calculate, enabled=profile)
+    return (rows, timings) if profile else rows
 
 
 def _worker_count(size, requested=None):
@@ -298,7 +336,7 @@ def _read_panel_size(chunk_size, days):
 
 def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw", bi_standard="81",
                    chunk_size=None, cancelled=None, on_error=None, on_error_record=None,
-                   screen_only=False, wave_observations=False, workers=None):
+                   screen_only=False, wave_observations=False, workers=None, diagnostics=None):
     """Bounded matrix batches with independent, ordered process shards.
 
     A memory-bounded read panel supplies several compute chunks from one
@@ -330,6 +368,10 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
     read_size = _read_panel_size(chunk_size, (end - start).days + 1) if default_panel else chunk_size
     calendar_now = min(now, datetime.combine(end, svc.CLOSE_READY, tzinfo=now.tzinfo)) if as_of else now
     count = _worker_count(len(symbols), workers)
+    sample_stride = max(1, ((len(symbols)+chunk_size-1)//chunk_size + _MAX_PROFILE_SAMPLES-1)//_MAX_PROFILE_SAMPLES)
+    if diagnostics is not None:
+        diagnostics.update(worker_count=count, panel_rows=read_size, archive_panel_read_ms=0.0,
+                           panels=0, samples=[], sampled_timings="inclusive; not additive or a performance gate")
     args = (periods, now, as_of, start, end, calendar_now, price_basis,
             bi_standard, screen_only, wave_observations)
     with read_scope(), structure_cache_session(repo), _market_executor(repo, count, cancelled) as executor:
@@ -337,6 +379,7 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
             if cancelled and cancelled():
                 return
             panel_members = symbols[offset:offset + read_size]
+            start_read = perf_counter() if diagnostics is not None else 0
             try:
                 panel = MarketChunk(repo, panel_members, start, end, price_basis)
             except MemoryError:
@@ -345,14 +388,29 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
                 for symbol in panel_members:
                     report(TheoryBatchError(symbol, type(exc).__name__, str(exc)), exc)
                 continue
+            finally:
+                if diagnostics is not None:
+                    diagnostics["archive_panel_read_ms"] += (perf_counter()-start_read)*1000
+                    diagnostics["panels"] += 1
             for suboffset in range(0, len(panel_members), chunk_size):
                 if cancelled and cancelled():
                     return
                 members = panel_members[suboffset:suboffset + chunk_size]
                 chunk = panel.shard(members)
+                sample = (diagnostics is not None and (offset+suboffset)//chunk_size % sample_stride == 0 and
+                          len(diagnostics["samples"]) < _MAX_PROFILE_SAMPLES)
                 if executor is None:
-                    with cache_write_batch(chunk):
-                        for symbol, period, payload, exc in _calculate_chunk(chunk, members, *args, cancelled):
+                    def records():
+                        with cache_write_batch(chunk):
+                            yield from _calculate_chunk(chunk, members, *args, cancelled)
+                    if sample:
+                        rows, timing = profile_market_call(lambda: list(records()), enabled=True)
+                        diagnostics["samples"].append({"members": len(members), **timing})
+                        stream = nullcontext(rows)
+                    else:
+                        stream = closing(records())
+                    with stream as rows:
+                        for symbol, period, payload, exc in rows:
                             if exc is not None:
                                 report(TheoryBatchError(symbol, type(exc).__name__, str(exc), period=period), exc)
                             else:
@@ -363,11 +421,15 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
                 groups = [members[i:i + width] for i in range(0, len(members), width)]
                 with mapped_market_chunk(chunk) as shard:
                     try:
-                        futures = [executor.submit(_run_shard, shard(group), group, *args) for group in groups]
-                        for future in futures:
+                        futures = [executor.submit(_run_shard, shard(group), group, sample and i == 0, *args)
+                                   for i, group in enumerate(groups)]
+                        for i, future in enumerate(futures):
                             rows = _wait_shard(future, cancelled)
                             if rows is None:
                                 return
+                            if sample and i == 0:
+                                rows, timing = rows
+                                diagnostics["samples"].append({"members": len(groups[i]), **timing})
                             for symbol, period, payload, error in rows:
                                 if cancelled and cancelled():
                                     return

@@ -368,7 +368,9 @@ def test_spawned_market_shards_match_serial_and_preserve_source_reads():
     expected = list(analyze_market(repo, symbols, periods, now, cutoff, workers=1))
     assert repo.reads == 1
     repo.reads = 0
-    actual = list(analyze_market(repo, symbols, periods, now, cutoff, workers=2))
+    diagnostics = {}
+    actual = list(analyze_market(repo, symbols, periods, now, cutoff, workers=2, diagnostics=diagnostics))
+    assert diagnostics["worker_count"] == 2 and len(diagnostics["samples"]) == 1
     assert repo.reads == 1
     assert actual == expected
     _ANALYSIS_WORK.clear()
@@ -721,3 +723,18 @@ def test_swing_checkpoint_reuses_converged_rolling_window_and_corrected_prefix(r
     shortened = corrected[:120]
     assert gann_swing_indicator(shortened, reversal, orders, checkpoint=checkpoint) == gann_swing_indicator(shortened, reversal, orders)
     assert checkpoint["reused_bars"] == 119
+
+
+def test_market_profile_covers_prepare_and_numerical_stages_without_changing_rows():
+    from app.services import theory_batch
+
+    calls = {"count": 0}
+    def numerical_rows():
+        calls["count"] += 1
+        return [("600000.SH", "day", {"latest": "2025-01-01"}, None)]
+
+    plain, ordinary = theory_batch.profile_market_call(numerical_rows, enabled=False)
+    sampled, profile = theory_batch.profile_market_call(numerical_rows, enabled=True)
+    assert plain == sampled and not ordinary and calls["count"] == 2
+    assert profile["shard_wall_ms"] >= 0
+    assert {"prepare", "chan", "wave_grammar", "wave_cross_period", "gann", "checkpoint_read", "checkpoint_commit"} <= set(profile["stages"])
