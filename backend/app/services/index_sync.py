@@ -476,18 +476,21 @@ def sync_and_persist_etf_daily(
     chunks = chunked(symbols, batch_size)
     for i, chunk in enumerate(chunks):
         sleep_between_batches(i, limit.rpm)
+        nontrading_frames: list[pl.DataFrame] = []
         raw = kline_sync.sync_daily_batch(
             chunk,
             count=count,
             batch_size=None,
             start_time=start_time,
             end_time=end_time,
-            status_root=repo.store.data_dir, status_asset_type="etf",
+            nontrading_frames=nontrading_frames,
         )
+        if not raw.is_empty():
+            total_rows += _persist_etf_frame(raw)
+        for frame in nontrading_frames:
+            repo._record_nontrading_evidence("etf", frame, "tickflow_daily_batch")
         if raw.is_empty():
             continue
-
-        total_rows += _persist_etf_frame(raw)
         logger.info("etf daily synced: %d/%d chunks, +%d rows", i + 1, len(chunks), raw.height)
         if on_chunk_done:
             on_chunk_done(i + 1, len(chunks))

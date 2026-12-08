@@ -12,7 +12,7 @@ from tivelo_data.legacy.repository_files import date_partition_files
 from app.market_time import cn_now
 from app.repository import daily_dirname
 from app.services import daily_health, strategy_run_queue, theory_screen_snapshot
-from app.services.daily_trade_status import _path as status_path
+from app.services.daily_trade_status import _path as status_path, status_pending
 from app.services.engine_jobs.theory_index import direction_value, strategy_evidence_grade
 from app.services.shared_work import WorkBusyError
 from app.services.theory_batch import CHUNK_SIZE, analyze_market
@@ -43,6 +43,8 @@ class TheoryScreenRequest(BaseModel):
 def source_identity(repo,asset,cutoff,basis):
     root=Path(repo.store.data_dir)
     daily_health.assert_usable(root,asset,end=cutoff)
+    if status_pending(root, asset):
+        raise ValueError("停牌凭证补录尚未完成，暂不能发布或使用新的收盘选股快照")
     files=date_partition_files(root/daily_dirname(asset),(cutoff-timedelta(days=9000)).replace(day=1),cutoff)
     status = status_path(root)
     other = [status, status.with_name(status.name + "-wal")]
@@ -60,7 +62,10 @@ def source_identity(repo,asset,cutoff,basis):
     # its complete revision identity. Do not stat every partition a second time.
     daily = tuple((str(path), size, mtime, ctime, dev, ino)
                   for path, (dev, ino, size, mtime, ctime) in sorted(files.items()))
-    return digest((code_version(),daily_health.revision(root,asset), daily + tuple(identity(p) for p in other)))
+    version = digest((code_version(),daily_health.revision(root,asset), daily + tuple(identity(p) for p in other)))
+    if status_pending(root, asset):
+        raise ValueError("停牌凭证补录尚未完成，暂不能发布或使用新的收盘选股快照")
+    return version
 
 
 class ScreenSnapshotError(ValueError):

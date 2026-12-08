@@ -136,3 +136,55 @@ def test_repair_records_evidence_after_successful_write(tmp_path, monkeypatch):
     assert calls, "evidence observation must run once the repair is persisted"
     repaired = pl.read_parquet(tmp_path / "kline_daily" / f"date={DAY.isoformat()}" / "part.parquet")
     assert repaired.filter(pl.col("symbol") == "600000.SH")["open"].item() == 0.
+
+
+@pytest.mark.parametrize("asset", ["stock", "etf"])
+def test_tickflow_corrupt_store_does_not_stop_main_ingest(tmp_path, monkeypatch, asset):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from app.services import index_sync, kline_sync
+
+    repo = _repo(tmp_path)
+    symbol = "600000.SH" if asset == "stock" else "510300.SH"
+    raw = _frame([traded_row(symbol), zero_row("600001.SH")]).drop("date").with_columns(
+        pl.lit(int(datetime(2026, 11, 2, tzinfo=timezone.utc).timestamp() * 1000)).alias("timestamp"))
+    monkeypatch.setattr(kline_sync.preferences, "get_daily_data_provider", lambda: "tickflow")
+    monkeypatch.setattr(kline_sync, "get_client", lambda: SimpleNamespace(klines=SimpleNamespace(batch=lambda *a, **kw: None)))
+    monkeypatch.setattr(kline_sync, "_sdk_call_with_deadline", lambda call: call())
+    monkeypatch.setattr(kline_sync, "_compact_klines_to_df", lambda _: raw)
+    monkeypatch.setattr(index_sync, "_load_etf_factors", lambda _: pl.DataFrame())
+    monkeypatch.setattr(index_sync, "compute_enriched", lambda *a, **kw: pl.DataFrame())
+    capset = SimpleNamespace(has=lambda _: True, limits=lambda _: None)
+    path = daily_trade_status._path(tmp_path)
+    path.write_bytes(b"corrupt test version")
+    if asset == "stock":
+        count = kline_sync.sync_and_persist_daily_batch([symbol], repo, capset)
+        folder = "kline_daily"
+    else:
+        count = index_sync.sync_and_persist_etf_daily(repo, capset, symbols_override=[symbol])
+        folder = "kline_etf_daily"
+    assert count == 1
+    assert pl.read_parquet(tmp_path / folder / f"date={DAY}" / "part.parquet")["symbol"].to_list() == [symbol]
+    assert daily_trade_status.status_pending(tmp_path, asset)
+    path.unlink()
+    if asset == "stock":
+        assert kline_sync.sync_and_persist_daily_batch([symbol], repo, capset) == 1
+    else:
+        assert index_sync.sync_and_persist_etf_daily(repo, capset, symbols_override=[symbol]) == 1
+    assert not daily_trade_status.status_pending(tmp_path, asset)
+    assert DAY in read_daily_status(tmp_path, asset, "600001.SH", DAY, DAY)
+
+
+def test_locked_store_keeps_affected_evidence_unknown_until_same_keys_return(tmp_path):
+    frame = _frame([zero_row("600000.SH")])
+    observe_daily_status(tmp_path, "stock", frame, "test", cutoff=DAY)
+    with sqlite3.connect(daily_trade_status._path(tmp_path)) as lock:
+        lock.execute("BEGIN IMMEDIATE")
+        daily_trade_status.record_daily_status(tmp_path, "stock", _frame([traded_row("600000.SH")]), "test")
+    assert daily_trade_status.status_pending(tmp_path, "stock")
+    assert not read_daily_status(tmp_path, "stock", "600000.SH", DAY, DAY)
+    daily_trade_status.record_daily_status(tmp_path, "stock", _frame([traded_row("600001.SH")]), "test")
+    assert daily_trade_status.status_pending(tmp_path, "stock")
+    daily_trade_status.record_daily_status(tmp_path, "stock", _frame([traded_row("600000.SH")]), "test")
+    assert not daily_trade_status.status_pending(tmp_path, "stock")
+    assert not read_daily_status(tmp_path, "stock", "600000.SH", DAY, DAY)

@@ -1824,19 +1824,20 @@ class KlineRepository:
         return prices
 
     def get_daily_nontrading_evidence(self, symbol: str, start: date, end: date):
-        from app.services.daily_trade_status import _path, read_daily_status
+        from app.services.daily_trade_status import _path, _pending_path, read_daily_status
         from app.services.market_raw_snapshot import pin_auxiliary
 
         path = _path(self.store.data_dir)
-        pin_auxiliary(path, path.with_name(path.name + "-wal"))
-        return read_daily_status(self.store.data_dir, self.resolve_asset_type(symbol), symbol, start, end)
+        asset = self.resolve_asset_type(symbol)
+        pin_auxiliary(path, path.with_name(path.name + "-wal"), _pending_path(self.store.data_dir, asset))
+        return read_daily_status(self.store.data_dir, asset, symbol, start, end)
 
     def get_daily_nontrading_evidence_batch(self, symbols, start, end, asset_type):
-        from app.services.daily_trade_status import _path, read_daily_status_many
+        from app.services.daily_trade_status import _path, _pending_path, read_daily_status_many
         from app.services.market_raw_snapshot import pin_auxiliary
 
         path = _path(self.store.data_dir)
-        pin_auxiliary(path, path.with_name(path.name + "-wal"))
+        pin_auxiliary(path, path.with_name(path.name + "-wal"), _pending_path(self.store.data_dir, asset_type))
         return read_daily_status_many(self.store.data_dir, asset_type, symbols, start, end)
 
     def get_theory_factor_events(self, symbol: str, end: date, asset_type: str) -> pl.DataFrame:
@@ -2650,12 +2651,9 @@ class KlineRepository:
         before the write would instead publish evidence for data that may
         never land.
         """
-        from app.services.daily_trade_status import observe_daily_status
+        from app.services.daily_trade_status import record_daily_status
 
-        try:
-            observe_daily_status(self.store.data_dir, asset_type, df, source)
-        except Exception:  # noqa: BLE001 - evidence is advisory, bars are authoritative
-            logger.warning("非交易凭证记录失败 (asset=%s, source=%s)", asset_type, source, exc_info=True)
+        record_daily_status(self.store.data_dir, asset_type, df, source)
 
     def append_daily(self, df: pl.DataFrame) -> None:
         """按日分区写入日K数据 (merge-upsert)。"""

@@ -4,7 +4,9 @@ Absence from a provider response is never evidence of suspension. Keep the
 original daily observation's reason before the normalizer removes it.
 Current archive reconstruction, not historical vendor publication timestamps.
 """
+import logging
 import sqlite3
+from threading import RLock
 from contextlib import closing
 from datetime import date
 from pathlib import Path
@@ -15,10 +17,57 @@ from app.market_time import cn_now
 from app.services.today_research import closed_through
 
 DB = "daily_trade_status.sqlite3"
+_PENDING_LOCK = RLock()
+# Fail closed in-process if the durable marker itself could not be written.
+_PENDING_UNDURABLE = set()
+logger = logging.getLogger(__name__)
 
 
 def _path(root):
     return Path(root) / DB
+
+
+def _pending_path(root, asset):
+    return Path(root) / f"daily_trade_status_pending_{asset}.parquet"
+
+
+def status_pending(root, asset):
+    marker = _pending_path(root, asset)
+    return marker in _PENDING_UNDURABLE or marker.exists()
+
+
+def record_daily_status(root, asset, frame, source):
+    """Commit optional evidence after the primary write; retry by re-observation.
+
+    A successful batch only clears pending keys it actually re-observed. Do
+    not replay old answers from a failed source after a later data revision.
+    """
+    if asset not in ("stock", "etf") or frame.is_empty() or not {"date", "symbol"} <= set(frame.columns):
+        return
+    from app.services.fs_utils import atomic_write_parquet
+
+    marker = _pending_path(root, asset)
+    with _PENDING_LOCK:
+        try:
+            cutoff = closed_through(cn_now())
+            observe_daily_status(root, asset, frame, source, cutoff=cutoff)
+            if marker.exists():
+                keys = frame.filter(pl.col("date") <= cutoff).select("symbol", "date").drop_nulls().unique()
+                pending = pl.read_parquet(marker).join(keys, on=["symbol", "date"], how="anti")
+                if pending.is_empty():
+                    marker.unlink()
+                else:
+                    atomic_write_parquet(pending, marker)
+        except Exception:  # The primary data has already committed.
+            logger.warning("非交易凭证记录失败 (asset=%s, source=%s)", asset, source, exc_info=True)
+            try:
+                keys = frame.filter(pl.col("date") <= closed_through(cn_now())).select("symbol", "date").drop_nulls()
+                if marker.exists():
+                    keys = pl.concat([pl.read_parquet(marker), keys], how="vertical_relaxed")
+                atomic_write_parquet(keys.unique(), marker)
+            except Exception:
+                _PENDING_UNDURABLE.add(marker)
+                logger.exception("无法登记停牌凭证待补录范围 (asset=%s)", asset)
 
 
 def observe_daily_status(root, asset_type, frame, source, *, cutoff=None):
@@ -46,7 +95,7 @@ def observe_daily_status(root, asset_type, frame, source, *, cutoff=None):
     if halted.is_empty() and not path.exists():
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path, timeout=30)) as db, db:
+    with closing(sqlite3.connect(path, timeout=0.5)) as db, db:
         db.execute("""CREATE TABLE IF NOT EXISTS evidence (
             asset TEXT NOT NULL, symbol TEXT NOT NULL, day TEXT NOT NULL,
             source TEXT NOT NULL, reason TEXT NOT NULL,
@@ -78,27 +127,14 @@ def observe_daily_status(root, asset_type, frame, source, *, cutoff=None):
 
 
 def read_daily_status(root, asset_type, symbol, start, end):
-    path = _path(root)
-    if asset_type not in ("stock", "etf") or not path.exists():
-        return {}
-    with closing(sqlite3.connect(path, timeout=30)) as db:
-        # An archive may be in its initial transaction. No published evidence
-        # is visible until that transaction has created the table.
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evidence'").fetchone():
-            return {}
-        rows = db.execute("""SELECT day, source, reason FROM evidence
-            WHERE asset=? AND symbol=? AND day BETWEEN ? AND ? ORDER BY day""",
-            (asset_type, symbol, start.isoformat(), end.isoformat())).fetchall()
-    return {date.fromisoformat(day): {"source": source, "reason": reason}
-            for day, source, reason in rows}
-
-
+    return read_daily_status_many(root, asset_type, [symbol], start, end)[symbol]
 
 def read_daily_status_many(root, asset_type, symbols, start, end):
     """Bulk positive nontrading evidence; absent evidence remains unknown."""
     result = {symbol: {} for symbol in symbols}
     path = _path(root)
-    if not result or asset_type not in ("stock", "etf") or not path.exists():
+    if (not result or asset_type not in ("stock", "etf") or not path.exists()
+            or status_pending(root, asset_type)):
         return result
     with closing(sqlite3.connect(path, timeout=30)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evidence'").fetchone():
