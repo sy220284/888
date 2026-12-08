@@ -508,7 +508,13 @@ def test_partition_manifest_reuses_fresh_file_identity_and_preserves_screen_vers
         st=p.stat()
         return str(p),st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_dev,st.st_ino
     expected = digest((screen.code_version(),daily_health.revision(root,"stock"),
-                       tuple(old_identity(p) for p in [*sorted(files),status_path(root)])))
+                       tuple(old_identity(p) for p in [*sorted(files),status_path(root),
+                             status_path(root).with_name(status_path(root).name + "-wal")])))
+    assert screen.source_identity(repo,"stock",cutoff,"raw")==expected
+    wal = status_path(root).with_name(status_path(root).name + "-wal")
+    wal.write_bytes(b"new transaction")
+    assert screen.source_identity(repo,"stock",cutoff,"raw")!=expected
+    wal.unlink()
     assert screen.source_identity(repo,"stock",cutoff,"raw")==expected
     changed=next(iter(files))
     changed.write_bytes(b"revised content")
@@ -688,3 +694,30 @@ def test_one_source_panel_supplies_three_compute_chunks(monkeypatch):
     monkeypatch.setattr(memory_budget, "memory_budget", lambda: memory_budget.MemoryBudget(1024**3, 512*1024**2))
     assert list(analyze_market(repo, symbols, ("day",), now, workers=1)) == actual
     assert list(map(len, reads)) == [64, 64, 22]
+
+@pytest.mark.parametrize("reversal", [1, 3])
+def test_swing_checkpoint_reuses_converged_rolling_window_and_corrected_prefix(reversal):
+    from random import Random
+    from json import dumps, loads
+
+    rng = Random(781)
+    start = date(2024, 1, 1)
+    bars = [{"date": (start+timedelta(days=i)).isoformat(),
+             "high": 100+sin(i/6)*12+rng.random(),
+             "low": 96+sin(i/6)*12-rng.random()} for i in range(460)]
+    orders = {bars[i]["date"]: "high_then_low" for i in range(10, 430, 17)}
+    checkpoint = {}
+    assert gann_swing_indicator(bars[:420], reversal, orders, checkpoint=checkpoint) == gann_swing_indicator(bars[:420], reversal, orders)
+    checkpoint = loads(dumps(checkpoint))
+    # A genuine rolling window must drop origin-dependent events and reuse
+    # only the suffix after every state variable matches.
+    rolled = bars[1:421]
+    assert gann_swing_indicator(rolled, reversal, orders, checkpoint=checkpoint) == gann_swing_indicator(rolled, reversal, orders)
+    assert checkpoint["reused_bars"] > 300
+    corrected = [dict(row) for row in rolled]
+    corrected[350]["high"] += 2
+    assert gann_swing_indicator(corrected, reversal, orders, checkpoint=checkpoint) == gann_swing_indicator(corrected, reversal, orders)
+    assert checkpoint["reused_bars"] == 349
+    shortened = corrected[:120]
+    assert gann_swing_indicator(shortened, reversal, orders, checkpoint=checkpoint) == gann_swing_indicator(shortened, reversal, orders)
+    assert checkpoint["reused_bars"] == 119

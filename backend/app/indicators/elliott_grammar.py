@@ -11,6 +11,8 @@ from fractions import Fraction
 from functools import lru_cache
 from itertools import pairwise, product
 from math import lcm
+from hashlib import sha256
+import json
 
 from app.indicators.elliott_guidelines import guideline_score
 from app.indicators.theory_rulebook import EW
@@ -447,11 +449,15 @@ class _CellProof:
 def _shift_nodes(nodes, shift):
     if not shift:
         return nodes
+    shifted = {}
     def shift_node(node):
-        span = node["span"]
-        return {**node, "span": {**span, "first_index": span["first_index"] + shift,
+        identity = id(node)
+        if identity not in shifted:
+            span = node["span"]
+            shifted[identity] = {**node, "span": {**span, "first_index": span["first_index"] + shift,
                                   "last_index": span["last_index"] + shift},
                 "children": [shift_node(child) for child in node["children"]]}
+        return shifted[identity]
     return tuple(shift_node(node) for node in nodes)
 
 
@@ -476,10 +482,15 @@ class WaveProofGraph:
         self.replayed = 0
         self.changed = False
         if checkpoint:
-            def freeze(value):
-                return tuple(map(freeze, value)) if isinstance(value, (tuple, list)) else value
-            for key, nodes, deps, partitions, combinations, pruned, limited, origin in checkpoint["cells"]:
-                self.put(freeze(key), _CellProof(tuple(nodes), freeze(deps), partitions,
+            nodes = []
+            def restored_node(index):
+                if type(index) is not int or not 0 <= index < len(nodes):
+                    raise ValueError("波浪证据节点引用无效")
+                return nodes[index]
+            for node in checkpoint["nodes"]:
+                nodes.append({**node, "children": [restored_node(i) for i in node["children"]]})
+            for key, refs, deps, partitions, combinations, pruned, limited, origin in checkpoint["cells"]:
+                self.put(tuple(key), _CellProof(tuple(restored_node(i) for i in refs), tuple(map(tuple, deps)), partitions,
                                                 combinations, pruned, limited, origin))
             for key, proof in checkpoint.get("subdivision_cells", ()):
                 self.put_subdivision(key, proof)
@@ -504,7 +515,7 @@ class WaveProofGraph:
 
     @staticmethod
     def cell_weight(key, proof):
-        return 256 + 160*len(key[-1]) + 128*len(proof.dependencies) + 2048*len(proof.nodes)
+        return 256 + 160*key[-2] + 128*len(proof.dependencies) + 2048*len(proof.nodes)
 
     def get(self, key):
         proof = self.cells.get(key)
@@ -527,9 +538,21 @@ class WaveProofGraph:
         self.changed = True
 
     def checkpoint(self):
-        return {"cells": [(key, proof.nodes, proof.dependencies, proof.partitions, proof.combinations,
+        # Child references are written before their parents. Repeated recursive
+        # evidence is stored once, without changing candidate order or costs.
+        nodes = []
+        indices = {}
+        def node_index(node):
+            identity = id(node)
+            if identity not in indices:
+                children = [node_index(child) for child in node["children"]]
+                indices[identity] = len(nodes)
+                nodes.append({**node, "children": children})
+            return indices[identity]
+        cells = [(key, [node_index(n) for n in proof.nodes], proof.dependencies, proof.partitions, proof.combinations,
                            proof.beam_pruned, proof.depth_limited, proof.origin)
-                          for key, proof in self.cells.items()],
+                          for key, proof in self.cells.items()]
+        return {"nodes": nodes, "cells": cells,
                 "subdivision_cells": list(self.subdivision_cells.items())}
 
 def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True, beam_width=4,
@@ -751,9 +774,17 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     def local_key(kind,a,b,final,depth):
         return (kind,a,b,final) if max_depth is None else (kind,a,b,final,depth)
 
+    # All family/depth cells on the same interval share exact geometry.
+    # Persist its canonical identity once instead of repeating whole pivot
+    # lattices in every cell and recursively rebuilding those keys on load.
+    @lru_cache(None)
+    def interval_identity(a, b):
+        evidence = (tuple(proof_edge(i) for i in range(a,b)), lattice[a:b+1])
+        return sha256(json.dumps(evidence, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
     def graph_key(kind,a,b,final,depth):
         return (kind, final, None if max_depth is None else max_depth-depth,
-                beam_width, tuple(proof_edge(i) for i in range(a,b)), lattice[a:b+1])
+                beam_width, b-a+1, interval_identity(a,b))
 
     def replay(kind,a,b,final,depth):
         # First construct a bounded transaction against the local memo.

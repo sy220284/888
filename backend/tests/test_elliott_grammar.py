@@ -423,3 +423,21 @@ def test_persistent_proof_graph_rebases_and_invalidates_exact_interval_evidence(
         check(axis, restored)
         assert restored.replayed > 0
         assert restored.weight <= restored.max_weight
+
+
+def test_checkpoint_packs_shared_wave_nodes_once():
+    import json
+    from app.indicators.elliott_grammar import WaveProofGraph, _CellProof
+
+    leaf = {"span": {"first_index": 1, "last_index": 2}, "children": []}
+    parent = {"span": {"first_index": 1, "last_index": 3}, "children": [leaf]}
+    graph = WaveProofGraph([])
+    first, second = ("first", 2, 0), ("second", 2, 0)
+    graph.put(first, _CellProof((leaf,), (), 1, 0, False, False, 0))
+    graph.put(second, _CellProof((parent, leaf), (first,), 2, 1, False, False, 0))
+    packed = json.loads(json.dumps(graph.checkpoint()))
+    assert len(packed["nodes"]) == 2
+    restored = WaveProofGraph([], checkpoint=packed)
+    assert restored.cells == graph.cells
+    assert restored.cells[first].nodes[0] is restored.cells[second].nodes[0]["children"][0]
+    assert restored.cells[first].nodes[0] is restored.cells[second].nodes[1]

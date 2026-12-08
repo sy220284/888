@@ -409,25 +409,54 @@ def gann_swing_indicator(
     run_direction = None
     run_length = 0
     last_top = last_bottom = None
-    begin = 1
     signature = None
+    trace = []
+    previous_trace = []
+    offset = common = reused = 0
+    begin = 1
+    event_lists = (turns, breaks, ambiguous, ambiguity_evidence, ordered_dates)
+
+    def capture():
+        return [direction, direction_known_at,
+                extreme["date"] if extreme else None, extreme["price"] if extreme else None,
+                structural, last_top, last_bottom, run_direction, run_length]
+
+    def restore(state):
+        nonlocal direction, direction_known_at, extreme, structural, last_top, last_bottom, run_direction, run_length
+        (direction, direction_known_at, extreme_date, extreme_price,
+         structural, last_top, last_bottom, run_direction, run_length) = state
+        extreme = {"date": extreme_date, "price": extreme_price} if extreme_date is not None else None
+
+    def record():
+        return [capture(), [len(events) for events in event_lists]]
+
     if checkpoint is not None:
         from copy import deepcopy
-        # A canonical list representation survives JSON persistence exactly.
         signature = [[row["date"], row["high"], row["low"], (outside_orders or {}).get(row["date"])] for row in bars]
         prior = checkpoint.get("signature", [])
         old = checkpoint.get("result")
-        if old and "direction_known_at" in old and old["reversal_days"] == reversal_days and prior and signature[:len(prior)] == prior:
-            state = deepcopy(old)
-            begin = len(prior)
-            direction, extreme = state["direction"], state["active_extreme"]
-            direction_known_at = state["direction_known_at"]
-            turns, breaks = state["turns"], state["breaks"]
-            ambiguous, ambiguity_evidence = state["ambiguous_dates"], state["ambiguity_evidence"]
-            ordered_dates = state["ordered_outside_dates"]
-            structural, last_top, last_bottom = state["structural_break_direction"], state["last_top"], state["last_bottom"]
-            run_direction, run_length = state["reversal_run"]["direction"], state["reversal_run"]["days"]
-    for i in range(begin, len(bars)):
+        previous_trace = checkpoint.get("trace", [])
+        if old and old["reversal_days"] == reversal_days and len(prior) == len(previous_trace) and prior and signature:
+            # Align the exact overlap by date. A correction terminates the
+            # eligible prefix; nothing after it can be copied as evidence.
+            offset = next((i for i, row in enumerate(prior) if row[0] == signature[0][0]), len(prior))
+            while common < min(len(signature), len(prior)-offset) and signature[common] == prior[offset+common]:
+                common += 1
+            old_events = tuple(old[name] for name in (
+                "turns", "breaks", "ambiguous_dates", "ambiguity_evidence", "ordered_outside_dates"))
+            if offset == 0 and common:
+                trace = previous_trace[:common]
+                state, counts = trace[-1]
+                restore(state)
+                for events, source, count in zip(event_lists, old_events, counts):
+                    events.extend(deepcopy(source[:count]))
+                begin = common
+                reused = max(0, common-1)
+        if not trace and bars:
+            trace.append(record())
+
+    def advance(i):
+        nonlocal direction, direction_known_at, extreme, structural, last_top, last_bottom, run_direction, run_length
         prev, row = bars[i - 1], bars[i]
         higher = row["high"] > prev["high"]
         lower = row["low"] < prev["low"]
@@ -443,7 +472,7 @@ def gann_swing_indicator(
             # without manufacturing a confirmed turn at the earlier extreme.
             direction, extreme, direction_known_at = None, None, None
             run_direction, run_length = None, 0
-            continue
+            return
         if phases is not None:
             ordered_dates.append(row["date"])
             # An outside day cannot establish the direction from a flat state
@@ -459,7 +488,7 @@ def gann_swing_indicator(
             phases = (move,) if move else ()
         if not phases:
             run_direction, run_length = None, 0
-            continue
+            return
         prior_top, prior_bottom = last_top, last_bottom
         for move in phases:
             if move == run_direction:
@@ -505,6 +534,27 @@ def gann_swing_indicator(
             direction = move
             direction_known_at = row["date"]
             extreme = {"date": row["date"], "price": price}
+    i = begin
+    while i < len(bars):
+        advance(i)
+        if checkpoint is not None:
+            trace.append(record())
+            # Sliding windows have a new origin. Only reuse the old suffix
+            # after the complete causal state has converged, not merely when
+            # the input dates coincide. Copy only events confirmed after i;
+            # a turn's earlier extreme date is deliberately not its cutoff.
+            if offset and i < common-1 and capture() == previous_trace[offset+i][0]:
+                first, last = previous_trace[offset+i][1], previous_trace[offset+common-1][1]
+                adjustment = [len(events)-count for events, count in zip(event_lists, first)]
+                for events, source, a, b in zip(event_lists, old_events, first, last):
+                    events.extend(deepcopy(source[a:b]))
+                trace.extend([state, [count+delta for count, delta in zip(counts, adjustment)]]
+                             for state, counts in previous_trace[offset+i+1:offset+common])
+                restore(trace[-1][0])
+                reused += common-i-1
+                i = common
+                continue
+        i += 1
     result = {
         "reversal_days": reversal_days, "direction": direction, "direction_known_at": direction_known_at,
         "structural_break_direction": structural,
@@ -522,5 +572,5 @@ def gann_swing_indicator(
                       wide_policy={"lookback": lookback, "range_ratio": ratio, "near_fraction": near},
                       exception_events=exceptions)
     if checkpoint is not None:
-        checkpoint.update(signature=signature, result=deepcopy(result))
+        checkpoint.update(signature=signature, result=deepcopy(result), trace=trace, reused_bars=reused)
     return result

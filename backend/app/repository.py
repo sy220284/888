@@ -1832,7 +1832,11 @@ class KlineRepository:
         return read_daily_status(self.store.data_dir, self.resolve_asset_type(symbol), symbol, start, end)
 
     def get_daily_nontrading_evidence_batch(self, symbols, start, end, asset_type):
-        from app.services.daily_trade_status import read_daily_status_many
+        from app.services.daily_trade_status import _path, read_daily_status_many
+        from app.services.market_raw_snapshot import pin_auxiliary
+
+        path = _path(self.store.data_dir)
+        pin_auxiliary(path, path.with_name(path.name + "-wal"))
         return read_daily_status_many(self.store.data_dir, asset_type, symbols, start, end)
 
     def get_theory_factor_events(self, symbol: str, end: date, asset_type: str) -> pl.DataFrame:

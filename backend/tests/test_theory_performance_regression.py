@@ -94,3 +94,32 @@ def test_regression_review_deduplicates_repeats_but_keeps_dates():
     cases = list(changed_cases(comparison))
     assert [(key, symbol) for key, symbol, _ in cases] == [(key, "A") for key in BEHAVIOR]
     assert all(len(changes) == 2 for _, _, changes in cases)
+
+
+def test_regression_blind_pack_is_prefix_only_and_can_use_existing_review_gate(monkeypatch):
+    from datetime import date
+    from hashlib import sha256
+    import json
+    from types import SimpleNamespace
+    from app.services import three_theories
+    from app.services.theory_label_review import freeze_labels
+    from scripts.audit_theory_regressions import build_regression_blind_pack
+
+    cutoff = date(2026, 12, 1)
+    bars = [{"date": cutoff.isoformat(), "open": 10., "close": 11., "high": 11., "low": 10.}]
+    def prepare(repo, symbol, start, end, now, basis):
+        assert end == repo.cutoff == cutoff
+        assert all(row["date"] <= cutoff for row in repo.rows)
+        return SimpleNamespace(chart=lambda period: SimpleNamespace(bars=bars))
+    monkeypatch.setattr(three_theories, "_prepare_history", prepare)
+    archive = SimpleNamespace(load=lambda symbol: ([{"date": cutoff}, {"date": date(2026, 12, 2)}], []))
+    review = {"cases": [{"symbol": "600000.SH", "cutoff": cutoff.isoformat(), "actual": "ENGINE_RESULT"}]}
+    pack = build_regression_blind_pack(review, archive, "a"*64)
+    assert len(pack["cases"]) == 3
+    assert "ENGINE_RESULT" not in json.dumps(pack)
+    digest = sha256(json.dumps(pack, sort_keys=True).encode()).hexdigest()
+    def submission(reviewer):
+        return {"reviewer": reviewer, "pack_sha256": digest,
+                "reviews": [{"case_id": case["case_id"], "labels": ["test"], "evidence": "synthetic"}
+                            for case in pack["cases"]]}
+    assert len(freeze_labels(pack, digest, submission("test-1"), submission("test-2"))) == 1

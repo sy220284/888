@@ -239,3 +239,18 @@ def test_read_scope_rejects_auxiliary_revision_or_creation(tmp_path):
             snapshot.pin_auxiliary(factor)
             factor.write_bytes(b"second")
             snapshot.pin_auxiliary(factor)
+
+
+def test_repository_bulk_nontrading_pins_wal_even_when_initially_absent(tmp_path):
+    from types import SimpleNamespace
+    from app.repository import KlineRepository
+    from app.services import daily_trade_status
+    from app.services.market_raw_snapshot import read_scope
+
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    day = date(2025, 1, 2)
+    path = daily_trade_status._path(tmp_path)
+    wal = path.with_name(path.name + "-wal")
+    with pytest.raises(ValueError, match="停牌证据已更新"), read_scope():
+        KlineRepository.get_daily_nontrading_evidence_batch(repo, ["000001.SZ"], day, day, "stock")
+        wal.write_bytes(b"new transaction")

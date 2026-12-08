@@ -76,7 +76,7 @@ jobs:
         working-directory: current/backend
         run: |
           if test -f /tmp/theory-ab/comparison.json; then
-            PYTHONPATH="$PWD" uv run --frozen python -m scripts.audit_theory_regressions --reports /tmp/theory-ab --data "$(cat /tmp/market-root)" --output /tmp/theory-ab/regression-review.json
+            PYTHONPATH="$PWD" uv run --frozen python -m scripts.audit_theory_regressions --reports /tmp/theory-ab --data "$(cat /tmp/market-root)" --output /tmp/theory-ab/regression-review.json --blind-output /tmp/theory-ab/regression-blind-pack.json --archive-sha c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3
           fi
       - uses: actions/upload-artifact@v4
         if: always()

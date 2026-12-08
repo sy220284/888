@@ -44,7 +44,8 @@ def source_identity(repo,asset,cutoff,basis):
     root=Path(repo.store.data_dir)
     daily_health.assert_usable(root,asset,end=cutoff)
     files=date_partition_files(root/daily_dirname(asset),(cutoff-timedelta(days=9000)).replace(day=1),cutoff)
-    other=[status_path(root)]
+    status = status_path(root)
+    other = [status, status.with_name(status.name + "-wal")]
     if basis!="raw":
         other.append(root/("adj_factor_etf" if asset=="etf" else "adj_factor")/"all.parquet")
     def identity(path):

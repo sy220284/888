@@ -3,9 +3,7 @@ import json
 from hashlib import sha256
 from math import isfinite, prod
 
-import polars as pl
-
-from app.indicators.pipeline import _apply_adj_factor
+import numpy as np
 
 OHLC = ("open", "high", "low", "close")
 
@@ -43,12 +41,12 @@ def _factor_evidence(rows, events, symbol, cutoff, mode):
 
 
 def project_prices_batch(inputs, cutoff, mode):
-    """Validate each security and preserve the exact production price kernel.
+    """Project the verified event staircase without per-symbol table joins.
 
-    The batch owns the complete adjustment phase. The existing Polars kernel
-    can round a grouped panel differently from a single-symbol panel, so
-    arithmetic is deliberately applied to each symbol's original columns.
-    This preserves strict price comparisons and historical proof digests.
+    The existing production float64 kernel multiplies by the reciprocal
+    of a constant denominator for vector columns (a single row uses scalar
+    division). Preserve that operation order, including the separate HFQ
+    multiplication, for bit-for-bit structural price identity.
     """
     if mode not in ("qfq", "hfq"):
         raise ValueError("复权口径无效")
@@ -59,17 +57,21 @@ def project_prices_batch(inputs, cutoff, mode):
             if not rows:
                 results[symbol] = (rows, meta)
                 continue
-            frame = pl.DataFrame({"symbol": [symbol] * len(rows),
-                                  "date": [row["date"] for row in rows],
-                                  **{key: [row[key] for row in rows] for key in (*OHLC, "volume")}})
-            adjusted = _apply_adj_factor(frame, pl.DataFrame(records))
-            if mode == "hfq":
-                adjusted = adjusted.with_columns([pl.col(key) * total for key in OHLC])
-            adjusted = adjusted.select("date", *OHLC, "volume")
-            valid = pl.all_horizontal(*(pl.col(key).is_finite() & (pl.col(key) > 0) for key in OHLC))
-            if not adjusted.select(valid.fill_null(False).all()).item():
+            ordered = sorted(rows, key=lambda row: row["date"])
+            effective = np.asarray([row["trade_date"].toordinal() for row in records])
+            axis = np.asarray([row["date"].toordinal() for row in ordered])
+            prefix = np.cumprod([row["ex_factor"] for row in records], dtype=np.float64)
+            numerator = np.concatenate(([1.0], prefix))[np.searchsorted(effective, axis, side="right")]
+            prices = np.asarray([[row[key] for key in OHLC] for row in ordered], dtype=np.float64)
+            with np.errstate(over="ignore", invalid="ignore", divide="ignore", under="ignore"):
+                ratio = numerator / prefix[-1] if len(ordered) == 1 else numerator * (1.0 / prefix[-1])
+                prices *= ratio[:, None]
+                if mode == "hfq":
+                    prices *= total
+            if not (np.isfinite(prices).all() and (prices > 0).all()):
                 raise TheoryInputError("复权价格超出有效范围")
-            results[symbol] = (adjusted.to_dicts(), meta)
+            results[symbol] = ([{"date": row["date"], **dict(zip(OHLC, values)), "volume": row["volume"]}
+                                for row, values in zip(ordered, prices.tolist())], meta)
         except MemoryError:
             raise
         except Exception as exc:

@@ -79,7 +79,7 @@ def test_columnar_projection_matches_existing_pipeline_bit_for_bit(mode):
 
 
 @pytest.mark.parametrize("mode", ["qfq", "hfq"])
-def test_market_adjustment_preserves_exact_kernel_and_isolates_invalid_securities(mode, monkeypatch):
+def test_market_adjustment_preserves_exact_kernel_and_isolates_invalid_securities(mode):
     from app.services import theory_price_basis as basis
     from random import Random
     from app.indicators.pipeline import _apply_adj_factor
@@ -102,12 +102,32 @@ def test_market_adjustment_preserves_exact_kernel_and_isolates_invalid_securitie
             old = old.with_columns([pl.col(key)*prod(r["ex_factor"] for r in events) for key in basis.OHLC])
         expected[symbol] = old.select("date", *basis.OHLC, "volume").to_dicts()
     inputs["bad"] = (rows, [{"trade_date":days[0],"ex_factor":0.0}])
-    calls = []
-    def counted(frame, factors):
-        calls.append(frame["symbol"].n_unique())
-        return _apply_adj_factor(frame, factors)
-    monkeypatch.setattr(basis, "_apply_adj_factor", counted)
     results, errors = basis.project_prices_batch(inputs, days[-1], mode)
-    assert calls == [1] * 7
     assert {symbol: value[0] for symbol,value in results.items()} == expected
     assert set(errors) == {"bad"}
+
+@pytest.mark.parametrize("size", [1, 2, 3, 7, 8, 17, 420])
+@pytest.mark.parametrize("mode", ["qfq", "hfq"])
+def test_staircase_projection_preserves_scalar_and_vector_rounding(size, mode):
+    from random import Random
+    from math import prod
+    import polars as pl
+    from app.indicators.pipeline import _apply_adj_factor
+
+    rng = Random(854)
+    symbol = "600000.SH"
+    start = date(2020, 1, 1)
+    days = [start + timedelta(days=i) for i in range(size)]
+    rows = [{"date": day, "open": price, "high": price * 1.01,
+             "low": price * .99, "close": price, "volume": None}
+            for day in days for price in [rng.uniform(1, 200)]]
+    events = [{"trade_date": start-timedelta(days=1), "ex_factor": .86234589}]
+    events += [{"trade_date": day, "ex_factor": rng.uniform(.9, 1.1)} for day in days[::3]]
+    expected = _apply_adj_factor(pl.DataFrame([{"symbol":symbol, **row} for row in rows]),
+                                  pl.DataFrame([{"symbol":symbol, **event} for event in events]))
+    fields = ("open", "high", "low", "close")
+    if mode == "hfq":
+        total = prod(event["ex_factor"] for event in events)
+        expected = expected.with_columns([pl.col(key)*total for key in fields])
+    actual, _ = project_prices(rows, events, symbol, days[-1], mode)
+    assert actual == expected.select("date", *fields, "volume").to_dicts()
