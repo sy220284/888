@@ -3,7 +3,7 @@
 import json
 from contextlib import ExitStack
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import cached_property, lru_cache
 from hashlib import sha256
@@ -40,6 +40,7 @@ from app.indicators.theory_search_budget import SearchLedger
 from app.polars_guard import guarded_collect
 from app.repository import RawDailyUnavailable
 from app.services.shared_work import SharedWork
+from app.services.market_raw_snapshot import read_scope
 from app.services.theory_checkpoints import (
     cached_gann_swing,
     daily_f1_checkpoint,
@@ -466,53 +467,121 @@ def _axis_digest(bars):
     return sha256(json.dumps(bars, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+class _FrozenRecord(dict):
+    """JSON-compatible immutable input record; response copies are ordinary dicts."""
+
+    def _immutable(self, *args, **kwargs):
+        raise TypeError("已冻结三理论行情不可修改")
+
+    __setitem__ = __delitem__ = clear = pop = popitem = setdefault = update = __ior__ = _immutable
+
+    def __deepcopy__(self, memo):
+        return {deepcopy(k, memo): deepcopy(v, memo) for k, v in self.items()}
+
+
+class _FrozenRows(list):
+    """Retain list wire semantics while preventing shared chart mutation."""
+
+    def _immutable(self, *args, **kwargs):
+        raise TypeError("已冻结三理论行情不可修改")
+
+    __setitem__ = __delitem__ = append = clear = extend = insert = pop = remove = reverse = sort = __iadd__ = __imul__ = _immutable
+
+    def __deepcopy__(self, memo):
+        return [deepcopy(value, memo) for value in self]
+
+
+def _freeze(value):
+    if isinstance(value, (_FrozenRecord, _FrozenRows)):
+        return value
+    if isinstance(value, dict):
+        return _FrozenRecord((k, _freeze(v)) for k, v in value.items())
+    if isinstance(value, list):
+        return _FrozenRows(_freeze(v) for v in value)
+    return value
+
+
+def _freeze_rows(rows):
+    # The admitted OHLC and factor record schemas contain scalar values only.
+    if isinstance(rows, _FrozenRows):
+        return rows
+    return _FrozenRows(row if isinstance(row, _FrozenRecord) else _FrozenRecord(row) for row in rows)
+
+
 @dataclass(frozen=True)
 class PreparedChart:
-    """Shared read-only calculation input; coverage is copied by response assembly."""
+    """One sealed chart shared by all calculations and copied at response boundary."""
 
     rows: list[dict]
     bars: list[dict]
     coverage: dict
+
+    def __post_init__(self):
+        for name in ("rows", "bars"):
+            object.__setattr__(self, name, _freeze_rows(getattr(self, name)))
+        object.__setattr__(self, "coverage", _freeze(self.coverage))
 
     @cached_property
     def digest(self):
         return _axis_digest(self.bars)
 
 
+@dataclass(frozen=True)
 class PreparedTheoryHistory:
-    """Memoize closed slices within one security, input version and cutoff.
+    """Named, version-bound source shared by chart, batch and replay calculation."""
 
-    Buckets and crossing coordinates share the same prepared object; no global
-    cache crosses securities, data revisions, or replay requests.
-    """
+    symbol: str
+    start: date
+    end: date
+    calendar_now: datetime
+    price_basis: str
+    sessions: list[date]
+    nontrading: dict
+    raw_history: list[dict]
+    factors: list[dict]
+    history: list[dict]
+    basis_meta: dict
+    basis_label: str
+    quarantined_dates: tuple[date, ...]
+    _charts: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
-    def __init__(self, end, source):
-        self.end = end
-        self.source = source
-        self._charts = {}
+    def __post_init__(self):
+        # Unadjusted bars and the raw prefix are the same object; freeze once.
+        same_history = self.history is self.raw_history
+        for name in ("sessions", "nontrading", "basis_meta"):
+            object.__setattr__(self, name, _freeze(getattr(self, name)))
+        for name in ("raw_history", "factors"):
+            object.__setattr__(self, name, _freeze_rows(getattr(self, name)))
+        object.__setattr__(self, "history", self.raw_history if same_history else _freeze_rows(self.history))
+
+    def require(self, symbol, start, end, calendar_now, price_basis):
+        if (symbol, start, end, calendar_now, price_basis) != (
+            self.symbol, self.start, self.end, self.calendar_now, self.price_basis
+        ):
+            raise ValueError("已准备行情与实际请求的证券、范围、日历时点或复权口径不一致")
 
     @cached_property
     def raw_digest(self):
-        return _axis_digest(_serialize_axis(self.source[2]))
+        return _axis_digest(_serialize_axis(self.raw_history))
 
     @cached_property
     def sessions_digest(self):
-        return sha256(",".join(day.isoformat() for day in self.source[0]).encode()).hexdigest()
+        return sha256(",".join(day.isoformat() for day in self.sessions).encode()).hexdigest()
 
     @cached_property
     def nontrading_digest(self):
-        rows = {day.isoformat(): value for day, value in sorted(self.source[1].items())}
+        rows = {day.isoformat(): value for day, value in sorted(self.nontrading.items())}
         return sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
 
     def chart(self, period):
         key = ("chart", period)
         if key not in self._charts:
-            sessions, nontrading, _, _, history, *_ = self.source
             start = _period_start(self.end, period)
             complete, coverage = _complete_input(
-                [row for row in history if row["date"] >= start], period, self.end, sessions, nontrading,
+                [row for row in self.history if row["date"] >= start], period, self.end,
+                self.sessions, self.nontrading,
             )
-            rows = _aggregate(complete, period, self.end, sessions)[-_CHART_LIMIT:]
+            rows = _aggregate(complete, period, self.end, self.sessions)[-_CHART_LIMIT:]
             self._charts[key] = PreparedChart(rows, _serialize_axis(rows), coverage)
         return self._charts[key]
 
@@ -520,11 +589,10 @@ class PreparedTheoryHistory:
         key = ("cross", period)
         if key not in self._charts:
             if period == "day":
-                sessions, nontrading, _, _, history, *_ = self.source
-                rows, coverage = _complete_input(history, "day", self.end, sessions, nontrading)
+                rows, coverage = _complete_input(self.history, "day", self.end, self.sessions, self.nontrading)
             elif period == "week":
                 daily = self.cross_axis("day")
-                rows = _aggregate(daily.rows, "week", self.end, self.source[0])
+                rows = _aggregate(daily.rows, "week", self.end, self.sessions)
                 coverage = daily.coverage
             else:
                 raise ValueError("跨周期校验仅接受日和周线")
@@ -533,17 +601,25 @@ class PreparedTheoryHistory:
 
 
 def _prepare_history(repo, symbol, history_start, end, calendar_now, price_basis):
+    # One observation pins the raw partitions, factor archive and nontrading
+    # evidence together; no response may combine revisions across the read.
+    with read_scope():
+        return _prepare_history_bound(repo, symbol, history_start, end, calendar_now, price_basis)
+
+
+def _prepare_history_bound(repo, symbol, history_start, end, calendar_now, price_basis):
     sessions, closed_dates = _visible_calendar(symbol, history_start, calendar_now)
     # External research adapters without a status source carry no positive
     # evidence; their unknown gaps remain gaps rather than assumed suspensions.
     status_reader = getattr(repo, "get_daily_nontrading_evidence", None)
-    nontrading = status_reader(symbol, history_start, end) if status_reader is not None else {}
+    nontrading = deepcopy(status_reader(symbol, history_start, end)) if status_reader is not None else {}
     quarantined_dates = set()
     raw_history = _read_bars(repo, symbol, history_start, end, nontrading,
                              closed_dates=closed_dates, quarantined_dates=quarantined_dates)
-    prepared = PreparedTheoryHistory(end, (sessions, nontrading, raw_history, [], raw_history,
+    prepared = PreparedTheoryHistory(symbol, history_start, end, calendar_now, "raw",
+        sessions, nontrading, raw_history, [], raw_history,
         {"mode": "raw", "availability": "current_archive_closed_prefix"}, PRICE_BASIS,
-        tuple(sorted(quarantined_dates))))
+        tuple(sorted(quarantined_dates)))
     if price_basis == "raw":
         return prepared
     adjusted, errors = _project_histories(repo, {symbol: prepared}, end, price_basis)
@@ -559,7 +635,8 @@ def _project_histories(repo, histories, end, price_basis):
         try:
             asset = repo.resolve_asset_type(symbol)
             factors = repo.get_theory_factor_events(symbol, end, asset).to_dicts()
-            inputs[symbol] = (prepared.source[2], factors)
+            prepared.require(symbol, prepared.start, end, prepared.calendar_now, "raw")
+            inputs[symbol] = (prepared.raw_history, factors)
         except MemoryError:
             raise
         except Exception as exc:
@@ -569,9 +646,10 @@ def _project_histories(repo, histories, end, price_basis):
     basis_label = ("前复权" if price_basis == "qfq" else "后复权") + "（当前档案按截止日生效事件重算）"
     result = {}
     for symbol, (history, meta) in projections.items():
-        sessions, nontrading, raw, _, _, _, _, quarantined = histories[symbol].source
-        result[symbol] = PreparedTheoryHistory(end, (sessions, nontrading, raw, inputs[symbol][1],
-                                                    history, meta, basis_label, quarantined))
+        source = histories[symbol]
+        result[symbol] = PreparedTheoryHistory(symbol, source.start, end, source.calendar_now, price_basis,
+            source.sessions, source.nontrading, source.raw_history, inputs[symbol][1],
+            history, meta, basis_label, source.quarantined_dates)
     return result, errors
 
 
@@ -601,9 +679,10 @@ def _analyze_three_theories(
     history_start = start if period == "minute" else (end - timedelta(days=9000)).replace(day=1)
     if prepared is None:
         prepared = _prepare_history(repo, symbol, history_start, end, calendar_now, price_basis)
-    if prepared.end != end:
-        raise ValueError("已准备行情的截止日与实际请求不一致")
-    sessions, nontrading, raw_history, factors, history, basis_meta, basis_label, quarantined_dates = prepared.source
+    prepared.require(symbol, history_start, end, calendar_now, price_basis)
+    sessions, nontrading = prepared.sessions, prepared.nontrading
+    raw_history, factors, history = prepared.raw_history, prepared.factors, prepared.history
+    basis_meta, basis_label, quarantined_dates = prepared.basis_meta, prepared.basis_label, prepared.quarantined_dates
     coverage = None
     if period == "minute":
         _, daily_coverage = _complete_input(
@@ -675,7 +754,7 @@ def _analyze_three_theories(
             payload["historical_preview"] = preview
         if anchor is not None:
             raise ValueError("当前周期没有可供选取的江恩锚点")
-        return _screen_projection(payload) if screen_only else payload
+        return deepcopy(_screen_projection(payload) if screen_only else payload)
     def calculate():
         value = _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit,
                                    bi_standard, price_basis, verify_intraday, raw_history,
@@ -913,12 +992,13 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
             targets = (period, *other_periods)
             ledger = SearchLedger(60_000 * len(targets) + 18_000
                                   + 24_000 * {"week": 1, "month": 2}.get(period, 0))
-            graph = None
-            def current_graph():
-                nonlocal graph
-                if graph is None:
-                    graph = proof_stack.enter_context(wave_proof_checkpoint(repo, symbol, price_basis, period, bars))
-                return graph
+            graphs = {}
+            def chart_graph(target, chart, *, direct_only=False):
+                key = target, direct_only
+                if key not in graphs:
+                    graphs[key] = proof_stack.enter_context(wave_proof_checkpoint(
+                        repo, symbol, price_basis, target, chart, direct_only=direct_only))
+                return graphs[key]
 
             for target in targets:
                 _, chart = get_chart(target)
@@ -934,7 +1014,8 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
                     return wave_scenarios(chart, intraday=intraday, post_bars=suffix,
                                           subdivision_budget=lane.limit, period=target,
                                           selection_only=screen_only, geometry_seed=seed,
-                                          proof_graph_factory=current_graph if target == period and chart is bars else None)
+                                          proof_graph_factory=(lambda: chart_graph(target, chart)) if target == period else None,
+                                          subdivision_graph_factory=lambda: chart_graph(target, chart, direct_only=True))
 
                 scenarios = _shared_chart(chart, "wave_scenarios", scenarios_for_observation,
                     intraday, _content_digest(suffix), lane.limit, target,
@@ -953,7 +1034,7 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
             payload["elliott"] = period_counts[period]
             lane = ledger.reserve("grammar", 18_000)
             def grammar_for_observation():
-                return parse_wave_grammar(bars, budget=lane.limit, proof_graph=current_graph())
+                return parse_wave_grammar(bars, budget=lane.limit, proof_graph=chart_graph(period, bars))
 
             grammar = _shared_wave_grammar(repo, bars, chart_identity(period), lane.limit,
                                            grammar_for_observation, durable=period != "minute")
@@ -1115,4 +1196,4 @@ def _screen_projection(payload):
             # registers them into the forward ledger.  The full F1 chain
             # stays out of the projection.
             "f1_points":extract_f1_points(payload),
-            "forecast":{k:forecast[k] for k in ("status","observed_at","origin_date","selected","agreement") if k in forecast}}
+            "forecast":{k:forecast[k] for k in ("status","observed_at","origin_date","selected","agreement","elliott_selection_status") if k in forecast}}

@@ -644,3 +644,28 @@ def test_rejected_partition_does_not_permanently_block_later_valid_movement(monk
     moves, _, _ = freeze_f1(batches)
     assert len(decisions)>1
     assert moves
+
+
+def test_unchanged_closed_period_reuses_durable_f1_result_without_recalculation(tmp_path, monkeypatch):
+    import pytest
+    from types import SimpleNamespace
+    from app.indicators import chan_f1
+    from app.services import theory_checkpoints as store
+
+    first = datetime(2025, 1, 1)
+    rows = [{"dt": first + timedelta(days=i), "open": 10., "high": 11.,
+             "low": 9., "close": 10., "volume": 100.} for i in range(24)]
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    initial = store.daily_f1_checkpoint(repo, "600000.SH", "raw", rows, "81",
+                                        period="week", final_segments=[])
+    with monkeypatch.context() as patch:
+        def unexpected(*args, **kwargs):
+            pytest.fail("unchanged chart must not be calculated or written again")
+        patch.setattr(chan_f1, "analyze_f1", unexpected)
+        patch.setattr(store, "_write_checkpoint", unexpected)
+        assert store.daily_f1_checkpoint(repo, "600000.SH", "raw", rows, "81",
+                                         period="week", final_segments=[]) == initial
+    changed = [dict(row) for row in rows]
+    changed[-1]["volume"] += 1
+    assert store.daily_f1_checkpoint(repo, "600000.SH", "raw", changed, "81",
+                                     period="week", final_segments=[]) == chan_f1.analyze_f1(changed, "81", [])

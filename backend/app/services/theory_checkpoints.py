@@ -19,11 +19,11 @@ _MAX_ENTRY = 4 * 1024 * 1024
 _MAX_RAW = 32 * 1024 * 1024
 # Stable per-symbol states are a market working set, not a small result LRU.
 # The supported 10,000-security request, three periods, and three state
-# families need up to 90,000 keys. A measured 5,578-security daily scan
+# families and direct-wave proofs need up to 120,000 keys. A measured 5,578-security daily scan
 # exhausted 512 MiB before publication (roughly 50 KiB per state). Reserve
 # a bounded 3 GiB payload budget for the three-period ordinary market.
 _MAX_BYTES = 3 * 1024**3
-_MAX_COUNT = 10_000 * 3 * 3
+_MAX_COUNT = 10_000 * 3 * 4
 _MAX_RETRY = 1024
 _CACHE_RETRY = OrderedDict()
 _RETRY_LOCK = Lock()
@@ -288,9 +288,25 @@ def daily_f1_checkpoint(repo, symbol, price_basis, inputs, standard, *, period="
         _cache_unavailable(retry_key, exc)
         return chan_f1.analyze_f1(inputs, standard, final_segments)
 
+    # A closed week/month often remains exactly unchanged at the following
+    # daily cutoff. Store the completed result alongside its resumable state
+    # and require both exact bar identity and final-segment evidence to match.
+    # No numerical work or SQLite rewrite is needed on an unchanged chart.
+    source = chan_f1._prefix_digest(inputs)
+    supplied_segments = None if final_segments is None else [
+        (segment.to_dict(), segment.start_index, segment.end_index)
+        for segment in final_segments
+    ]
+    signature = chan_f1._prefix_digest([source, standard, supplied_segments])
+    prior = checkpoint.get("completed_result")
+    if prior is not None and prior["signature"] == signature and prior["result"]["source_version"] == source:
+        return prior["result"]
+
     # Keep numerical errors outside the storage exception boundary.
+    checkpoint.pop("completed_result", None)
     result = chan_f1.analyze_f1(inputs, standard, final_segments, checkpoint=checkpoint)
     if checkpoint:
+        checkpoint["completed_result"] = {"signature": signature, "result": result}
         try:
             _write_checkpoint(root, key, checkpoint)
         except _CACHE_ERRORS as exc:
@@ -335,15 +351,19 @@ def cached_gann_swing(bars, reversal, identity, orders=None, *, repo=None):
 
 
 @contextmanager
-def wave_proof_checkpoint(repo, symbol, price_basis, period, bars):
+def wave_proof_checkpoint(repo, symbol, price_basis, period, bars, *, direct_only=False):
     """Persist exact interval proofs using the existing versioned state store."""
     from app.indicators.elliott_grammar import WaveProofGraph
     root = getattr(getattr(repo, "store", None), "data_dir", None)
     if root is None:
         yield WaveProofGraph(bars)
         return
-    key = _checkpoint_key(("elliott-proof-v1", symbol, price_basis, period))
-    retry_key = (str(root), symbol, "elliott-proof", period)
+    # Direct legs are small, frequently reused cells. Loading the recursive
+    # grammar's potentially multi-megabyte DAG for an adjacent period's
+    # direct subdivision is unnecessary and dominates next-day scans.
+    family = "elliott-subdivision-v1" if direct_only else "elliott-proof-v1"
+    key = _checkpoint_key((family, symbol, price_basis, period))
+    retry_key = (str(root), symbol, family, period)
     if _cooling_down(retry_key):
         yield WaveProofGraph(bars)
         return

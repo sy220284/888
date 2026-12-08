@@ -194,7 +194,7 @@ def _calculate_chunk(chunk, members, periods, now, as_of, start, end, calendar_n
             observation_axis = ()
             try:
                 if wave_observations:
-                    sessions = prepared.source[0]
+                    sessions = prepared.sessions
                     daily = prepared.cross_axis("day").rows
                     eligible_days = set(sessions)
                     observation_axis = tuple({"date": row["date"].isoformat(),

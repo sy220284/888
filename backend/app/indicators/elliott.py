@@ -5,6 +5,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import pairwise, product
+from hashlib import sha256
+import json
 from math import exp, log
 
 from app.indicators.elliott_active import active_projection, fibonacci_time_windows, projection_axis
@@ -509,9 +511,38 @@ def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, dia
     return None, None, len(interval) + 1, False
 
 
+def _subdivision_proof_key(left, right, fine, radius, count, diagonal, bars):
+    """Exact interval identity, independent of absolute rolling-window offsets."""
+    axis = price_axis(bars)
+    def relative(p):
+        return (p.index-left.index, p.price, p.high, p.confirmed_at-left.index)
+    pivots = [relative(left), *(relative(p) for p in fine if left.index < p.index < right.index),
+              relative(right)]
+    key = sha256(json.dumps([radius, count, diagonal, axis.decimal_scale, pivots],
+                           separators=(",", ":"), allow_nan=False).encode())
+    key.update(axis.high[left.index:right.index+1].tobytes())
+    key.update(axis.low[left.index:right.index+1].tobytes())
+    return key.hexdigest()
+
+
+def _encode_subdivision_proof(cost, child, shape, visible, base):
+    return [cost, None if child is None else
+            [[p.index-base, p.price, p.high, p.confirmed_at-base] for p in child],
+            None if shape is None else [shape.name, list(shape.labels), shape.invalidation, shape.developing],
+            visible]
+
+
+def _decode_subdivision_proof(proof, base):
+    cost, points, shape, visible = proof
+    child = None if points is None else [Pivot(i+base, p, high, confirmed+base)
+                                        for i,p,high,confirmed in points]
+    kind = None if shape is None else Shape(shape[0], tuple(shape[1]), shape[2], shape[3])
+    return cost, child, kind, visible
+
+
 def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], bars: Sequence[dict],
                  radius: int, fine_by_radius: dict[int, Sequence[Pivot]], *,
-                 budget: SearchBudget | None = None, memo=None, observed_prefix=False) -> list[dict]:
+                 budget: SearchBudget | None = None, memo=None, observed_prefix=False, proof_graph=None) -> list[dict]:
     expected = _SUBDIVISIONS.get(pattern)
     if pattern == "终结倾斜三角":
         expected = (3, 3, 3, 3, 3)
@@ -540,6 +571,13 @@ def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], b
                     "5": "终结倾斜三角", "C": "终结倾斜三角"}.get(label)
         key = (left,right,radius,count,diagonal)
         cached = memo.get(key)
+        proof_key = None
+        if cached is None and proof_graph is not None:
+            proof_key = _subdivision_proof_key(left, right, fine_by_radius[radius], radius, count, diagonal, bars)
+            proof = proof_graph.get_subdivision(proof_key)
+            if proof is not None:
+                cached = _decode_subdivision_proof(proof, left.index)
+                memo[key] = cached
         if cached is not None and cached[0] <= budget.remaining:
             cost, child, shape, visible = cached
             budget.record(cost)
@@ -548,14 +586,17 @@ def _subdivision(pattern: str, points: Sequence[Pivot], labels: Sequence[str], b
             before = budget.spent
             child, shape, visible, bounded = _child_path(left, right, fine_by_radius[radius], count, diagonal, bars, budget=budget)
             if not bounded:
-                memo[key] = (budget.spent-before, child, shape, visible)
+                cost = budget.spent-before
+                memo[key] = (cost, child, shape, visible)
+                if proof_key is not None:
+                    proof_graph.put_subdivision(proof_key, _encode_subdivision_proof(cost, child, shape, visible, left.index))
         status = "细分符合" if shape else "细分搜索预算耗尽" if bounded else "细分待确认"
         row = {"leg": label, "expected": count, "visible": visible, "search_bounded": bounded,
                "status": status, "points": [], "children": []}
         if shape:
-            children = _subdivision(shape.name, child, shape.labels, bars, radius // 2, fine_by_radius, budget=budget, memo=memo)
+            children = _subdivision(shape.name, child, shape.labels, bars, radius // 2, fine_by_radius, budget=budget, memo=memo, proof_graph=proof_graph)
             if shape.name == "领先倾斜三角" and not all(item["status"] == "细分符合" for item in children):
-                alternative = _subdivision("终结倾斜三角", child, shape.labels, bars, radius // 2, fine_by_radius, budget=budget, memo=memo)
+                alternative = _subdivision("终结倾斜三角", child, shape.labels, bars, radius // 2, fine_by_radius, budget=budget, memo=memo, proof_graph=proof_graph)
                 if alternative and all(item["status"] == "细分符合" for item in alternative):
                     children = alternative
             if shape.name in ("领先倾斜三角", "终结倾斜三角") and (
@@ -670,7 +711,8 @@ def wave_geometry_seed(bars):
 
 def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: Sequence[dict] = (),
                    subdivision_budget: int = 60_000, period: str | None = None,
-                   selection_only: bool = False, geometry_seed=None, proof_graph_factory=None) -> dict:
+                   selection_only: bool = False, geometry_seed=None, proof_graph_factory=None,
+                   subdivision_graph_factory=None) -> dict:
     """Compute the same candidates and votes; defer chart-only enrichment for a scan."""
     from app.indicators.elliott_market_guidelines import (
         market_guidelines,
@@ -712,13 +754,15 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
     candidates = [unique[key] for key in candidate_keys]
     connector_cache = {}
     subdivision_memo = {}
+    direct_factory = subdivision_graph_factory or proof_graph_factory
+    subdivision_graph = direct_factory() if direct_factory and candidates else None
     for record in candidates:
         points = [Pivot(indexes[p["date"]], p["price"], p["price"] > record["points"][i - 1]["price"]
                         if i else record["direction"] == "下行", indexes[p["confirmed_at"]])
                   for i, p in enumerate(record["points"])]
         record["subdivision"] = _subdivision(
             record["pattern"], points, [p["label"] for p in record["points"]], bars,
-            record["radius"] // 2, fine_by_radius, budget=budget, memo=subdivision_memo,
+            record["radius"] // 2, fine_by_radius, budget=budget, memo=subdivision_memo, proof_graph=subdivision_graph,
         )
         # Relative wave degree (framework 5.2): the "span" field above is
         # span metadata (bars / pivot radius), so the degree lives under
@@ -745,7 +789,7 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
                 and _wave3_extension_amplitude(points) is not None):
             leg_rows = _subdivision(
                 "五浪推动", points, [p["label"] for p in record["points"]], bars,
-                record["radius"] // 2, fine_by_radius, budget=budget, memo=subdivision_memo,
+                record["radius"] // 2, fine_by_radius, budget=budget, memo=subdivision_memo, proof_graph=subdivision_graph,
                 observed_prefix=True,
             )
             outcome = _active_extension_targets(points, leg_rows, bars, post_bars)

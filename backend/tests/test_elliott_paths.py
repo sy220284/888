@@ -80,3 +80,41 @@ def test_child_path_keeps_legacy_logical_budget_and_first_match(monkeypatch, cou
         bounded = limit < edge_cost or (admitted < min(len(paths), 2))
         assert budget.exhausted == bounded == result[3]
         assert result[:2] == ((paths[1], marker) if admitted == 2 else (None, None))
+
+
+def test_persistent_direct_subdivision_proof_matches_cold_after_slide_revision_and_budget(monkeypatch):
+    import json
+    from math import sin
+    from app.indicators.elliott_grammar import WaveProofGraph
+    from app.indicators.theory_compute import theory_scope
+
+    bars = [{"date": f"2025-{i//28+1:02}-{i%28+1:02}", "open": price, "high": price+.1,
+             "low": price-.1, "close": price, "volume": 100.}
+            for i in range(140) for price in [30 + 5*sin(i/4) + 2*sin(i*1.4) + i/50]]
+    initial = bars[:-1]
+    graph = WaveProofGraph(initial)
+    with theory_scope():
+        expected = elliott.wave_scenarios(initial, period="day", selection_only=True)
+        assert elliott.wave_scenarios(initial, period="day", selection_only=True,
+                                      proof_graph_factory=lambda: graph) == expected
+    assert graph.subdivision_cells
+    checkpoint = json.loads(json.dumps(graph.checkpoint(), allow_nan=False))
+    original = elliott._child_path
+    calls = []
+    def traced(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(elliott, "_child_path", traced)
+    with theory_scope():
+        assert elliott.wave_scenarios(initial, period="day", selection_only=True,
+            proof_graph_factory=lambda: WaveProofGraph(initial, checkpoint=checkpoint)) == expected
+    assert not calls
+    changed = [{**b, "high": b["high"] + .3} if i == 60 else b for i,b in enumerate(bars)]
+    for axis in (bars, bars[1:], changed):
+        for limit in (50, 60000):
+            with theory_scope():
+                cold = elliott.wave_scenarios(axis, period="day", subdivision_budget=limit)
+                restored = WaveProofGraph(axis, checkpoint=checkpoint)
+                hot = elliott.wave_scenarios(axis, period="day", subdivision_budget=limit,
+                                             proof_graph_factory=lambda: restored)
+                assert hot == cold

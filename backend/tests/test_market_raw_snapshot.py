@@ -218,3 +218,24 @@ def test_read_plan_rejects_entire_day_when_only_one_partition_file_changes(tmp_p
     assert dates == [date(2025, 1, 3)]
     # A removed file means the remainder of that day must also use the archive.
     assert snapshot._read_plan(table, {a: old, c: old}, {"2025": entry})[1] == {a: old}
+
+
+def test_read_scope_rejects_auxiliary_revision_or_creation(tmp_path):
+    from app.services import market_raw_snapshot as snapshot
+
+    factor = tmp_path / "factor.parquet"
+    status = tmp_path / "status.sqlite"
+    factor.write_bytes(b"first")
+    with snapshot.read_scope():
+        snapshot.pin_auxiliary(factor, status)
+        with snapshot.read_scope():
+            snapshot.pin_auxiliary(factor, status)
+    with pytest.raises(ValueError, match="复权或停牌"):
+        with snapshot.read_scope():
+            snapshot.pin_auxiliary(factor, status)
+            status.write_bytes(b"created during read")
+    with pytest.raises(ValueError, match="复权或停牌"):
+        with snapshot.read_scope():
+            snapshot.pin_auxiliary(factor)
+            factor.write_bytes(b"second")
+            snapshot.pin_auxiliary(factor)

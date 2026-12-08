@@ -1824,8 +1824,11 @@ class KlineRepository:
         return prices
 
     def get_daily_nontrading_evidence(self, symbol: str, start: date, end: date):
-        from app.services.daily_trade_status import read_daily_status
+        from app.services.daily_trade_status import _path, read_daily_status
+        from app.services.market_raw_snapshot import pin_auxiliary
 
+        path = _path(self.store.data_dir)
+        pin_auxiliary(path, path.with_name(path.name + "-wal"))
         return read_daily_status(self.store.data_dir, self.resolve_asset_type(symbol), symbol, start, end)
 
     def get_daily_nontrading_evidence_batch(self, symbols, start, end, asset_type):
@@ -1840,6 +1843,10 @@ class KlineRepository:
         if asset_type not in ("stock", "etf"):
             raise ValueError("该资产没有复权因子")
         path = self.store.data_dir / ("adj_factor_etf" if asset_type == "etf" else "adj_factor") / "all.parquet"
+        from app.services.market_raw_snapshot import pin_auxiliary
+        from tivelo_data.legacy.repository_files import identity
+
+        pin_auxiliary(path)
         if not path.exists():
             raise ValueError("本地复权因子档案缺失，请先同步")
         before = path.stat()
@@ -1848,7 +1855,7 @@ class KlineRepository:
                                .select("symbol", "trade_date", "ex_factor")
                                .filter(pl.col("trade_date").is_null() | (pl.col("trade_date") <= end)))
         after = path.stat()
-        if (before.st_mtime_ns, before.st_size, before.st_ino) != (after.st_mtime_ns, after.st_size, after.st_ino):
+        if identity(before) != identity(after):
             raise ValueError("复权因子档案在读取期间发生变更，请重新分析")
         return rows
 

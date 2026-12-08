@@ -469,6 +469,7 @@ class WaveProofGraph:
     def __init__(self, bars, max_cells=4096, max_weight=8*1024**2, *, checkpoint=None):
         self.bars = bars
         self.cells = OrderedDict()
+        self.subdivision_cells = OrderedDict()
         self.max_cells = max_cells
         self.max_weight = max_weight
         self.weight = 0
@@ -480,7 +481,26 @@ class WaveProofGraph:
             for key, nodes, deps, partitions, combinations, pruned, limited, origin in checkpoint["cells"]:
                 self.put(freeze(key), _CellProof(tuple(nodes), freeze(deps), partitions,
                                                 combinations, pruned, limited, origin))
+            for key, proof in checkpoint.get("subdivision_cells", ()):
+                self.put_subdivision(key, proof)
             self.changed = False
+
+    def get_subdivision(self, key):
+        proof = self.subdivision_cells.get(key)
+        if proof is not None:
+            self.subdivision_cells.move_to_end(key)
+        return proof
+
+    def put_subdivision(self, key, proof):
+        if key in self.subdivision_cells:
+            self.subdivision_cells.move_to_end(key)
+            return
+        # A direct leg proof is at most six pivot coordinates plus shape.
+        # Keep this separate from the recursive grammar's bounded cell ledger.
+        self.subdivision_cells[key] = proof
+        while len(self.subdivision_cells) > 512:
+            self.subdivision_cells.popitem(last=False)
+        self.changed = True
 
     @staticmethod
     def cell_weight(key, proof):
@@ -509,7 +529,8 @@ class WaveProofGraph:
     def checkpoint(self):
         return {"cells": [(key, proof.nodes, proof.dependencies, proof.partitions, proof.combinations,
                            proof.beam_pruned, proof.depth_limited, proof.origin)
-                          for key, proof in self.cells.items()]}
+                          for key, proof in self.cells.items()],
+                "subdivision_cells": list(self.subdivision_cells.items())}
 
 def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True, beam_width=4,
                        confirmed_lattice=None, confirmed_events=None, event_coordinates=None, event_indices=None,

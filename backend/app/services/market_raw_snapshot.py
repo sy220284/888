@@ -38,6 +38,7 @@ _GRACE_SECONDS = 86400
 
 _READ_SCOPE = ContextVar("raw_market_read_scope", default=None)
 _READ_PLANS = ContextVar("raw_market_read_plans", default=None)
+_READ_AUXILIARY = ContextVar("raw_market_auxiliary_files", default=None)
 
 
 @contextmanager
@@ -53,14 +54,44 @@ def read_scope():
     manifests = {}
     token = _READ_SCOPE.set(manifests)
     plans_token = _READ_PLANS.set({})
+    auxiliary = {}
+    aux_token = _READ_AUXILIARY.set(auxiliary)
     try:
         yield
         for (table, start, end), files in manifests.items():
             if files != date_partition_files(table, start, end):
                 raise ValueError("批量计算期间原始日 K 已更新，请重新运行")
+        for path, stamp in auxiliary.items():
+            if stamp != _auxiliary_identity(path):
+                raise ValueError("行情读取期间复权或停牌证据已更新，请重新运行")
     finally:
+        _READ_AUXILIARY.reset(aux_token)
         _READ_PLANS.reset(plans_token)
         _READ_SCOPE.reset(token)
+
+
+def _auxiliary_identity(path):
+    try:
+        return identity(path.stat())
+    except FileNotFoundError:
+        return None
+
+
+def pin_auxiliary(*paths):
+    """Pin factor/status files, including absent files, with the raw manifest.
+
+    A subsequent access must observe the same file revision. The enclosing
+    read scope verifies them again after all prices have been assembled.
+    """
+    scope = _READ_AUXILIARY.get()
+    if scope is None:
+        return
+    for path in paths:
+        path = Path(path)
+        stamp = _auxiliary_identity(path)
+        if path in scope and scope[path] != stamp:
+            raise ValueError("行情读取期间复权或停牌证据已更新，请重新运行")
+        scope[path] = stamp
 
 
 def select_files(table, start, end):
