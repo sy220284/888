@@ -42,7 +42,7 @@ def test_forward_excursion_exact_values():
 
 def _chan_payload(bars, cutoff_index, chan):
     payload_bars = [{**b, "date": b["date"].isoformat()} for b in bars[:cutoff_index + 1]]
-    return {"cutoff": bars[cutoff_index]["date"].isoformat(), "bars": payload_bars, "chan": chan}
+    return {"analysis_status": "evaluable", "cutoff": bars[cutoff_index]["date"].isoformat(), "bars": payload_bars, "chan": chan}
 
 
 def test_chan_points_pen_quasi_and_f1_buckets():

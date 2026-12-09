@@ -16,6 +16,7 @@ from app.services.daily_trade_status import _path as status_path, status_pending
 from app.services.engine_jobs.theory_index import direction_value, strategy_evidence_grade
 from app.services.engine_jobs.storage import JobError
 from app.services.shared_work import WorkBusyError
+from app.services.theory_admission import analysis_is_evaluable
 from app.services.theory_batch import CHUNK_SIZE, analyze_market
 from app.services.theory_forward_ledger import backfill as backfill_forward_ledger
 from app.services.theory_forward_ledger import extract_f1_points, needs_backfill
@@ -116,6 +117,8 @@ def _signal_evidence(signal, theory):
 
 
 def check_screen_chart(repo, snapshot, row, cutoff, payload, *, theory=None):
+    if row.get("evaluable") is not analysis_is_evaluable(payload):
+        raise ScreenSnapshotError("图表可判定状态与选股记录不一致，请重新扫描")
     if screen_proof(payload) != row["chart_proof"]:
         raise ScreenSnapshotError("图表来源与选股扫描记录不一致，请重新扫描或显式重算")
     selected = (payload.get("forecast") or {}).get("selected", {})
@@ -133,7 +136,7 @@ def check_screen_chart(repo, snapshot, row, cutoff, payload, *, theory=None):
 
 def screen_row(payload,cutoff):
     summary=payload if payload.get("section")=="screen" else theory_response_section(payload,"summary")
-    row={"evaluable": payload.get("analysis_status") == "evaluable", "symbol":payload["symbol"],"period":payload["period"],
+    row={"evaluable": analysis_is_evaluable(payload), "symbol":payload["symbol"],"period":payload["period"],
          "latest_bar":payload["latest_bar"],"coverage":payload["daily_coverage"]["status"],
          "calendar_prefix_unverified":payload["daily_coverage"]["calendar_prefix_unverified"],
          "quarantined_closed_day_count":payload["daily_coverage"].get("quarantined_closed_day_count",0),

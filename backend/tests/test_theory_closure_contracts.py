@@ -15,7 +15,8 @@ from app.services.theory_market_benchmark import load_labels
 def test_search_ledger_counts_cost_under_each_reserved_lane():
     ledger = SearchLedger(600)
     grammar, subdivisions = ledger.reserve("grammar", 200), ledger.reserve("subdivision:week", 400)
-    grammar.record(192, True)
+    grammar.record(192)
+    grammar.stop("limit")
     subdivisions.record(380)
     assert ledger.snapshot() == {
         "budget": 600, "spent": 572, "exhausted": True, "stopped_by": ["limit"], "sub_limited": 0, "child_limits": {},

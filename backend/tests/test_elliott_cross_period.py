@@ -77,7 +77,7 @@ def test_cross_period_exposes_leaf_geometry_separate_from_recursive_proof(monkey
     parent = {"family": "Z", "confirmed_at": "2025-01-06"}
     def search(*args):
         families = args[2]
-        return {"search_bounded": False, "endpoint_status": "exact", "candidates": [
+        return {"search_receipt": {"exhausted": False}, "search_bounded": False, "endpoint_status": "exact", "candidates": [
             {"family": families[0], "status": "leaf_grain", "confirmed_at": "2025-01-07", "score": .5},
         ]}
     result = reconcile_period(parent, "week", [], searcher=search)
@@ -212,7 +212,7 @@ def test_cross_period_dense_children_have_bounded_work_and_partial_is_not_proof(
     parent = {"family": "I", "confirmed_at": "2025-01-20"}
 
     def search(a, b, families, final):
-        return {"search_bounded": False, "endpoint_status": "exact", "candidates": [
+        return {"search_receipt": {"exhausted": False}, "search_bounded": False, "endpoint_status": "exact", "candidates": [
             {"family": families[0], "status": "recursive_pass", "confirmed_at": "2025-01-20", "score": i / 12}
             for i in range(12)
         ]}
@@ -250,3 +250,33 @@ def test_legacy_subdivision_shares_hard_work_cap_across_display_candidates():
     legs = [leg for wave in limited["recognition"] for leg in wave["subdivision"]]
     assert sum(leg["status"] == "细分搜索预算耗尽" for leg in legs) > 1
     assert all(not leg["points"] for leg in legs if leg["search_bounded"])
+
+
+def test_adaptive_endpoint_receipt_covers_all_trials_and_local_limit(monkeypatch):
+    from app.indicators import elliott_cross_period as module
+    from app.indicators.theory_search_budget import SearchBudget
+
+    attempts = []
+    def parse(bars, *, budget, **kwargs):
+        receipt = SearchBudget(budget)
+        attempts.append(budget)
+        if len(attempts) == 1:
+            receipt.record(100)
+            receipt.stop("pivot_cap")
+            status = "pivot_limit"
+        else:
+            receipt.record(budget)
+            receipt.stop("limit")
+            status = "exact"
+        return {"search_receipt": receipt.snapshot(), "endpoint_status": status,
+                "search_bounded": True, "candidates": []}
+    monkeypatch.setattr(module, "parse_wave_grammar", parse)
+    lane = SearchBudget(24000)
+    search = module._shared_search([], lane)
+    result = search({"date": "a", "price": 1}, {"date": "b", "price": 2}, ("Z",), True)
+    assert attempts == [4000, 3900]
+    assert result["search_receipt"]["spent"] == 4000
+    assert result["search_receipt"]["exhausted"] and result["budget_exhausted"]
+    assert result["endpoint_status"] == "endpoint_query_limit"
+    assert lane.spent == 4000 and not lane.exhausted
+    assert lane.snapshot()["child_limits"]["endpoint:limit"] == 1

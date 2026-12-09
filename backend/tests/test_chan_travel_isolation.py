@@ -32,7 +32,10 @@ def test_point_chain_does_not_depend_on_travel_proxy(monkeypatch):
     assert baseline[0]["next_level_scan"]["evidence_scope"] == chan_macd_evidence.SCOPE
 
     # Corrupt the travel proxy: neither the point chain nor the scan may move.
-    monkeypatch.setattr(chan_f1, "travel_force", lambda unit: 1e18)
+    assert not hasattr(chan_f1, "travel_force")
+    import chan
+    from importlib import import_module
+    monkeypatch.setattr(import_module(chan.travel_force.__module__), "travel_force", lambda unit: 1e18)
     degraded = chan_f1.analyze_movement_levels(units, bars)
     assert [level["next_level_points"] for level in degraded] == \
            [level["next_level_points"] for level in baseline]

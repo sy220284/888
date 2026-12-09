@@ -11,6 +11,7 @@ from pathlib import Path
 from random import Random
 from zoneinfo import ZoneInfo
 
+from app.services.theory_admission import analysis_is_evaluable
 from app.services.theory_archive import Archive, ReplayRepo, archive_symbol
 from app.services.theory_benchmark_metrics import counters, evaluate, rates
 from app.services.theory_forward_metrics import evaluate_forward
@@ -286,6 +287,9 @@ def run(args):
                                                         theory="gann" if raw_gann else None)
                         if payload["cutoff"]!=cutoff.isoformat() or any(b["date"][:10]>cutoff.isoformat() for b in payload["bars"]):
                             raise ValueError("future input leakage")
+                        if not analysis_is_evaluable(payload):
+                            coverage["analysis_not_evaluable"]+=1
+                            continue
                         if len(payload["bars"])<30:
                             coverage["insufficient_structure"]+=1
                             continue

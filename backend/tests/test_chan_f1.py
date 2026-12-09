@@ -56,7 +56,7 @@ def test_f1_levels_use_same_bar_coordinates_and_original_point_chain():
     assert levels[0]["next_level_scan"]["results"] == []
 
 
-def test_automatic_chain_matches_upstream_force_rejection():
+def test_automatic_chain_requires_macd_evidence():
     # chan-lun-core tests/test_strict.py TestStrictNestedChain: pinned adf9cad.
     from chan import ConfirmedMove, scan_strict_divergence
     from app.indicators.chan_f1 import automatic_chains
@@ -76,9 +76,10 @@ def test_automatic_chain_matches_upstream_force_rejection():
                "sub",start+timedelta(hours=240))
     now = units[-1].confirmed_dt+timedelta(days=1)
     scan = scan_strict_divergence(units,now,"main")
-    result = automatic_chains(scan,units,[("sub",sub)],now)
-    assert result[0]["nested"]["levels"][0]["status"] == "force_not_declining"
-    assert result[0]["nested"]["break_depth"] == 1
+    from app.indicators.chan_macd_evidence import MacdEvidence
+    result = automatic_chains(scan, units, [("sub", sub)], now, MacdEvidence({}, now))
+    assert result[0]["scope"] == "conditional_f1_ancestry_macd"
+    assert result[0]["nested"] is None
     assert result[0]["completion"]["complete"] is False
 
 

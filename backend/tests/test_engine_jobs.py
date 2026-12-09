@@ -1556,7 +1556,7 @@ def test_native_theory_scan_uses_snapshot_and_verified_export(make_manager,capsy
     manifest_bytes=manifest_path.read_bytes()
     archive=TheoryScanArchive.model_validate_json(manifest_bytes)
     assert archive.contents.strategy_evidence_version==STRATEGY_EVIDENCE_VERSION
-    legacy_contents=archive.contents.model_copy(update={"strategy_evidence_version":None})
+    legacy_contents=archive.contents.model_copy(update={"strategy_evidence_version":"theory-point-in-time-v3"})
     legacy=TheoryScanArchive(archive_id=fingerprint(legacy_contents),contents=legacy_contents)
     with monkeypatch.context() as patch:
         patch.setattr(field_service,"read_published_report",lambda *args,**kwargs:
@@ -1612,7 +1612,7 @@ def test_theory_field_direction_requires_exact_observation_and_visible_evidence(
     from app.services.engine_jobs.theory_fields import direction_value
     cutoff=date(2025,1,6)
     candidate={"direction":"up","evidence_known_at":"2025-01-03","observed_at":"2025-01-06"}
-    payload={"forecast":{"status":"available","observed_at":"2025-01-06","origin_date":"2025-01-06",
+    payload={"analysis_status":"evaluable","forecast":{"status":"available","observed_at":"2025-01-06","origin_date":"2025-01-06",
                         "selected":{"chan":candidate}}}
     assert direction_value(payload,"chan",cutoff)==1
     assert direction_value(payload,"elliott",cutoff) is None

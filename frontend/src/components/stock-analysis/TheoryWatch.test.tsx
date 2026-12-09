@@ -15,6 +15,7 @@ const forecast: TheoryForecast = {
   selected:{ chan:null, elliott:candidate, gann:null }, agreement:{directions:{},status:'partial_agreement'},
 }
 const data: TheoryResult = {
+  analysis_status: "evaluable",
   symbol:'600000.SH', period:'day', cutoff:'2026-01-03', latest_bar:'2026-01-03',
   price_basis:'不复权', bars:[], chan:null, elliott:[], gann:null, forecast,
 }
@@ -48,4 +49,9 @@ it('surfaces the frozen first-retest edge without calling it a confirmed point',
   }}} theory="chan" historical={false}/>)
   expect(view).toContain('首次回试看 21')
   expect(view).toContain('截面价已穿过回试边界')
+})
+
+it('does not render an old forecast on an explicitly blocked observation', () => {
+  const view = renderToStaticMarkup(<TheoryWatch data={{...data, analysis_status:'not_evaluable'}} theory="elliott" historical={false}/>)
+  expect(view).toBe('')
 })

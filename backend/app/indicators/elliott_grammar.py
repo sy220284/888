@@ -1011,7 +1011,9 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     def tree_depth(candidate):
         return 1 + max((tree_depth(child) for child in candidate["children"]), default=0)
     receipt = SearchBudget(budget_limit)
-    receipt.record(examined + combinations, exhausted)
+    receipt.record(examined + combinations)
+    if exhausted:
+        receipt.stop("limit")
     for condition, reason in ((depth_limited, "depth"), (beam_pruned, "beam"),
                               (bounded, "scale" if lattice_radius > 1 else "pivot_cap")):
         if condition:
@@ -1024,7 +1026,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             "completed_subproblems":len(complete_cells),
             "search_bounded":bounded or exhausted or beam_pruned or depth_limited,"partitions_examined":examined,
             "combinations_examined":combinations,"beam_width":beam_width,"beam_pruned":beam_pruned,
-            "budget_exhausted":exhausted, "endpoint_status": endpoint_status,
+            "budget_exhausted":receipt.exhausted, "endpoint_status": endpoint_status,
             "primary":None,"root_role":"unknown","leaf_policy":"geometry_only_at_finest_pivot_grain",
             "candidates": displayed, "review_candidates": review[:12], "review_candidate_count": len(review), "covered_ranges": covered_ranges, "distinct_intervals": len(groups),
             "candidate_count":len(candidates),

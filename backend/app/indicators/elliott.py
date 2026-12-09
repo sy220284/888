@@ -515,7 +515,8 @@ def _child_path(start: Pivot, end: Pivot, fine: Sequence[Pivot], count: int, dia
     # gets a finite search budget or how exhaustion is reported.
     edge_cost = len(nodes) * (len(nodes) - 1) // 2
     if edge_cost > budget.remaining:
-        budget.record(budget.remaining, exhausted=True)
+        budget.record(budget.remaining)
+        budget.stop("limit")
         return None, None, len(interval) + 1, True
     budget.record(edge_cost)
     for path in reachable_paths(nodes, count):
@@ -665,11 +666,11 @@ def _connector_evidence(record, bars, budget, cache, fine_query):
                 tree = next((row for row in result["candidates"] if row["status"] == "recursive_pass"), None)
                 if tree is not None:
                     proof = {"status": "recursive_pass", "family": tree["family"], "confirmed_at": tree["confirmed_at"]}
-                elif result["budget_exhausted"]:
+                elif child.exhausted:
                     proof["status"] = "budget_exhausted"
                 elif any(row["status"] == "leaf_grain" for row in result["candidates"]):
                     proof["status"] = "geometry_only"
-                if not result["budget_exhausted"]:
+                if not child.exhausted:
                     cache[key] = proof
             else:
                 budget.stop("limit")
@@ -955,8 +956,3 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
             "fib_time_windows":fibonacci_time_windows(bars, finest[-1].index if finest else -1),
             "active_search_quota":3,
             "subdivision_search":budget.snapshot()}
-
-
-def wave_analysis(bars: Sequence[dict], *, intraday: bool = False) -> list[dict]:
-    """Compatibility recognition list; prediction consumers use wave_scenarios."""
-    return wave_scenarios(bars,intraday=intraday)["recognition"]

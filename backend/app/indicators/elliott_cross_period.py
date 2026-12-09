@@ -155,7 +155,7 @@ def reconcile_period(parent, period, daily_bars, searcher=None, *, mapped=None, 
                   parse_wave_grammar(daily_bars, endpoint_query=(a,b), families=kinds, final=child_final,
                                      pivot_limit=45, budget=4000))
         result["bounded"] |= search["search_bounded"]
-        exhausted = search.get("budget_exhausted") or search.get("endpoint_status") == "shared_budget_exhausted"
+        exhausted = search["search_receipt"]["exhausted"]
         eligible = [c for c in search["candidates"] if not exhausted
                     and c["status"] in ("recursive_pass", "leaf_grain", "scale_geometry")
                     and c.get("subtype") != "unresolved"]
@@ -180,7 +180,9 @@ def reconcile_period(parent, period, daily_bars, searcher=None, *, mapped=None, 
         children, examined, exhausted = _best_children(parent, templates, choices, proofs, budget)
         if shared_budget is not None:
             child = SearchBudget(budget)
-            child.record(examined, exhausted)
+            child.record(examined)
+            if exhausted:
+                child.stop("limit")
             shared_budget.record_child("combinations", child, lane_bound=budget == shared_budget.remaining)
         result["combinations_examined"] = examined
         if exhausted:
@@ -291,7 +293,10 @@ def _shared_search(bars, budget, *, proof_graph=None):
         if key not in cache:
             if budget.remaining <= 0:
                 budget.stop("limit")
-                return {"search_bounded": True, "candidates": [], "endpoint_status": "shared_budget_exhausted"}
+                empty = SearchBudget(0)
+                empty.stop("limit")
+                return {"search_receipt": empty.snapshot(), "budget_exhausted": True,
+                        "search_bounded": True, "candidates": [], "endpoint_status": "shared_budget_exhausted"}
             query_budget=min(4000,budget.remaining)
             child = SearchBudget(query_budget)
             lane_bound = query_budget == budget.remaining
@@ -302,7 +307,7 @@ def _shared_search(bars, budget, *, proof_graph=None):
                     pivot_limit=45,budget=min(query_budget,budget.remaining),**fine_query,
                     **({"interior_events":lattice,"lattice_radius":radius} if radius>1 else {}),
                 )
-                spent=parsed["partitions_examined"]+parsed["combinations_examined"]
+                spent=parsed["search_receipt"]["spent"]
                 child.absorb(parsed["search_receipt"])
                 query_budget-=spent
                 return parsed
@@ -312,7 +317,7 @@ def _shared_search(bars, budget, *, proof_graph=None):
             # rules. Keep these as conditional geometry, never fine proof.
             if parsed.get("endpoint_status")=="pivot_limit":
                 for radius in (2,4,8,16,32):
-                    if query_budget<=0:
+                    if child.exhausted or query_budget<=0:
                         child.stop("limit")
                         break
                     if radius not in scales:
@@ -324,10 +329,13 @@ def _shared_search(bars, budget, *, proof_graph=None):
                     if trial.get("endpoint_status") not in ("pivot_limit","insufficient_fine_pivots","exact"):
                         break
             budget.record_child("endpoint", child, lane_bound=lane_bound)
+            parsed = {**parsed, "search_receipt": child.snapshot(),
+                      "budget_exhausted": child.exhausted,
+                      "search_bounded": bool(child.receipt().stopped_by)}
             if not child.exhausted:
                 cache[key] = parsed
             else:
-                parsed = {**parsed, "budget_exhausted": True, "search_bounded": True,
+                parsed = {**parsed,
                           "endpoint_status": "shared_budget_exhausted" if lane_bound else "endpoint_query_limit"}
             return parsed
         return cache[key]

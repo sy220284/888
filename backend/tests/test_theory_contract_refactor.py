@@ -3,7 +3,7 @@ import ast
 from pathlib import Path
 from datetime import date, timedelta
 
-from app.indicators import elliott, elliott_cross_period
+from app.indicators import elliott
 from app.indicators.theory_search_budget import SearchBudget, SearchLedger
 from app.indicators.theory_rulebook import CHAN, GANN, EW, RULES
 from app.indicators.elliott_grammar import geometry, validate_pattern
@@ -20,7 +20,8 @@ from test_chan_center_exit import scenario
 def test_search_receipt_semantics(monkeypatch):
     def parser(bars, *, budget, **kwargs):
         sub = SearchBudget(budget)
-        sub.record(budget, exhausted=True)
+        sub.record(budget)
+        sub.stop("limit")
         return {"partitions_examined": budget, "combinations_examined": 0,
                 "budget_exhausted": True, "search_receipt": sub.snapshot(), "candidates": []}
     monkeypatch.setattr(elliott, "parse_wave_grammar", parser)
@@ -109,3 +110,79 @@ def test_rulebook_emission():
                 if isinstance(rule, str):
                     referenced.add(rule)
     assert {r.id for r in RULES if r.kind in ("hard", "definition")} | expected <= referenced
+
+
+def test_missing_admission_cannot_publish_or_score():
+    from app.services.engine_jobs.theory_index import direction_value
+    from app.services.theory_forward_ledger import extract_f1_points
+    from app.services.theory_forward_metrics import evaluate_forward
+    from app.services.theory_truth_metrics import evaluate_chan_points, evaluate_early_observations
+
+    cutoff = date(2025, 1, 6)
+    day = cutoff.isoformat()
+    payload = {"section": "screen", "cutoff": day, "f1_points": [{"confirmed_dt": day}],
+               "forecast": {"status": "available", "observed_at": day, "origin_date": day,
+                            "selected": {"chan": {"direction": "up", "evidence_known_at": day,
+                                                  "observed_at": day}}}}
+    for status in (None, "not_evaluable", "unknown"):
+        if status is not None:
+            payload["analysis_status"] = status
+        assert direction_value(payload, "chan", cutoff) is None
+        assert extract_f1_points(payload) == []
+        metrics = {}
+        evaluate_forward(payload, [], [], [], metrics, 1, set())
+        evaluate_chan_points(payload, [], metrics, set(), [])
+        evaluate_early_observations(payload, [], metrics, set(), [])
+        assert not metrics
+    payload["analysis_status"] = "evaluable"
+    assert direction_value(payload, "chan", cutoff) == 1
+    assert extract_f1_points(payload) == payload["f1_points"]
+
+
+def test_receipt_rejects_contradictory_legacy_flag():
+    import pytest
+    lane = SearchBudget(100)
+    report = SearchBudget(10).snapshot()
+    with pytest.raises(ValueError, match="不一致"):
+        lane.absorb({**report, "exhausted": True})
+    assert lane.spent == 0 and not lane.exhausted
+
+
+def test_rank_replay_uses_production_candidates_without_polluting_normal_payload(monkeypatch):
+    from app.services import three_theories as service
+
+    calls = []
+    original = service.wave_scenarios
+    def track(*args, **kwargs):
+        value = original(*args, **kwargs)
+        calls.append((kwargs["period"], value))
+        return value
+    monkeypatch.setattr(service, "wave_scenarios", track)
+    # Distinct inputs to avoid the shared in-process chart cache from other tests.
+    repo = Repo()
+    for row in repo.rows:
+        for key in ("open", "high", "low", "close"):
+            row[key] += 0.12345
+    replay = service.analyze_three_theories(repo, "600000.SH", "day", NOW, rank_replay=True)
+    assert replay["analysis_status"] == "evaluable"
+    exact = replay["research"]["elliott_rank_replay"]
+    day = next(value for period, value in calls if period == "day")
+    assert exact == {key: day[key] for key in ("recognition", "active", "governance")}
+    assert exact["recognition"] == replay["elliott"]
+    assert exact["governance"] == replay["elliott_governance"]
+    count = len(calls)
+    normal = service.analyze_three_theories(repo, "600000.SH", "day", NOW)
+    assert len(calls) == count
+    assert "elliott_rank_replay" not in normal["research"]
+    assert normal["forecast"] == replay["forecast"]
+
+
+def test_unadmitted_forecast_has_no_observation_draft():
+    from app.services.today_research import observation_draft_digest
+
+    payload = {"forecast": {"status": "available", "selected": {"chan": {"direction": "up"}}}}
+    assert observation_draft_digest(payload, "chan") is None
+    payload["analysis_status"] = "not_evaluable"
+    assert observation_draft_digest(payload, "chan") is None
+    payload["analysis_status"] = "evaluable"
+    assert observation_draft_digest(payload, "chan")

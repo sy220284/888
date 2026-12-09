@@ -115,7 +115,7 @@ def test_theory_observation_verifies_identity_and_rejects_opening_auction(tmp_pa
     h = "a" * 64
     proof = dict(input_bars_sha256=h, raw_daily_sha256=h, visible_sessions_sha256=h)
     candidate = {"origin_close": 11., "method": "active_3", "anchor_date": str(as_of), "direction": "up", "targets": [11.], "invalidation": 9.}
-    payload = {"symbol": "600000.SH", "period": "day", "cutoff": str(as_of),
+    payload = {"analysis_status": "evaluable", "symbol": "600000.SH", "period": "day", "cutoff": str(as_of),
         "provenance": proof, "forecast": {"status": "available", "origin_close": 11., "origin_date": str(as_of), "selected": {"elliott": candidate}}}
     monkeypatch.setattr(three_theories, "analyze_three_theories", lambda *a, **kw: payload)
     base = dict(symbol="600000.SH", as_of=as_of, direction="above", threshold=11.)
@@ -286,7 +286,7 @@ def test_gann_break_evidence_is_timestamped_at_break_not_earlier_turn():
     assert state["breaks"][-1]["date"]=="2025-01-06"
     for n in (5,6):
         cutoff=bars[n-1]["date"]
-        payload={"period":"day","cutoff":cutoff,"bars":bars[:n],"latest_bar":cutoff,
+        payload={"analysis_status":"evaluable","period":"day","cutoff":cutoff,"bars":bars[:n],"latest_bar":cutoff,
                  "daily_coverage":{"status":"checked"},"provenance":{"input_bars_sha256":"a"*64}}
         forecast=build_forecast(payload,{},None,[])
         found=[row for row in forecast["gann"] if row["method"]=="minor_structural_break_direction"]

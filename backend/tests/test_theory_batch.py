@@ -149,7 +149,7 @@ def test_screen_verifies_source_before_and_after_run_not_per_chunk(tmp_path,monk
         return "source"
     monkeypatch.setattr(screen,"source_identity",identity)
     monkeypatch.setattr(screen,"analyze_market",lambda repo,symbols,*args,**kwargs:((s,"day",{"symbol":s}) for s in symbols))
-    monkeypatch.setattr(screen,"screen_row",lambda payload,cutoff:{"symbol":payload["symbol"]})
+    monkeypatch.setattr(screen,"screen_row",lambda payload,cutoff:{"symbol":payload["symbol"], "evaluable": True})
     symbols=[f"{600000+i}.SH" for i in range(130)]  # 3 chunks of 64
     repo=SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path),
                          get_backtest_raw_daily=lambda *args,**kw:pl.DataFrame({"symbol":symbols}))
@@ -278,7 +278,7 @@ def test_screen_queue_retries_partial_result_and_isolates_scope(tmp_path,monkeyp
     monkeypatch.setattr(screen,"cn_now",lambda:now)
     monkeypatch.setattr(screen,"source_identity",lambda *args:"source")
     monkeypatch.setattr(screen,"analyze_market",lambda repo,symbols,*args,**kwargs:((s,"day",{"symbol":s}) for s in symbols))
-    monkeypatch.setattr(screen,"screen_row",lambda payload,cutoff:{"symbol":payload["symbol"]})
+    monkeypatch.setattr(screen,"screen_row",lambda payload,cutoff:{"symbol":payload["symbol"], "evaluable": True})
     repo=SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path),get_backtest_raw_daily=lambda *args,**kw:pl.DataFrame({"symbol":["600000.SH"]}))
     admitted=[]
     task=screen.submit(repo,screen.TheoryScreenRequest(as_of=now.date(),symbols=["600000.SH","000001.SZ"]),lambda:admitted.append(1))
@@ -287,7 +287,7 @@ def test_screen_queue_retries_partial_result_and_isolates_scope(tmp_path,monkeyp
         if result["done"]:break
         time.sleep(.01)
     assert result["done"] and not result["complete"] and result["error"] is None
-    assert result["rows"]==[{"symbol":"600000.SH"}]
+    assert result["rows"]==[{"symbol":"600000.SH", "evaluable": True}]
     assert result["absent"]==["000001.SZ"] and result["total"]==2
     again=screen.submit(repo,screen.TheoryScreenRequest(as_of=now.date(),symbols=["600000.SH","000001.SZ"]),lambda:admitted.append(1))
     assert again["task_id"]!=task["task_id"] and admitted==[1,1]
@@ -317,7 +317,7 @@ def test_screen_rejects_midrun_revision_without_publishing_rows(tmp_path,monkeyp
             if symbol=="600064.SH":
                 reached.set()
                 assert resume.wait(5)
-            yield symbol,"day",{"symbol":symbol}
+            yield symbol,"day",{"symbol":symbol, "evaluable": True}
     monkeypatch.setattr(screen,"analyze_market",analyze)
     monkeypatch.setattr(screen,"screen_row",lambda payload,cutoff:payload)
     symbols=[f"{600000+i}.SH" for i in range(65)]

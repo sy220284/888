@@ -449,7 +449,7 @@ def _summarize_theories(result: dict[str, Any]) -> dict[str, Any]:
     def serialized_size(value):
         return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
-    summary = fields(result, "symbol", "period", "cutoff", "latest_bar", "price_basis")
+    summary = fields(result, "symbol", "period", "cutoff", "latest_bar", "price_basis", "analysis_status")
     summary["scope"] = "摘要。列表只展示部分证据，counts 为完整结果总数。"
     summary["omitted_sections"] = []
     coverage = result.get("minute_coverage")

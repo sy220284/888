@@ -28,6 +28,7 @@ def _d(i):
 
 def _payload(*, confirmed=8, cutoff=10):
     return {
+        "analysis_status": "evaluable",
         "cutoff": (START + timedelta(days=cutoff)).isoformat(),
         "chan": {"f1": {"levels": [{"level": "L1", "movements": [],
                                      "next_level_points": {
@@ -132,7 +133,7 @@ def test_screen_projection_carries_f1_points_for_registration():
 def test_register_screen_payload(tmp_path):
     repo = _repo(tmp_path)
     payload = _payload()
-    projected = {"section": "screen", "cutoff": payload["cutoff"],
+    projected = {"analysis_status": "evaluable", "section": "screen", "cutoff": payload["cutoff"],
                  "f1_points": extract_f1_points(payload)}
     assert register_points(repo, SYMBOL, projected, START + timedelta(days=10), observed_on=START + timedelta(days=10)) == 2
     assert summary(repo)["registered"] == 2

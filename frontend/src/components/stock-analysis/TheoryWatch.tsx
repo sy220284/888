@@ -20,7 +20,7 @@ export function TheoryWatch({ data, theory, historical }: {
   historical: boolean
 }) {
   const forecast = data.forecast
-  if (!forecast || forecast.status !== 'available') return null
+  if (data.analysis_status !== 'evaluable' || !forecast || forecast.status !== 'available') return null
   const price = forecast.origin_close
   const context = historical ? '历史截面' : data.period === 'minute' ? '最后一根已核验分钟 K' : '已收盘行情'
   const row = forecast.selected[theory]

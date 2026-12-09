@@ -8,6 +8,7 @@ from hashlib import sha256
 
 import polars as pl
 
+from app.services.theory_admission import analysis_is_evaluable
 from .artifacts import read_document
 from .storage import JobError
 
@@ -27,7 +28,7 @@ SCHEMA = {
 
 
 def direction_value(payload, theory, cutoff):
-    if payload.get("analysis_status") == "not_evaluable":
+    if not analysis_is_evaluable(payload):
         return None
     forecast = payload.get("forecast") or {}
     day = cutoff.isoformat()

@@ -43,14 +43,14 @@ def test_screen_chart_api_preserves_verified_coordinate_and_refuses_revision(mon
     proof = {key: "f"*64 for key in screen.screen_proof({})}
     snapshot = {"as_of": cutoff, "complete": complete, "done": True, "error": None, "source_version": "original",
                 "settings": {"asset_type": "stock", "period": "week", "price_basis": "qfq", "bi_standard": "106"},
-                "rows": [{"symbol": symbol, "chart_proof": proof}]}
+                "rows": [{"symbol": symbol, "chart_proof": proof, "evaluable": True}]}
     source = {"version":"original"}
     monkeypatch.setattr(screen, "result", lambda repo,task: snapshot if task == "example" else None)
     monkeypatch.setattr(screen, "source_identity", lambda *args: source["version"])
     requests = []
     def analyze(repo, s, period, now, **kw):
         requests.append((s, period, kw))
-        return {"provenance": proof}
+        return {"provenance": proof, "analysis_status": "evaluable"}
     monkeypatch.setattr(api, "analyze_three_theories", analyze)
     monkeypatch.setattr(api, "theory_response_section", lambda payload, section: payload)
     app = FastAPI()
@@ -76,8 +76,8 @@ def test_screen_chart_api_preserves_verified_coordinate_and_refuses_revision(mon
 def test_screen_refuses_different_direction_with_same_input_proof(monkeypatch):
     day = date(2025, 1, 6)
     proof = {key: "f"*64 for key in screen.screen_proof({})}
-    stored = {"chart_proof": proof, "elliott": 1, "signal_evidence": {}}
-    payload = {"provenance": proof, "forecast": {
+    stored = {"evaluable": True, "chart_proof": proof, "elliott": 1, "signal_evidence": {}}
+    payload = {"analysis_status": "evaluable", "provenance": proof, "forecast": {
         "status": "available", "observed_at": str(day), "origin_date": str(day),
         "selected": {"elliott": {"direction": "down", "evidence_known_at": str(day), "observed_at": str(day)}}}}
     monkeypatch.setattr(screen, "check_screen_source", lambda *args: None)

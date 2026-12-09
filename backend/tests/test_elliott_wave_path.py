@@ -11,7 +11,7 @@ from app.indicators.elliott_top_down import top_down_analysis
 
 
 def _search(a, b, families, final):
-    return {"search_bounded": False, "endpoint_status": "exact", "candidates": [
+    return {"search_receipt": {"exhausted": False}, "search_bounded": False, "endpoint_status": "exact", "candidates": [
         {"family": families[0], "status": "recursive_pass",
          "confirmed_at": "2025-01-20", "score": .9},
     ]}
@@ -52,7 +52,7 @@ def test_parent_wave_path_prefix_is_extended_not_replaced():
 
 def test_unproven_reconciliation_has_no_path():
     def empty_search(a, b, families, final):
-        return {"search_bounded": False, "endpoint_status": "exact", "candidates": []}
+        return {"search_receipt": {"exhausted": False}, "search_bounded": False, "endpoint_status": "exact", "candidates": []}
 
     parent = {"family": "I", "confirmed_at": "2025-01-20"}
     result = reconcile_period(parent, "month", [], empty_search, mapped=_points(6))

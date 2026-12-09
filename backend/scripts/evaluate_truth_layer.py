@@ -34,7 +34,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.indicators import elliott_governance
-from app.indicators.elliott import wave_scenarios
+from app.services.theory_admission import analysis_is_evaluable
 from app.services.theory_archive import ReplayRepo
 from app.services.theory_truth_metrics import (
     HORIZONS,
@@ -202,17 +202,19 @@ def main():
             now = datetime.combine(cutoff, time(16, 0), TZ)
             try:
                 payload = analyze_three_theories(repo, symbol, "day", now, cutoff,
-                                                 price_basis="qfq")
+                                                 price_basis="qfq", rank_replay=True)
             except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
                 errors.append({"symbol": symbol, "cutoff": cutoff.isoformat(),
                                "error": str(exc)[:200]})
+                continue
+            if not analysis_is_evaluable(payload):
                 continue
             evaluated += 1
             evaluation_rows = tuning_rows if segment == "tuning" else rows
             future = [r for r in evaluation_rows if r["date"] > cutoff]
             evaluate_chan_points(payload, evaluation_rows, metrics[segment], seen[segment],
                                  samples[segment], after=SPLIT_DATE if segment == "holdout" else None)
-            scenarios = wave_scenarios([{**b} for b in payload["bars"]], period="day")
+            scenarios = payload["research"]["elliott_rank_replay"]
             evaluate_elliott_ranks(scenarios, future, metrics[segment], seen[segment])
             records, personalities = {}, {}
             for record in [*scenarios["recognition"], *scenarios["active"]]:

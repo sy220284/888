@@ -53,11 +53,9 @@ class SearchBudget:
         self.spent += units
         return True
 
-    def record(self, spent, exhausted=False):
+    def record(self, spent):
         if not self.charge(spent):
             raise ValueError("搜索引擎超出本段预算")
-        if exhausted:
-            self.stop("limit")
 
     def record_child(self, name, child, *, lane_bound):
         self.record(child.spent)
@@ -74,7 +72,9 @@ class SearchBudget:
             self.stop("subquery_cap")
 
     def absorb(self, report):
-        self.record(report["spent"], report["exhausted"])
+        if report["exhausted"] != ("limit" in report["stopped_by"]):
+            raise ValueError("搜索收据停止原因与耗尽标志不一致")
+        self.record(report["spent"])
         self._stops.update(report["stopped_by"])
         for key, count in report["child_limits"].items():
             self._children[key] = self._children.get(key, 0) + count

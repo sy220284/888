@@ -11,6 +11,7 @@ from tivelo_contracts.base import fingerprint
 from tivelo_contracts.data import BarQuery, HistoryQuery
 
 from app.market_time import CN_TZ
+from app.services.theory_admission import analysis_is_evaluable
 from app.services.fs_utils import atomic_write_text
 from app.services.theory_fingerprint import algorithm_digest
 from app.services.today_research import CLOSE_READY, calendar_days
@@ -199,6 +200,8 @@ def execute_theory_scan(store,locked,directory,observer):
                 if observer.cancelled(): raise JobError("CANCELLED","三理论研究已取消")
                 observer.progress(count,total,"theory_scan")
                 reasons=set(repo.proof[instrument.symbol])
+                if not analysis_is_evaluable(payload):
+                    reasons.add("analysis_not_evaluable")
                 coverage=payload["daily_coverage"]
                 if coverage["calendar_prefix_unverified"] or coverage["calendar_tail_unverified"] or coverage["status"]=="unverified":
                     reasons.add("calendar_coverage_unverified")

@@ -660,13 +660,15 @@ def _analyze_three_theories(
     price_basis: Literal["raw", "qfq", "hfq"] = "raw",
     verify_intraday: bool = False,
     minutes: int = 5, session_count: int = 10, *, prepared=None, screen_only=False, theory: TheoryName | None = None,
-    cache_only: bool = False,
+    cache_only: bool = False, rank_replay: bool = False,
 ) -> dict:
     cutoff = closed_through(now)
     if as_of is not None and as_of > cutoff:
         raise ValueError("分析日期必须在已收盘日期范围内")
     if cache_only and not screen_only:
         raise ValueError("cache_only 只允许与 screen_only 投影路径组合使用")
+    if rank_replay and (screen_only or period != "day" or theory not in (None, "elliott")):
+        raise ValueError("波浪排名复盘只接受日线完整波浪证据")
     end = as_of or cutoff
     if period == "minute" and anchor is not None:
         raise ValueError("分钟周期使用已确认拐点自动选锚")
@@ -773,7 +775,7 @@ def _analyze_three_theories(
         value = _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit,
                                    bi_standard, price_basis, verify_intraday, raw_history,
                                    history, sessions, nontrading, rows, bars, daily_coverage, payload, prepared,
-                                   screen_only=screen_only, theory=theory)
+                                   screen_only=screen_only, theory=theory, rank_replay=rank_replay)
         return _screen_projection(value) if screen_only else value
 
     # Intraday verification reads additional source minutes; its evidence
@@ -813,6 +815,8 @@ def _analyze_three_theories(
             raise TheoryEvidenceUnavailable("没有可用的三理论存证投影")
     elif theory is not None:
         key = _content_digest((full_key, "detail-v1", theory))
+    if rank_replay:
+        key = _content_digest((key, "rank-replay-v1"))
     return deepcopy(_ANALYSIS_WORK.run(key, lambda: cached_structure(repo, key, calculate,
         full_digest=full_key if screen_only else None,
         projection=_screen_projection if screen_only else None) if period != "minute" else calculate(), ttl_s=300))
@@ -961,7 +965,7 @@ def _calculate_gann(payload, repo, symbol, period, now, anchor, side, unit, pric
 
 def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_standard,
                         price_basis, verify_intraday, raw_history, history, sessions,
-                        nontrading, rows, bars, daily_coverage, payload, prepared, *, screen_only=False, theory=None):
+                        nontrading, rows, bars, daily_coverage, payload, prepared, *, screen_only=False, theory=None, rank_replay=False):
     bind_axis(bars, symbol, (symbol, period, price_basis) if period != 'minute' else None)
     want_chan = theory in (None, "chan")
     want_elliott = theory in (None, "elliott")
@@ -1038,6 +1042,8 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
                     selection_only=screen_only, chart_digest=chart_digest)
                 period_counts[target], active_counts[target] = scenarios["recognition"], scenarios["active"]
                 if target == period:
+                    if rank_replay:
+                        payload["research"]["elliott_rank_replay"] = {k: scenarios[k] for k in ("recognition", "active", "governance")}
                     payload["elliott_projection_coverage"] = scenarios.get("projection_coverage")
                     if not screen_only:
                         payload["elliott_governance"] = scenarios["governance"]
@@ -1096,11 +1102,11 @@ def analyze_three_theories(
     price_basis: Literal["raw", "qfq", "hfq"] = "raw",
     verify_intraday: bool = False,
     minutes: int = 5, session_count: int = 10,
-    *, theory: TheoryName | None = None,
+    *, theory: TheoryName | None = None, rank_replay: bool = False,
 ) -> dict:
     with theory_scope():
         return _analyze_three_theories(repo, symbol, period, now, as_of, anchor, side, unit,
-                                      bi_standard, price_basis, verify_intraday, minutes, session_count, theory=theory)
+                                      bi_standard, price_basis, verify_intraday, minutes, session_count, theory=theory, rank_replay=rank_replay)
 
 
 def cached_screen_projection(repo, symbol: str, period: Period, now: datetime, as_of: date | None = None,

@@ -54,7 +54,7 @@ def _reconcile(monkeypatch, x_family):
         # The X connector (second leg) is the one position where the
         # grammar admits a combination child inside a double zigzag.
         family = x_family if a["date"] == "2025-01-02" else "Z"
-        return {"search_bounded": False, "endpoint_status": "exact", "candidates": [
+        return {"search_receipt": {"exhausted": False}, "search_bounded": False, "endpoint_status": "exact", "candidates": [
             {"family": family, "status": "recursive_pass",
              "confirmed_at": "2025-01-07", "score": .5}]}
 

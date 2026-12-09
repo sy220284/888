@@ -505,7 +505,7 @@ export interface ForwardLedgerSummary {
   hits: { h5: number; h10: number; h20: number }
 }
 export interface TheoryResult {
-  analysis_status?: "evaluable" | "not_evaluable"
+  analysis_status: "evaluable" | "not_evaluable"
   chart_reused?: boolean
   observation_draft_sha256?: Partial<Record<'chan' | 'elliott' | 'gann', string>>
   section?: TheoryRequest['section']
@@ -3361,7 +3361,7 @@ interface TodayResearch {
 
 type TheoryScreenResult = {
     task_id:string; as_of:string|null; total:number|null; processed?:number; source_version?:string|null; done:boolean; complete:boolean; error:string|null;
-    rows:{evaluable?:boolean;symbol:string;period:string;latest_bar:string|null;coverage:string;calendar_prefix_unverified:boolean;quarantined_closed_day_count?:number;f1_count:number;elliott_count:number;cross_status:string|null;chan:number|null;elliott:number|null;gann:number|null;
+    rows:{evaluable:boolean;symbol:string;period:string;latest_bar:string|null;coverage:string;calendar_prefix_unverified:boolean;quarantined_closed_day_count?:number;f1_count:number;elliott_count:number;cross_status:string|null;chan:number|null;elliott:number|null;gann:number|null;
       signal_evidence?: Partial<Record<'chan'|'elliott'|'gann',{
         grade:'confirmed_movement'|'observation_only'; method:string; scope:string; evidence_known_at:string
         targets?: number[]; invalidation?: number | null

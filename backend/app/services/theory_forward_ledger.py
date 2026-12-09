@@ -14,6 +14,7 @@ from pathlib import Path
 from tivelo_contracts.errors import TiveloError
 
 from app.market_time import CN_TZ
+from app.services.theory_admission import analysis_is_evaluable
 from app.services.theory_benchmark_metrics import day
 from app.services.theory_truth_metrics import HORIZONS, forward_excursion
 
@@ -67,7 +68,7 @@ def extract_f1_points(payload):
     and its future-confirmation guard: points confirmed after the payload
     cutoff are skipped, never registered.
     """
-    if payload.get("analysis_status") == "not_evaluable":
+    if not analysis_is_evaluable(payload):
         return []
     chan = payload.get("chan") or {}
     cutoff = day(payload["cutoff"]) if payload.get("cutoff") else None

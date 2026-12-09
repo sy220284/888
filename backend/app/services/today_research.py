@@ -70,6 +70,10 @@ def snapshot_day(repo, now: datetime) -> date | None:
 
 
 def observation_draft_digest(payload: dict, theory: str) -> str | None:
+    from app.services.theory_admission import analysis_is_evaluable
+
+    if not analysis_is_evaluable(payload):
+        return None
     forecast = payload.get("forecast") or {}
     candidate = (forecast.get("selected") or {}).get(theory)
     if forecast.get("status") != "available" or not candidate:

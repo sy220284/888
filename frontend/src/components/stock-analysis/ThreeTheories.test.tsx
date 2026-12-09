@@ -19,6 +19,7 @@ vi.mock('@/components/charts/FinancialPlot', () => ({
 
 const date = '2026-11-20'
 const response: TheoryResult = {
+  analysis_status: "evaluable",
   symbol: '600000.SH', period: 'day', cutoff: date, latest_bar: date, price_basis: '不复权',
   bars: [{ date: '2026-11-19', open: 10, high: 12, low: 9, close: 11 }, { date, open: 10, high: 12, low: 9, close: 11 }],
   chan: null,

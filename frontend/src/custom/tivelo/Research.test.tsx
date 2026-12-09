@@ -1047,7 +1047,7 @@ test('verified theory report publishes a strategy field with the delayed daily e
   })
   await render(<Report report={{...report('theory','research.report'),
     execution:{kind:'theory_scan',identity:'verified-report',path:'output'},
-    summary:{kind:'theory_scan',knowledge:'historical_versions',strategy_evidence_version:'theory-point-in-time-v3',rows:[
+    summary:{kind:'theory_scan',knowledge:'historical_versions',strategy_evidence_version:'theory-point-in-time-v4',rows:[
       {period:'day',asset:'etf',symbol:'510300.SH',strategy_evidence_eligible:true},
       {period:'day',asset:'index',symbol:'000001.SH',strategy_evidence_eligible:true},
     ]},

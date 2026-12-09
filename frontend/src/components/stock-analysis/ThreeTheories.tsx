@@ -287,12 +287,13 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
     enabled: active && options.period === 'day' && options.price_basis === 'qfq' && (options.bi_standard ?? '81') === '81' })
   const truthReport = options.period === 'day' && options.price_basis === 'qfq' && (options.bi_standard ?? '81') === '81'
     && truth.data?.algorithm_sha256 === data?.provenance?.algorithm_sha256 ? truth.data : undefined
-  const drawData = data
+  const evaluable = data?.analysis_status === "evaluable"
+  const drawData = evaluable ? data : undefined
   const observation = useMutation({
     mutationFn: api.createResearchObservation,
     onSuccess: () => { void client.invalidateQueries({ queryKey: QK.todayResearch }) },
   })
-  const candidate = data?.forecast?.status === 'available' && data.forecast.selected[tab] || null
+  const candidate = evaluable && data?.forecast?.status === 'available' && data.forecast.selected[tab] || null
   const draftSignature = candidate ? data?.observation_draft_sha256?.[tab] ?? null : null
   const [observationDraft, setObservationDraft] = useState<{signature: string; threshold: string} | null>(null)
   const waves = data ? [...data.elliott, ...(data.elliott_coarse ?? [])] : []
@@ -798,7 +799,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
         {data?.daily_coverage?.calendar_prefix_unverified && <p role="status" className="text-xs text-muted">
           较早历史超出已核验交易日历范围，缺档检查未覆盖全部历史。
         </p>}
-        {data?.analysis_status === "not_evaluable" && <p role="alert" className="rounded-md border border-warning p-3 text-sm text-warning">当前截面不可判定，暂停三理论计算、预测与选股方向。请补齐行情后重新分析。</p>}
+        {data && !evaluable && <p role="alert" className="rounded-md border border-warning p-3 text-sm text-warning">当前截面不可判定，暂停三理论计算、预测与选股方向。请补齐行情后重新分析。</p>}
         {!!data?.daily_coverage?.missing_count && <p role="status" className="text-xs text-warning">
           缺少 {data.daily_coverage.missing_count} 个已知交易日的日 K，当前研判已暂停，仅展示历史完整行情预览。
           最近缺失日 {data.daily_coverage.missing_dates.at(-1)}
@@ -809,7 +810,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
           {!locked && <button className={buttonClass} onClick={() => changeWindow(options.period, data.historical_preview!.as_of)}>按该日重新分析</button>}
         </div>}
         {data?.bars.length === 0 && !data.historical_preview && <p className="py-8 text-sm text-muted">截止当日没有可用的完整已收盘行情，请同步对应周期数据或调整回放日期。</p>}
-        {data && data.bars.length > 0 && <>
+        {evaluable && data && data.bars.length > 0 && <>
           <div className="space-y-1" aria-label="三理论结论">
             <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
               <div className="space-y-1 rounded-md border border-border/60 p-3 text-xs">

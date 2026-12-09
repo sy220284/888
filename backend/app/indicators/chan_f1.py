@@ -29,9 +29,7 @@ from chan import (
     remove_includes,
     sma_series,
     strict_completion_cascade,
-    strict_nested_chain,
     track_center_lineage,
-    travel_force,
     validate_bars,
 )
 from chan.completion import prepared_causal_partition
@@ -128,14 +126,12 @@ def freeze_f1(batches: Iterable, level="L1", *, state=None):
     return frozen, evidence, "conditional_on_window_origin" if frozen else "insufficient_complete_structure"
 
 
-def automatic_chains(scan, units, lower_levels, as_of, macd=None):
+def automatic_chains(scan, units, lower_levels, as_of, macd):
     """Reuse the exact F2 ancestry. Nested comparison uses a clipped interval;
     completion cascade uses the full visible finer prefix, including confirmation.
     """
     if not lower_levels:
         return []
-    force = {"force_fn": lambda a,b: (travel_force(a),travel_force(b)),
-             "force_method": "unit_travel"}
     rows = []
     parent = {u.move_id: u for u in units}
     for item in scan.results:
@@ -148,26 +144,18 @@ def automatic_chains(scan, units, lower_levels, as_of, macd=None):
         for name,finer in lower_levels:
             window = [u for u in finer if u.start_dt>=start and u.end_dt<=end]
             clipped.append((name,window))
-            if macd:
-                nested = nested_macd(item, units, clipped, as_of, macd)
-                last = nested["levels"][-1] if nested and nested["levels"] else None
-                if not last or last["status"] != "bc" or not last["leave_ids"]:
-                    break
-                ids = last["leave_ids"]
-            else:
-                legacy = strict_nested_chain(item,units,clipped,as_of,**force)
-                nested = legacy.to_dict()
-                last = legacy.levels[-1] if legacy.levels else None
-                if last is None or last.status not in ("bc","force_missing","force_unavailable") or not last.leave_ids:
-                    break
-                ids = last.leave_ids
+            nested = nested_macd(item, units, clipped, as_of, macd)
+            last = nested["levels"][-1] if nested and nested["levels"] else None
+            if not last or last["status"] != "bc" or not last["leave_ids"]:
+                break
+            ids = last["leave_ids"]
             index = {u.move_id:u for u in window}
             start,end = index[ids[0]].start_dt,index[ids[-1]].end_dt
         cascade = strict_completion_cascade(item,units,lower_levels,as_of)
         rows.append({"divergence_id":item.divergence_id,
                      "nested":nested,
                      "completion":cascade.to_dict(),
-                     "scope":"conditional_f1_ancestry_macd" if macd else "conditional_f1_ancestry_unit_travel"})
+                     "scope":"conditional_f1_ancestry_macd"})
     return rows
 
 

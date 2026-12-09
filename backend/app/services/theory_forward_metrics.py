@@ -10,6 +10,7 @@ from collections import Counter
 from math import isclose
 
 from app.indicators.gann import gann_swing_indicator
+from app.services.theory_admission import analysis_is_evaluable
 from app.services.theory_benchmark_metrics import (
     day,
     direction_eval,
@@ -126,7 +127,7 @@ def evaluate_wave_invalidation(item, path, metric):
 
 def evaluate_forward(payload, future, target_path, all_daily, metrics, origin_close, seen_windows):
     forecast=payload.get("forecast")
-    if payload.get("analysis_status") == "not_evaluable" or not forecast:
+    if not analysis_is_evaluable(payload) or not forecast:
         return
     assess_layers(payload,metrics)
     chan=payload.get("chan") or {}

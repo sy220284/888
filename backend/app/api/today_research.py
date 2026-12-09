@@ -101,6 +101,7 @@ def create(request: Request, body: ObservationRequest):
         if body.as_of != research.expected_day(now):
             raise HTTPException(409, "只有最近一个已收盘、数据完整的交易日可以生成理论观察")
         from app.services.shared_work import WorkBusyError
+        from app.services.theory_admission import analysis_is_evaluable
         from app.services.three_theories import analyze_three_theories
 
         draft = body.theory_draft
@@ -111,6 +112,8 @@ def create(request: Request, body: ObservationRequest):
             raise HTTPException(503, "研究计算繁忙，请稍后重试", headers={"Retry-After": "1"}) from exc
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
+        if not analysis_is_evaluable(result):
+            raise HTTPException(409, "当前截面不可判定，暂不能登记理论观察")
         proof = result.get("provenance") or {}
         matches = all(proof.get(k) == getattr(draft, k) for k in
                       ("input_bars_sha256", "raw_daily_sha256", "visible_sessions_sha256"))

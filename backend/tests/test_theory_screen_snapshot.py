@@ -23,7 +23,7 @@ def repo(path):
 def result(day=DAY, version="source"):
     return {
         "as_of": day.isoformat(), "source_version": version, "settings": SETTINGS,
-        "rows": [{"symbol": "600000.SH", "chan": None}, {"symbol": "000001.SZ", "chan": None}], "errors": {},
+        "rows": [{"symbol": "600000.SH", "chan": None, "evaluable": True}, {"symbol": "000001.SZ", "chan": None, "evaluable": True}], "errors": {},
         "absent": [], "processed": 2, "total": 2, "done": True, "complete": True, "error": None,
     }
 
@@ -121,7 +121,7 @@ def test_scan_only_seals_full_success_and_failed_or_partial_jobs_retry(tmp_path,
             if i < failed:
                 on_error(symbol, "缺档")
             else:
-                yield symbol, "day", {"symbol": symbol, "period": "day"}
+                yield symbol, "day", {"symbol": symbol, "period": "day", "evaluable": True}
 
     monkeypatch.setattr(screen.strategy_run_queue.MANAGER, "get_or_submit", capture)
     monkeypatch.setattr(screen, "screen_row", lambda payload, cutoff: payload)
@@ -180,3 +180,33 @@ def test_corrupt_snapshot_reports_actionable_error(tmp_path):
     storage._path(r).write_bytes(b"broken data")
     with pytest.raises(storage.SnapshotCorrupt, match="损坏"):
         storage.latest(r, SETTINGS, DAY)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_even_successful_legacy_snapshot_cannot_supply_current_signals(tmp_path, version):
+    import json
+    import sqlite3
+    import zlib
+    from hashlib import sha256
+
+    r = repo(tmp_path)
+    previous = storage.publish(r, result(DAY), validate=lambda: None)
+    raw_id = "theory-snapshot-" + "2" * 64
+    old = {**result(NEXT), "snapshot_schema": version, "task_id": raw_id,
+           "rows": [{"symbol": "600000.SH", "chan": 1}, {"symbol": "000001.SZ", "chan": 1}]}
+    encoded = json.dumps(old).encode()
+    with sqlite3.connect(storage._path(r)) as con:
+        con.execute("INSERT INTO snapshots VALUES(?, ?, ?, ?, ?)",
+                    ("stock/day/qfq/81", NEXT.isoformat(), raw_id, sha256(encoded).hexdigest(), zlib.compress(encoded)))
+    assert storage.read_id(r, raw_id) is None
+    assert storage.latest(r, SETTINGS, NEXT, exact=True) is None
+    assert storage.latest(r, SETTINGS, NEXT) == previous
+
+
+@pytest.mark.parametrize("row", [{"symbol": "600000.SH", "chan": 1},
+                                 {"symbol": "600000.SH", "evaluable": False, "chan": 1}])
+def test_snapshot_rejects_unadmitted_direction(tmp_path, row):
+    payload = result()
+    payload["rows"][0] = row
+    with pytest.raises(storage.SnapshotCorrupt):
+        storage.publish(repo(tmp_path), payload, validate=lambda: None)

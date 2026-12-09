@@ -37,7 +37,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.indicators import elliott_governance
-from app.indicators.elliott import wave_scenarios
+from app.services.theory_admission import analysis_is_evaluable
 from app.services.theory_archive import Archive, ReplayRepo, archive_symbol
 from app.services.theory_market_benchmark import sample_symbols
 from app.services.theory_price_basis import project_prices
@@ -223,11 +223,11 @@ def main():
             now = datetime.combine(cutoff, dtime(16, 0), TZ)
             try:
                 payload = analyze_three_theories(repo, symbol, "day", now, cutoff,
-                                                 price_basis="qfq")
+                                                 price_basis="qfq", rank_replay=True)
                 if payload["cutoff"] != cutoff.isoformat() or \
                         any(b["date"][:10] > cutoff.isoformat() for b in payload["bars"]):
                     raise ValueError("future input leakage")
-                if not payload["bars"] or payload["bars"][-1]["date"][:10] != cutoff.isoformat():
+                if not analysis_is_evaluable(payload) or not payload["bars"] or payload["bars"][-1]["date"][:10] != cutoff.isoformat():
                     coverage["stale_daily"] += 1
                     continue
                 hist, _meta = project_prices(
@@ -250,7 +250,7 @@ def main():
                                  samples[segment], after=args.split if segment == "holdout" else None)
             evaluate_early_observations(payload, all_bars, metrics[segment], seen, samples[segment],
                                         after=args.split if segment == "holdout" else None)
-            scenarios = wave_scenarios([{**b} for b in payload["bars"]], period="day")
+            scenarios = payload["research"]["elliott_rank_replay"]
             evaluate_elliott_ranks(scenarios, future, metrics[segment], seen)
             records, personalities = {}, {}
             for record in [*scenarios["recognition"], *scenarios["active"]]:

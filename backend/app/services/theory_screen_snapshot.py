@@ -8,7 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 
 _PREFIX = "theory-snapshot-"
-_VERSION = 2
+_VERSION = 3
 _KEEP_DATES = 32
 _PROFILE_KEYS = ("asset_type", "period", "price_basis", "bi_standard")
 
@@ -57,12 +57,13 @@ def _decode(row):
     if not isinstance(payload, dict) or not {"rows", "errors", "settings", "as_of", "source_version"}.issubset(payload):
         raise SnapshotCorrupt("收盘快照结构不完整")
     version = payload.get("snapshot_schema")
-    if version not in (1, _VERSION) or payload.get("task_id") != task_id:
+    if version not in (1, 2, _VERSION) or payload.get("task_id") != task_id:
         raise SnapshotCorrupt("收盘快照版本或身份不一致")
-    # V1 could seal an incomplete universe, or even no successful rows.
-    # Keep older fully successful snapshots readable; skip false publications.
-    if version == 1 and (payload["errors"] or not payload["rows"]):
+    # Older publications lack a mandatory evaluability contract. Preserve
+    # their stored bytes but do not use them as current or historical signals.
+    if version != _VERSION:
         return None
+    _validate_admission(payload["rows"])
     return payload
 
 
@@ -92,6 +93,15 @@ def latest(repo, settings, cutoff, *, exact=False):
         return None
 
 
+def _validate_admission(rows):
+    for row in rows:
+        if type(row.get("evaluable")) is not bool:
+            raise SnapshotCorrupt("收盘快照缺少明确可判定状态")
+        if not row["evaluable"] and (any(row.get(name) is not None for name in ("chan", "elliott", "gann"))
+                                     or row.get("signal_evidence")):
+            raise SnapshotCorrupt("不可判定的收盘快照含有方向证据")
+
+
 def publish(repo, payload, *, validate, ledger_observations=None, observed_on=None, algorithm=None):
     settings, deadline, source = (payload[k] for k in ("settings", "as_of", "source_version"))
     symbols = [row["symbol"] for row in payload["rows"]] + list(payload["errors"])
@@ -99,6 +109,7 @@ def publish(repo, payload, *, validate, ledger_observations=None, observed_on=No
             or payload["errors"] or not symbols
             or len(symbols) != len(set(symbols)) or len(symbols) != payload["total"]):
         raise ValueError("只能发布所有证券均计算成功且已核验的完整收盘快照")
+    _validate_admission(payload["rows"])
     profile = _profile(settings)
     task_id = _PREFIX + sha256(f"{_VERSION}/{profile}/{deadline}/{source}".encode()).hexdigest()
     payload = {**payload, "snapshot_schema": _VERSION, "task_id": task_id}

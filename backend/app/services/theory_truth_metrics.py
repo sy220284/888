@@ -22,6 +22,7 @@ from app.backtest.stats_v2 import (
     binomial_sf,
     two_proportion_one_sided_p,
 )
+from app.services.theory_admission import analysis_is_evaluable
 from app.services.theory_benchmark_metrics import day, extrema
 from app.services.theory_forward_metrics import evaluate_wave_invalidation
 
@@ -147,6 +148,8 @@ def evaluate_chan_points(payload, all_bars, metrics, seen, samples, *, after=Non
     bound on visibility and never moves the entry earlier than this replay.
     `after` excludes points already known at the split.
     """
+    if not analysis_is_evaluable(payload):
+        return
     chan = payload.get("chan") or {}
     if not chan:
         return
@@ -227,6 +230,8 @@ def evaluate_early_observations(payload, all_bars, metrics, seen, samples, *, af
     Same-origin five-session momentum is the matched directional reference.
     Keep the stages distinct from production votes and existing main tables.
     """
+    if not analysis_is_evaluable(payload):
+        return
     bars = payload.get("bars") or []
     cutoff = day(payload["cutoff"])
     if not bars or day(bars[-1]["date"]) != cutoff:
