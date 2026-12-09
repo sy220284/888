@@ -151,8 +151,11 @@ def test_full_analysis_cache_validates_new_input_and_returns_independent_values(
     from app.services.today_research import calendar_days
     _ANALYSIS_WORK.clear()
     rows=bars(260)
-    # Real calendar only covers recent years; use an old prefix to test the
-    # explicit unverified-calendar path without creating fabricated sessions.
+    # Cache verification requires a complete, officially verified session axis.
+    sessions = [r.trading_date for year in (2025, 2026) for r in calendar_days("XSHG", year)
+                if r.is_open and r.trading_date <= date(2026, 11, 13)][-len(rows):]
+    for row, session in zip(rows, sessions, strict=True):
+        row["date"] = session.isoformat()
     class Repo:
         def resolve_asset_type(self,symbol): return "stock"
         def get_backtest_raw_daily(self,symbols,start,end,**kwargs):

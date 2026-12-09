@@ -67,6 +67,8 @@ def extract_f1_points(payload):
     and its future-confirmation guard: points confirmed after the payload
     cutoff are skipped, never registered.
     """
+    if payload.get("analysis_status") == "not_evaluable":
+        return []
     chan = payload.get("chan") or {}
     cutoff = day(payload["cutoff"]) if payload.get("cutoff") else None
     if payload.get("section") == "screen":

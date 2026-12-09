@@ -18,7 +18,7 @@ it('opens the published screen coordinate and restores the existing results with
   start.mockResolvedValue({task_id:'scan1',as_of:'2025-01-06',total:1})
   result.mockResolvedValue({complete:true,done:true,task_id:'scan1',as_of:'2025-01-06',total:1,processed:1,
     settings:{asset_type:'stock',period:'week',price_basis:'hfq',bi_standard:'106'},
-    errors:{},absent:[],rows:[{symbol:'600000.SH',chan:1,elliott:1,gann:1,coverage:'checked',
+    errors:{},absent:[],rows:[{evaluable:true,symbol:'600000.SH',chan:1,elliott:1,gann:1,coverage:'checked',
       signal_evidence:{elliott:{grade:'observation_only',targets:[21],invalidation:19.6}}}]})
   const client=new QueryClient({defaultOptions:{queries:{retry:false}}})
   const host=document.body.appendChild(document.createElement('div'))
@@ -52,7 +52,7 @@ it('reads an earlier verified close without submitting a scan',async()=>{
     complete:true,done:true,task_id:'snapshot',as_of:'2025-01-06',total:1,processed:1,
     settings:{asset_type:'stock',period:'day',price_basis:'qfq',bi_standard:'81'},
     snapshot_state:'previous',requested_as_of:'2025-01-07',
-    errors:{},absent:[],rows:[{symbol:'600000.SH',chan:1,elliott:1,gann:1,coverage:'checked'}]
+    errors:{},absent:[],rows:[{evaluable:true,symbol:'600000.SH',chan:1,elliott:1,gann:1,coverage:'checked'}]
   })
   const client=new QueryClient({defaultOptions:{queries:{retry:false}}})
   const host=document.body.appendChild(document.createElement('div'))
@@ -77,7 +77,7 @@ it('uses a single historical date for snapshot lookup, scan, and visible task',a
   start.mockReset().mockResolvedValue({task_id:'historical-task',as_of:'2025-01-03',total:1})
   result.mockReset().mockResolvedValue({done:true,complete:true,task_id:'historical-task',as_of:'2025-01-03',total:1,
     processed:1,settings:{asset_type:'stock',period:'day',price_basis:'qfq',bi_standard:'81'},
-    errors:{},absent:[],rows:[{symbol:'600001.SH',chan:1,elliott:null,gann:null}]})
+    errors:{},absent:[],rows:[{evaluable:true,symbol:'600001.SH',chan:1,elliott:null,gann:null}]})
   const client=new QueryClient({defaultOptions:{queries:{retry:false}}})
   const host=document.body.appendChild(document.createElement('div'))
   const root=createRoot(host)
@@ -105,7 +105,7 @@ it('keeps a verified previous close visible when the new market scan fails', asy
   published.mockReset().mockResolvedValue({
     complete:true,done:true,task_id:'old-verified',as_of:'2025-01-06',total:1,processed:1,settings,
     snapshot_state:'previous',requested_as_of:'2025-01-07',
-    errors:{},absent:[],rows:[{symbol:'600000.SH',chan:1,elliott:null,gann:null}]
+    errors:{},absent:[],rows:[{evaluable:true,symbol:'600000.SH',chan:1,elliott:null,gann:null}]
   })
   start.mockReset().mockResolvedValue({task_id:'new-failed',as_of:'2025-01-07',total:1})
   result.mockReset().mockResolvedValue({complete:false,done:true,task_id:'new-failed',as_of:'2025-01-07',

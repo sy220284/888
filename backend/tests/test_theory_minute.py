@@ -68,7 +68,8 @@ def test_minutes_all_three_engines_and_cutoff(monkeypatch):
     assert len(earlier["bars"])==48
     repo.rows.pop(0)
     suffix=analyze_three_theories(repo,"600000.SH","minute",NOW,minutes=5)
-    assert len(suffix["bars"])==48 and suffix["minute_coverage"]["used"]==1
+    assert not suffix["bars"] and suffix["minute_coverage"]["used"]==1
+    assert suffix["analysis_status"] == "not_evaluable"
     monkeypatch.setattr("app.api.stock_analysis.cn_now",lambda:NOW)
     app=FastAPI()
     app.state.repo=repo
@@ -76,7 +77,8 @@ def test_minutes_all_three_engines_and_cutoff(monkeypatch):
     client=TestClient(app)
     response=client.get("/api/stock-analysis/theories",params={"symbol":"600000.SH","period":"minute","minutes":15})
     assert response.status_code==200,response.text
-    assert len(response.json()["bars"])==16
+    assert response.json()["analysis_status"] == "not_evaluable"
+    assert response.json()["bars"] == []
     assert client.get("/api/stock-analysis/theories",params={"symbol":"600000.SH","period":"minute","minutes":7}).status_code==422
 
 
@@ -89,7 +91,7 @@ def test_missing_whole_day_breaks_minute_suffix():
         "complete", "missing_daily_bar", "complete",
     ]
     assert result["minute_coverage"]["used"] == 1
-    assert all(bar["date"].startswith(DAY.isoformat()) for bar in result["bars"])
+    assert result["bars"] == [] and result["forecast"]["status"] == "unavailable"
 
 
 def test_daily_service_feeds_verified_minute_order_to_gann_swing():
@@ -145,8 +147,8 @@ def test_latest_incomplete_minute_session_uses_previous_complete_block():
     repo.rows.pop(-100)
     result = analyze_three_theories(repo, "600000.SH", "minute", NOW, minutes=5, session_count=2)
     earlier = analyze_three_theories(repo, "600000.SH", "minute", NOW, as_of=repo.days[0], minutes=5)
-    assert result["bars"] == earlier["bars"]
-    assert result["chan"] == earlier["chan"]
+    assert result["bars"] == [] and result["chan"] is None
+    assert result["historical_preview"]["bars"] == earlier["bars"]
     assert result["minute_coverage"]["status"] == "previous_complete_block"
     assert result["minute_coverage"]["effective_date"] == repo.days[0].isoformat()
     assert result["minute_coverage"]["rows"][-1]["status"] == "incomplete_session"

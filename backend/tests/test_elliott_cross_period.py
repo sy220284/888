@@ -105,7 +105,7 @@ def test_month_week_day_uses_same_daily_extreme_and_latest_confirmation(monkeypa
         a, b = query["endpoint_query"]
         observed.append((bars is weekly, a["date"], b["date"]))
         family = query["families"][0]
-        return {"endpoint_status": "exact", "search_bounded": False, "partitions_examined": 1,
+        return {"search_receipt": {"budget": query["budget"], "spent": 1, "exhausted": False, "stopped_by": [], "child_limits": {}, "sub_limited": 0}, "endpoint_status": "exact", "search_bounded": False, "partitions_examined": 1,
                 "combinations_examined": 0, "candidates": [{
                     "family": family, "status": "recursive_pass", "score": .7,
                     "confirmed_at": "2025-06-04" if bars is daily else "2025-05-16",
@@ -243,7 +243,8 @@ def test_legacy_subdivision_shares_hard_work_cap_across_display_candidates():
             for i in range(190) for p in [100+5*sin(i/3)+2*sin(i/15)+i/20]]
     limited = wave_scenarios(bars, subdivision_budget=2)
     complete = wave_scenarios(bars, subdivision_budget=400)
-    assert limited["subdivision_search"] == {"budget": 2, "spent": 2, "exhausted": True}
+    assert limited["subdivision_search"]["budget"] == limited["subdivision_search"]["spent"] == 2
+    assert limited["subdivision_search"]["exhausted"] and "limit" in limited["subdivision_search"]["stopped_by"]
     assert 2 < complete["subdivision_search"]["spent"] <= 400
     assert not complete["subdivision_search"]["exhausted"]
     legs = [leg for wave in limited["recognition"] for leg in wave["subdivision"]]

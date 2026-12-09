@@ -695,9 +695,11 @@ def _analyze_three_theories(
         rows, coverage = read_minutes(repo, symbol, raw_history, history, minutes, session_count, expected)
         basis_label = basis_label.replace("原始日 K", "原始分钟 K")
         bars = _serialize_axis(rows)
+        minute_preview = _serialize_axis(coverage.pop("_historical_preview", []))
     else:
         axis = prepared.chart(period)
-        rows, bars, daily_coverage = axis.rows, axis.bars, deepcopy(axis.coverage)
+        rows, bars = axis.rows, axis.bars
+        daily_coverage = deepcopy(prepared.cross_axis("day").coverage)
     daily_coverage.update(quarantined_closed_day_count=len(quarantined_dates),
                           quarantined_closed_dates=[day.isoformat() for day in quarantined_dates[-20:]])
     provenance = {
@@ -735,9 +737,21 @@ def _analyze_three_theories(
     daily_coverage["calendar_tail_unverified"] = calendar_record is None or calendar_record.available_at > calendar_now
     if coverage is not None:
         payload["minute_coverage"] = coverage
-    if not rows:
-        if cache_only:
-            raise TheoryEvidenceUnavailable("当前周期没有可用的存证投影")
+    blocked = (daily_coverage["status"] != "checked" or daily_coverage["calendar_tail_unverified"]
+               or daily_coverage["calendar_prefix_unverified"] or not rows
+               or (coverage is not None and (coverage.get("status") != "complete_suffix"
+                       or any(row["status"] != "complete" for row in coverage.get("rows", [])))))
+    payload["analysis_status"] = "not_evaluable" if blocked else "evaluable"
+    if blocked:
+        reason = (daily_coverage["status"] if daily_coverage["status"] != "checked" else
+                  "calendar_unverified" if daily_coverage["calendar_tail_unverified"] or daily_coverage["calendar_prefix_unverified"] else
+                  "minute_incomplete" if coverage is not None else "no_complete_bars")
+        payload.update(bars=[], latest_bar=None, forecast={
+            "version": "forward-evidence-v1", "status": "unavailable", "reason": reason,
+            "observed_at": end.isoformat(), "origin_date": None, "origin_close": None, "period": period,
+            "chan": [], "elliott": [], "gann": [], "gann_geometry": [], "gann_time": [],
+            "selected": {"chan": None, "elliott": None, "gann": None},
+            "agreement": {"directions": {}, "status": "insufficient"}})
         preview_input = [row for row in history if row["date"] >= start]
         preview = None if daily_coverage["calendar_tail_unverified"] else _last_complete_preview(
             preview_input, period, end, sessions, nontrading, daily_coverage)
@@ -750,10 +764,10 @@ def _analyze_three_theories(
                 preview = None
             else:
                 preview = _last_complete_preview(historical, period, end, sessions, nontrading, daily_coverage)
+        if period == "minute" and price_basis == "raw" and minute_preview:
+            preview = {"as_of": minute_preview[-1]["date"][:10], "latest_bar": minute_preview[-1]["date"], "bars": minute_preview}
         if preview:
             payload["historical_preview"] = preview
-        if anchor is not None:
-            raise ValueError("当前周期没有可供选取的江恩锚点")
         return deepcopy(_screen_projection(payload) if screen_only else payload)
     def calculate():
         value = _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit,
@@ -841,6 +855,8 @@ def _calculate_chan(repo, symbol, period, end, bi_standard, price_basis, prepare
             item["end_coordinate"] = coordinates[stroke.end_index]
         chan["auxiliary"] = chan_auxiliary(inputs, chan_result)
         chan["fractal_formation"] = latest_fractal_formation(inputs, chan_result, period)
+    from app.indicators.theory_rulebook import CHAN
+    chan["stroke_evidence"] = {"rule_id": CHAN.PEN, "reason": f"{CHAN.PEN}:selected_stroke_profile", "profile": bi_standard, "count": len(chan_result.bis)}
     chan["tail_state"] = _shared_chart(bars, "chan_tail", lambda: tail_state(chan_result), bi_standard)
     # Daily F1 can use a longer contiguous source prefix than the display.
     # Never join across a missing session or give the first segment a proven origin.
@@ -888,7 +904,7 @@ def _cross_period_wave(payload, period, symbol, price_basis, prepared, ledger, *
         with ExitStack() as stack:
             day_graph = stack.enter_context(wave_proof_checkpoint(repo, symbol, price_basis, "cross-day", daily_axis))
             cross = reconcile_candidates(candidates, period, daily_axis, budget=lane.limit, proof_graph=day_graph)
-            lane.record(cross["search_evaluations"], cross["budget_exhausted"])
+            lane.absorb(cross["search_receipt"])
             cross["price_basis"] = price_basis
             cross["daily_axis"] = {**axis_coverage, "start": daily_axis[0]["date"] if daily_axis else None,
                                    "end": daily_axis[-1]["date"] if daily_axis else None}
@@ -899,7 +915,7 @@ def _cross_period_wave(payload, period, symbol, price_basis, prepared, ledger, *
                 week_graph = stack.enter_context(wave_proof_checkpoint(repo, symbol, price_basis, "cross-week", weekly_axis))
                 adjacent = reconcile_month_through_weeks(candidates, daily_axis, weekly_axis, budget=lane.limit,
                                                           day_graph=day_graph, week_graph=week_graph)
-                lane.record(adjacent["search_evaluations"], adjacent["budget_exhausted"])
+                lane.absorb(adjacent["search_receipt"])
                 cross["adjacent_period"] = adjacent
         payload["elliott_cross_period"] = cross
 
@@ -1028,7 +1044,7 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
                         payload["elliott_fib_time_windows"] = scenarios["fib_time_windows"]
                 if "subdivision_search" in scenarios:
                     report = scenarios["subdivision_search"]
-                    lane.record(report["spent"], report["exhausted"])
+                    lane.absorb(report)
                     subdivision_search[target] = report
             payload["elliott_subdivision_search"] = subdivision_search
             payload["elliott"] = period_counts[period]
@@ -1039,8 +1055,7 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
             grammar = _shared_wave_grammar(repo, bars, chart_identity(period), lane.limit,
                                            grammar_for_observation, durable=period != "minute")
             payload["elliott_grammar"] = grammar
-            lane.record(grammar.get("partitions_examined", 0) + grammar.get("combinations_examined", 0),
-                        grammar.get("budget_exhausted", False))
+            lane.absorb(grammar["search_receipt"])
             if other_periods:
                 if not screen_only:
                     payload["elliott_top_down"] = top_down_analysis(period_counts)
@@ -1189,7 +1204,7 @@ def _screen_projection(payload):
     """Structural selection inputs; omit report-only statistics and large charts."""
     summary=theory_response_section(payload,"summary")
     forecast=payload.get("forecast") or {}
-    return {**{k:payload[k] for k in ("symbol","period","cutoff","latest_bar","daily_coverage","provenance")},
+    return {**{k:payload[k] for k in ("symbol","period","cutoff","latest_bar","daily_coverage","provenance","analysis_status")},
             "overview":{k:summary["overview"][k] for k in ("f1_count","elliott_count","cross_status","adjacent_status")},
             "section":"screen",
             # Newly confirmed F1 points only: the close-snapshot job

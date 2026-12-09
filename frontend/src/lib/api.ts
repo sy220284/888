@@ -339,7 +339,7 @@ export interface ChanCenterTransition {
   unit_ids: string[]
 }
 
-export type ElliottSearchLane = { budget: number; spent: number; exhausted: boolean }
+export type ElliottSearchLane = { budget: number; spent: number; exhausted: boolean; stopped_by?: string[]; sub_limited?: number; child_limits?: Record<string, number> }
 
 export interface GrammarWave {
   structure_id?: string
@@ -463,13 +463,10 @@ export interface TheoryForecastCandidate {
   structural_boundary?: number | null
   anchor_profile?: string
 }
-export interface TheoryForecast {
+export type TheoryForecast = ({ status: 'available'; origin_date: string; origin_close: number } | { status: 'unavailable'; origin_date: string | null; origin_close: number | null }) & {
   version: string
-  status: 'available' | 'unavailable'
   reason?: string
   observed_at: string
-  origin_date: string
-  origin_close: number
   period: TheoryPeriod
   elliott_selection_status?: 'primary' | 'tied' | 'unavailable' | 'watch_only' | 'no_valid_projection'
   chan: TheoryForecastCandidate[]
@@ -508,6 +505,7 @@ export interface ForwardLedgerSummary {
   hits: { h5: number; h10: number; h20: number }
 }
 export interface TheoryResult {
+  analysis_status?: "evaluable" | "not_evaluable"
   chart_reused?: boolean
   observation_draft_sha256?: Partial<Record<'chan' | 'elliott' | 'gann', string>>
   section?: TheoryRequest['section']
@@ -600,7 +598,7 @@ export interface TheoryResult {
     channels?: { kind: string; origin: string; slope: number; baseline: number; parallel: number; target_date: string | null; target_low: number | null; target_high: number | null }[]
   }[]
   elliott_search_budget?: ElliottSearchLane & { stages: Record<string, ElliottSearchLane> }
-  elliott_subdivision_search?: Partial<Record<TheoryPeriod, { budget: number; spent: number; exhausted: boolean }>> | null
+  elliott_subdivision_search?: Partial<Record<TheoryPeriod, ElliottSearchLane>> | null
   elliott_grammar?: { profile: string; partial_candidate_count?: number; search_bounded: boolean; partitions_examined: number; combinations_examined?: number; beam_width?: number; beam_pruned?: boolean; budget_exhausted?: boolean; distinct_intervals?: number; covered_ranges?: { end: string; completed_starts: string[]; partial_start: string | null }[]; primary: GrammarWave | null; root_role: string; candidates: GrammarWave[]; candidate_count: number; review_candidates?: GrammarWave[]; review_candidate_count?: number } | null
   elliott_cross_period?: TheoryCrossPeriod | null
   elliott_top_down?: {
@@ -3363,7 +3361,7 @@ interface TodayResearch {
 
 type TheoryScreenResult = {
     task_id:string; as_of:string|null; total:number|null; processed?:number; source_version?:string|null; done:boolean; complete:boolean; error:string|null;
-    rows:{symbol:string;period:string;latest_bar:string|null;coverage:string;calendar_prefix_unverified:boolean;quarantined_closed_day_count?:number;f1_count:number;elliott_count:number;cross_status:string|null;chan:number|null;elliott:number|null;gann:number|null;
+    rows:{evaluable?:boolean;symbol:string;period:string;latest_bar:string|null;coverage:string;calendar_prefix_unverified:boolean;quarantined_closed_day_count?:number;f1_count:number;elliott_count:number;cross_status:string|null;chan:number|null;elliott:number|null;gann:number|null;
       signal_evidence?: Partial<Record<'chan'|'elliott'|'gann',{
         grade:'confirmed_movement'|'observation_only'; method:string; scope:string; evidence_known_at:string
         targets?: number[]; invalidation?: number | null

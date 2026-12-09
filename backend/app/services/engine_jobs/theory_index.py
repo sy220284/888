@@ -27,6 +27,8 @@ SCHEMA = {
 
 
 def direction_value(payload, theory, cutoff):
+    if payload.get("analysis_status") == "not_evaluable":
+        return None
     forecast = payload.get("forecast") or {}
     day = cutoff.isoformat()
     if (forecast.get("status") != "available" or forecast.get("observed_at") != day

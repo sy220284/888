@@ -66,11 +66,11 @@ export function TheoryScreenPanel({asset,asOf,maxDate,active}: {
   const normalizedSearch=search.trim().toUpperCase()
   const rows=useMemo(()=>sortRows((data?.rows??[]).filter(r=>{
     const v=[r.chan,r.elliott,r.gann]
-    return r.symbol.includes(normalizedSearch)&&(filter==='all'||filter==='up'&&v.every(x=>x===1)
+    return r.symbol.includes(normalizedSearch)&&(filter==='all'||r.evaluable===true&&(filter==='up'&&v.every(x=>x===1)
       ||filter==='down'&&v.every(x=>x===-1)
       ||filter==='confirmed'&&Object.values(r.signal_evidence??{}).some(x=>x?.grade==='confirmed_movement')||filter==='conflict'&&v.includes(1)&&v.includes(-1)
       ||filter==='insufficient'&&v.includes(null)
-      ||filter==='chan'&&r.chan===1||filter==='elliott'&&r.elliott===1||filter==='gann'&&r.gann===1)
+      ||filter==='chan'&&r.chan===1||filter==='elliott'&&r.elliott===1||filter==='gann'&&r.gann===1))
   }).map(evidence=>({symbol:evidence.symbol,evidence})),SCREEN_COLUMNS),[data?.rows,filter,normalizedSearch,sortRows])
   const failures=Object.entries(data?.errors??{}).filter(([symbol])=>symbol.includes(normalizedSearch))
   const tableRows: ResultRow[]=[...rows,...failures.map(([symbol,error])=>({symbol,error}))]
@@ -90,7 +90,7 @@ export function TheoryScreenPanel({asset,asOf,maxDate,active}: {
           onClick={()=>open(r.symbol)} aria-label={r.symbol}>{r.symbol}</button>
       : <span>{row.symbol}</span>
     else if (col.id === 'coverage') value=row.error ? `计算失败：${row.error}` : r ? <>
-      {r.coverage==='checked'?'已核验':r.coverage==='unverified'?'待核验':'缺档截断'}
+      {r.evaluable!==true?'不可判定':r.coverage==='checked'?'已核验':'待核验'}
       {r.calendar_prefix_unverified?' / 早期日历待核':''}
       {r.quarantined_closed_day_count ? ` / 已隔离 ${r.quarantined_closed_day_count} 根休市日 K` : ''}
     </> : '—'
@@ -100,7 +100,7 @@ export function TheoryScreenPanel({asset,asOf,maxDate,active}: {
       const quote=(p: number) => p.toLocaleString('zh-CN', {maximumFractionDigits:4})
       const target=evidence?.targets?.[0]
       const stop=theory==='gann'?null:evidence?.invalidation
-      value=<><DirBlock value={r[theory]}/>
+      value=r.evaluable!==true ? '—' : <><DirBlock value={r[theory]}/>
         {evidence&&<button type="button" className="ml-1 text-xs text-accent disabled:text-muted"
           aria-label={r.symbol+' '+({chan:'缠论',elliott:'波浪',gann:'江恩'}[theory])+'观察详情'}
           disabled={!data?.settings||shownSnapshot?.snapshot_state==='source_changed'}
@@ -142,7 +142,7 @@ export function TheoryScreenPanel({asset,asOf,maxDate,active}: {
           <p key={symbol}>{symbol}：{error}</p>)}</details>}
       {data&&(data.rows.length>0||Object.keys(data.errors).length>0||data.absent.length>0)&&<>
         {!data.complete&&!data.error&&<p role="status" className="text-xs text-muted">本次仅有部分证券完成，成功行可查看；未替换全市场收盘快照，可重新筛选。</p>}
-        <div className="flex flex-wrap items-center gap-2 text-sm"><select aria-label="筛选条件" value={filter} onChange={e=>setFilter(e.target.value)} className="border border-border rounded-btn bg-surface p-2"><option value="confirmed">仅含已确认结构</option><option value="up">三理论观察方向一致向上</option><option value="down">三理论观察方向一致向下</option><option value="conflict">方向冲突</option><option value="chan">缠论向上</option><option value="elliott">波浪向上</option><option value="gann">江恩向上</option><option value="insufficient">证据不足</option><option value="all">全部证据</option></select><input aria-label="搜索证券" value={search} onChange={e=>setSearch(e.target.value)} placeholder="搜索代码" className="border border-border rounded-btn bg-surface p-2"/><span className="text-muted">{rows.length} 项 · {Object.keys(data.errors).length} 项数据错误 · {data.absent.length} 项无当日行情</span></div>
+        <div className="flex flex-wrap items-center gap-2 text-sm"><select aria-label="筛选条件" value={filter} onChange={e=>setFilter(e.target.value)} className="border border-border rounded-btn bg-surface p-2"><option value="confirmed">仅含已确认结构</option><option value="up">三理论观察方向一致向上</option><option value="down">三理论观察方向一致向下</option><option value="conflict">方向冲突</option><option value="chan">缠论向上</option><option value="elliott">波浪向上</option><option value="gann">江恩向上</option><option value="insufficient">证据不足</option><option value="all">全部证据</option></select><input aria-label="搜索证券" value={search} onChange={e=>setSearch(e.target.value)} placeholder="搜索代码" className="border border-border rounded-btn bg-surface p-2"/><span className="text-muted">{rows.length} 项 · 可判定 {data.rows.filter(r=>r.evaluable===true).length} 项 · 不可判定 {data.rows.filter(r=>r.evaluable!==true).length} 项 · {Object.keys(data.errors).length} 项数据错误 · {data.absent.length} 项无当日行情</span></div>
         {tableRows.length ? <StockDataTable columns={SCREEN_COLUMNS} rows={tableRows} minWidth={730}
           sort={sort} onSortToggle={toggle} renderCell={renderCell}
           rowClassName={(row:ResultRow)=>`border-t border-border ${row.error?'text-warning':'hover:bg-elevated/50'}`}/>

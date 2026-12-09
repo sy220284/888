@@ -126,7 +126,7 @@ def evaluate_wave_invalidation(item, path, metric):
 
 def evaluate_forward(payload, future, target_path, all_daily, metrics, origin_close, seen_windows):
     forecast=payload.get("forecast")
-    if not forecast:
+    if payload.get("analysis_status") == "not_evaluable" or not forecast:
         return
     assess_layers(payload,metrics)
     chan=payload.get("chan") or {}

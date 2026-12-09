@@ -4,6 +4,8 @@ from collections import defaultdict
 from chan.completion import _visible_units
 from chan.second import _time
 
+from app.indicators.theory_rulebook import CHAN
+
 PROFILE = "chan-center-exit-lesson20-v1"
 
 
@@ -37,7 +39,7 @@ def observe_center_exits(units, as_of, next_level, lineage):
                     status = "indeterminate_flat_pullback" if holds else "reentered_center"
                 else:
                     status = "confirmed_break" if holds else "reentered_center"
-                row.update(status=status, pull_id=unit.move_id, pull_at=str(unit.end_dt),
+                row.update(reason=f"{CHAN.EXIT}:{status}", status=status, pull_id=unit.move_id, pull_at=str(unit.end_dt),
                            pull_confirmed_at=str(unit.confirmed_dt), pull_extreme=unit.low if up else unit.high,
                            resolved_at=str(unit.confirmed_dt))
                 if status == "confirmed_break":
@@ -57,6 +59,7 @@ def observe_center_exits(units, as_of, next_level, lineage):
             outside = end > active.zg if direction == "up" else end < active.zd
             if touches and outside:
                 row = {
+                    "rule_id": CHAN.EXIT, "reason": f"{CHAN.EXIT}:awaiting_first_pullback",
                     "center_id": active.center_id, "center_version": active.version, "level": active.level,
                     "zd": active.zd, "zg": active.zg, "dd": active.dd, "gg": active.gg,
                     "center_confirmed_at": str(active.confirmed_dt),
@@ -91,11 +94,11 @@ def center_transitions(lineage):
             continue
         center = snapshots[event.center_id, event.version]
         rule, scope = {
-            "extended": ("CL-CENTER-20-EXTENSION", "same_level_extension"),
-            "expanded_up": ("CL-CENTER-20-EXPANSION", "level_price_condition_only"),
-            "reorganized": ("CL-CENTER-69-NINE", "alternative_three_by_three_partition"),
+            "extended": (CHAN.EXTENSION, "same_level_extension"),
+            "expanded_up": (CHAN.EXPANSION, "level_price_condition_only"),
+            "reorganized": (CHAN.NINE, "alternative_three_by_three_partition"),
         }[event.kind]
-        rows.append({**event.to_dict(), "rule_id": rule, "scope": scope,
+        rows.append({**event.to_dict(), "rule_id": rule, "reason": f"{rule}:{scope}", "scope": scope,
                      "zd": center.zd, "zg": center.zg, "dd": center.dd, "gg": center.gg,
                      "start_dt": str(center.start_dt), "end_dt": str(center.end_dt),
                      "unit_ids": list(center.unit_ids)})

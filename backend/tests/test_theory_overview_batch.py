@@ -50,8 +50,8 @@ def stub_snapshot(monkeypatch, rows=None, state="current", errors=None):
 
 def test_overview_batch_reads_one_snapshot_per_asset(monkeypatch):
     repo, calls = stub_snapshot(monkeypatch, [
-        {"symbol":"600000.SH","chan":1,"elliott":-1,"gann":None,"latest_bar":CUTOFF},
-        {"symbol":"000001.SZ","chan":-1,"elliott":None,"gann":1,"latest_bar":CUTOFF},
+        {"evaluable":True,"symbol":"600000.SH","chan":1,"elliott":-1,"gann":None,"latest_bar":CUTOFF},
+        {"evaluable":True,"symbol":"000001.SZ","chan":-1,"elliott":None,"gann":1,"latest_bar":CUTOFF},
     ])
     result = theory_overview.overview_batch(repo, ["600000.SH","000001.SZ","000002.SZ"], NOW, as_of=NOW.date())
     assert result["items"][0]["chan_direction"] == "up"
@@ -63,7 +63,7 @@ def test_overview_batch_reads_one_snapshot_per_asset(monkeypatch):
 
 @pytest.mark.parametrize("state", ["previous","source_changed"])
 def test_overview_rejects_wrong_source(monkeypatch,state):
-    repo, _ = stub_snapshot(monkeypatch,[{"symbol":"600000.SH","chan":1,"elliott":1,"gann":1,"latest_bar":CUTOFF}],state)
+    repo, _ = stub_snapshot(monkeypatch,[{"evaluable":True,"symbol":"600000.SH","chan":1,"elliott":1,"gann":1,"latest_bar":CUTOFF}],state)
     assert theory_overview.overview_batch(repo,["600000.SH"],NOW)["items"][0]["evidence_status"]=="insufficient"
 
 
@@ -73,7 +73,7 @@ def test_overview_batch_without_evidence_is_insufficient(monkeypatch):
 
 
 def test_overview_batch_one_asset_failure_does_not_void_others(monkeypatch):
-    repo, calls = stub_snapshot(monkeypatch,[{"symbol":"600000.SH","chan":1,"elliott":1,"gann":-1,"latest_bar":CUTOFF}],
+    repo, calls = stub_snapshot(monkeypatch,[{"evaluable":True,"symbol":"600000.SH","chan":1,"elliott":1,"gann":-1,"latest_bar":CUTOFF}],
                                 errors={"etf":ValueError("存证损坏")})
     result = theory_overview.overview_batch(repo,["600000.SH","510300.SH","510500.SH"],NOW)
     assert [i["evidence_status"] for i in result["items"]]==["ok","error","error"]
@@ -136,7 +136,7 @@ def test_cached_screen_projection_reuses_screen_only_memory_cache(monkeypatch):
 
 def test_api_overview_batch_partial_and_validation(monkeypatch):
     monkeypatch.setattr("app.api.stock_analysis.cn_now", lambda: NOW)
-    repo, calls = stub_snapshot(monkeypatch,[{"symbol":"600000.SH","chan":-1,"elliott":None,"gann":1,"latest_bar":CUTOFF}])
+    repo, calls = stub_snapshot(monkeypatch,[{"evaluable":True,"symbol":"600000.SH","chan":-1,"elliott":None,"gann":1,"latest_bar":CUTOFF}])
     app = FastAPI()
     app.state.repo = repo
     app.include_router(router)

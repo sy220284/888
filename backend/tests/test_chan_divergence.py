@@ -30,7 +30,7 @@ def test_primary_bc_with_all_three_corroborators_agreeing():
         ma_divergence=[{"direction": "up"}])
     out = divergence_summary(chan)
     assert out["verdict"] == "divergence"
-    assert out["primary"] == {"calibre": "f1_partition_macd_area", "verdict": "divergence",
+    assert out["primary"] == {"rule_id": "CHAN-DIVERGENCE", "reason": "CHAN-DIVERGENCE:divergence", "calibre": "f1_partition_macd_area", "verdict": "divergence",
                               "level": "L1", "evaluated": 1, "divergent": 1,
                               "directions": ["up"]}
     assert out["corroboration_count"] == 3

@@ -44,6 +44,8 @@ def overview_batch(repo, symbols, now, *, as_of=None):
                     sources[asset] = (None, {}, type(exc).__name__)
             snapshot, rows, error = sources[asset]
             row = rows.get(symbol)
+            if row is not None and row.get("evaluable") is not True:
+                row = None
             items.append(_item(symbol, "error" if error else "ok" if row else "insufficient",
                                snapshot, row, error))
         except (ValueError, KeyError, OSError, TiveloError) as exc:

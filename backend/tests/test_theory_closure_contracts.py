@@ -18,9 +18,9 @@ def test_search_ledger_counts_cost_under_each_reserved_lane():
     grammar.record(192, True)
     subdivisions.record(380)
     assert ledger.snapshot() == {
-        "budget": 600, "spent": 572, "exhausted": True,
-        "stages": {"grammar": {"budget": 200, "spent": 192, "exhausted": True},
-                   "subdivision:week": {"budget": 400, "spent": 380, "exhausted": False}},
+        "budget": 600, "spent": 572, "exhausted": True, "stopped_by": ["limit"], "sub_limited": 0, "child_limits": {},
+        "stages": {"grammar": {"budget": 200, "spent": 192, "exhausted": True, "stopped_by": ["limit"], "sub_limited": 0, "child_limits": {}},
+                   "subdivision:week": {"budget": 400, "spent": 380, "exhausted": False, "stopped_by": [], "sub_limited": 0, "child_limits": {}}},
     }
     with pytest.raises(ValueError, match="总预算"):
         ledger.reserve("cross", 1)
@@ -28,7 +28,7 @@ def test_search_ledger_counts_cost_under_each_reserved_lane():
         grammar.record(9)
     budget = SearchBudget(1)
     assert budget.charge() and not budget.charge()
-    assert budget.snapshot() == {"budget": 1, "spent": 1, "exhausted": True}
+    assert budget.snapshot() == {"budget": 1, "spent": 1, "exhausted": True, "stopped_by": ["limit"], "sub_limited": 0, "child_limits": {}}
 
 
 @pytest.mark.parametrize(("size", "profile"), [

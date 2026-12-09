@@ -76,6 +76,9 @@ def _agrees(primary_verdict, primary_directions, verdict, directions):
     return bool(set(primary_directions) & set(directions))
 
 
+from app.indicators.theory_rulebook import CHAN
+
+
 def divergence_summary(chan):
     """Reconcile the four divergence calibres in a Chan payload dict."""
     chan = chan or {}
@@ -92,7 +95,7 @@ def divergence_summary(chan):
         primary_verdict = NO_DIVERGENCE
     else:
         primary_verdict = INSUFFICIENT
-    primary = {"calibre": "f1_partition_macd_area", "verdict": primary_verdict,
+    primary = {"rule_id": CHAN.DIVERGENCE, "reason": f"{CHAN.DIVERGENCE}:{primary_verdict}", "calibre": "f1_partition_macd_area", "verdict": primary_verdict,
                "level": level, "evaluated": len(results), "divergent": len(bc_results),
                "directions": primary_directions}
 

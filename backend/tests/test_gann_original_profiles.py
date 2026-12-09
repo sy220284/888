@@ -145,7 +145,7 @@ def test_gann_angle_and_distinct_time_axis_conventions_have_provenance():
     data = gann_geometry(bars, 0, 7, 1, 2, sessions, scale_basis="median_recent_swing_speed")
     ray = next(r for r in data["fan"] if r["ratio"] == "1×1")
     assert ray["price"] == 21
-    assert data["fan_calibration"] == dict(basis="median_recent_swing_speed",
+    assert data["fan_calibration"] == dict(rule_id="GANN-ANGULATION", reason="GANN-ANGULATION:median_recent_swing_speed", basis="median_recent_swing_speed",
         scope="engineering_speed_projection", unit="price_per_chart_bar")
     assert data["time_windows"][0]["calendar_date"] == "2025-01-10"
     assert data["time_windows"][0]["session_date"] == "2025-01-14"

@@ -120,4 +120,6 @@ def read_minutes(repo, symbol, raw_history, history, size, session_count, expect
         status = "previous_complete_block"
     coverage.update(used=used, status=status, effective_date=result[-1]["date"].date().isoformat() if result else None,
                     bars_before_limit=len(result), bars_returned=min(len(result), 420))
+    if last_complete_block:
+        coverage["_historical_preview"] = last_complete_block[-420:]
     return result[-420:],coverage

@@ -77,7 +77,7 @@ def test_month_week_day_chain_composes_full_paths(monkeypatch):
 
     def parser(bars, **query):
         a, b = query["endpoint_query"]
-        return {"endpoint_status": "exact", "search_bounded": False,
+        return {"search_receipt": {"budget": query["budget"], "spent": 1, "exhausted": False, "stopped_by": [], "child_limits": {}, "sub_limited": 0}, "endpoint_status": "exact", "search_bounded": False,
                 "partitions_examined": 1, "combinations_examined": 0,
                 "candidates": [{"family": query["families"][0], "status": "recursive_pass",
                                 "score": .7, "confirmed_at": "2025-06-04", "endpoints": [a, b]}]}

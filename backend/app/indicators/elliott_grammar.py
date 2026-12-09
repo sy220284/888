@@ -422,7 +422,7 @@ def validate_pattern(kind, prices, children, parent_role=None, times=None, extre
     if result["status"]=="invalid":
         return result
     if allowed_parent(kind,parent_role) is False:
-        return {"status":"invalid","reason":"parent_role"}
+        return {"status":"invalid","reason":f"{EW.R07}:parent_role"}
     if children is None:
         return {**result,"status":"insufficient","reason":"child_evidence"}
     if len(children)!=len(prices)-1 or not valid_children(kind,tuple(children),final):
@@ -432,7 +432,7 @@ def validate_pattern(kind, prices, children, parent_role=None, times=None, extre
     if result["status"]!="geometry_pass":
         return result
     return {**result,"status":"confirmed" if parent_role is not None else "insufficient",
-            "reason":None if parent_role is not None else "parent_role_unknown"}
+            "reason":f"{EW.COMPOUND}:compound_role_gate" if kind in ("MZ", "CMB") and parent_role is not None else None if parent_role is not None else "parent_role_unknown"}
 
 
 @dataclass(frozen=True)
@@ -667,6 +667,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         points=[pivots[i] for i in indices]
         return {"family":kind,"status":result["status"],"subtype":result["subtype"],
                 **compound_identity(kind, len(indices)-1),
+                **({"rule_id": EW.COMPOUND, "reason": f"{EW.COMPOUND}:compound_role_gate"} if kind in ("MZ", "CMB") else {}),
                 "score":score,"own_score":own,"child_score":child_score,
                 "span": {"first_index":points[0].index,"last_index":points[-1].index,"pivot_span":indices[-1]-indices[0]},
                 "confirmed_at":max([date_label(bars[max(x.confirmed_at for x in points)]["date"]),
@@ -1009,9 +1010,15 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             endpoint_status="adaptive_scale_geometry"
     def tree_depth(candidate):
         return 1 + max((tree_depth(child) for child in candidate["children"]), default=0)
+    receipt = SearchBudget(budget_limit)
+    receipt.record(examined + combinations, exhausted)
+    for condition, reason in ((depth_limited, "depth"), (beam_pruned, "beam"),
+                              (bounded, "scale" if lattice_radius > 1 else "pivot_cap")):
+        if condition:
+            receipt.stop(reason)
     if shared_budget is not None:
-        shared_budget.record(examined+combinations, exhausted)
-    return {"profile":PROFILE,"pivot_radius":lattice_radius,"pivot_count":len(pivots),
+        shared_budget.absorb(receipt.snapshot())
+    return {"search_receipt": receipt.snapshot(), "profile":PROFILE,"pivot_radius":lattice_radius,"pivot_count":len(pivots),
             "max_depth":max_depth,"depth_limited":depth_limited,
             "proven_tree_depth":max((tree_depth(row) for row in displayed if row["status"]=="recursive_pass"), default=0),
             "completed_subproblems":len(complete_cells),

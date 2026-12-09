@@ -364,8 +364,16 @@ def test_all_periods_share_confirmed_nontrading_evidence(monkeypatch):
         assert result["daily_coverage"]["missing_count"] == 0
     repo.get_daily_nontrading_evidence = lambda *args: {}
     truncated = analyze_three_theories(repo, "600000.SH", "day", now)
-    assert len(truncated["bars"]) < 40
     assert truncated["daily_coverage"]["missing_count"] == 1
+    for period in ("day", "week", "month"):
+        result = analyze_three_theories(repo, "600000.SH", period, now)
+        assert result["analysis_status"] == "not_evaluable"
+        assert result["forecast"]["status"] == "unavailable"
+        assert result["bars"] == [] and result["latest_bar"] is None
+        assert result["chan"] is None and result["gann"] is None and not result["elliott"]
+        assert result["historical_preview"]["latest_bar"] < halt.isoformat()
+        from app.services.theory_screener import screen_row
+        assert screen_row(result, end)["evaluable"] is False
 
 
 def test_section_projection_preserves_provenance_and_selected_detail(monkeypatch):

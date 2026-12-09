@@ -133,7 +133,7 @@ def check_screen_chart(repo, snapshot, row, cutoff, payload, *, theory=None):
 
 def screen_row(payload,cutoff):
     summary=payload if payload.get("section")=="screen" else theory_response_section(payload,"summary")
-    row={"symbol":payload["symbol"],"period":payload["period"],
+    row={"evaluable": payload.get("analysis_status") == "evaluable", "symbol":payload["symbol"],"period":payload["period"],
          "latest_bar":payload["latest_bar"],"coverage":payload["daily_coverage"]["status"],
          "calendar_prefix_unverified":payload["daily_coverage"]["calendar_prefix_unverified"],
          "quarantined_closed_day_count":payload["daily_coverage"].get("quarantined_closed_day_count",0),

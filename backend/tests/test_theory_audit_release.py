@@ -353,7 +353,8 @@ def test_coarse_forecast_distinguishes_verified_suspension_from_unknown_gap(peri
     known=analyze_three_theories(_CalendarAuditRepo(rows,[closed]),"600000.SH",period,end,end.date())
     unknown=analyze_three_theories(_CalendarAuditRepo(rows),"600000.SH",period,end,end.date())
     # Current coarse candle is still open in both cases.
-    assert known["bars"]==unknown["bars"]
+    assert known["bars"]==unknown["historical_preview"]["bars"]
+    assert unknown["bars"] == [] and unknown["analysis_status"] == "not_evaluable"
     assert known["forecast"]["origin_date"]==end.date().isoformat()
     assert known["forecast"]["status"]=="available"
     assert unknown["forecast"]["status"]=="unavailable"

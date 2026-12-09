@@ -115,7 +115,7 @@ def test_backfill_skips_entries_confirmed_after_as_of(tmp_path):
 def test_screen_projection_carries_f1_points_for_registration():
     from app.services.three_theories import _screen_projection
 
-    payload = {"symbol": SYMBOL, "period": "day",
+    payload = {"analysis_status": "evaluable", "symbol": SYMBOL, "period": "day",
                "cutoff": (START + timedelta(days=10)).isoformat(),
                "latest_bar": {}, "daily_coverage": {}, "provenance": {},
                "chan": _payload()["chan"], "elliott": [],

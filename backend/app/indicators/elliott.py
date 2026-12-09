@@ -659,7 +659,9 @@ def _connector_evidence(record, bars, budget, cache, fine_query):
                 kinds = tuple(k for k in ("Z", "F", "T", "MZ", "CMB") if allowed_parent(k, role))
                 result = parse_wave_grammar(bars, budget=limit, endpoint_query=(left, right), families=kinds,
                                             final=False, **fine_query)
-                budget.record(result["partitions_examined"] + result["combinations_examined"], result["budget_exhausted"])
+                child = SearchBudget(limit)
+                child.absorb(result["search_receipt"])
+                budget.record_child("connector", child, lane_bound=limit == budget.remaining)
                 tree = next((row for row in result["candidates"] if row["status"] == "recursive_pass"), None)
                 if tree is not None:
                     proof = {"status": "recursive_pass", "family": tree["family"], "confirmed_at": tree["confirmed_at"]}
@@ -670,7 +672,7 @@ def _connector_evidence(record, bars, budget, cache, fine_query):
                 if not result["budget_exhausted"]:
                     cache[key] = proof
             else:
-                budget.exhausted = True
+                budget.stop("limit")
         rows.append({"role": right["label"], "start": left["date"], "end": right["date"], **proof})
     return rows
 
@@ -803,6 +805,7 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
         family = (candidate["active_leg"], candidate["radius"],
                   candidate["pattern"] if candidate["active_leg"] == "C" else None)
         if quota.get(family,0)>=3:
+            budget.stop("path_cap")
             continue
         quota[family]=quota.get(family,0)+1
         active_records[key]=candidate
@@ -944,14 +947,14 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
             "duration_reference","forecast_status","forecast_scope")}})
     active.sort(key=lambda r:(-(r["score"]+r["guidelines"].get("score",0)*.5),r["radius"],r["points"][-1]["date"]))
     if selection_only:
-        return {"recognition": historical, "active": active[:24]}
+        return {"recognition": historical, "active": active[:24], "subdivision_search": budget.snapshot()}
     finest = fine_by_radius.get(1) or []
     return {"recognition":historical,"active":active[:24],"active_eligible":len(active),
             "governance":governance,
             "projection_coverage":projection_coverage(governance, active[:24], bars[-1]["close"] if bars else 0),
             "fib_time_windows":fibonacci_time_windows(bars, finest[-1].index if finest else -1),
             "active_search_quota":3,
-            "subdivision_search":{"budget":budget.limit,"spent":budget.spent,"exhausted":budget.exhausted}}
+            "subdivision_search":budget.snapshot()}
 
 
 def wave_analysis(bars: Sequence[dict], *, intraday: bool = False) -> list[dict]:

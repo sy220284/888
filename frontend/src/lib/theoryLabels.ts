@@ -268,6 +268,7 @@ const crossPeriodReasonNames: Record<string, string> = {
   no_complete_direct_child_proof: '缺少符合父浪语法的完整子浪组',
   bounded_search: '搜索已达边界',
   pivot_limit: '锚定区间的拐点超过搜索上限',
+  endpoint_query_limit: '独立端点证明触及上限',
   shared_budget_exhausted: '候选共用的搜索预算已用完',
   incompatible_child_families: '各段各有候选，子浪类型无法组成合法整组',
   source_endpoints_out_of_order: '映射后的端点在同一周期或先后不明',

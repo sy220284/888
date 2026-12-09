@@ -216,7 +216,7 @@ def _calculate_chunk(chunk, members, periods, now, as_of, start, end, calendar_n
                             price_basis=price_basis, prepared=prepared, screen_only=screen_only,
                         )
                         if wave_observations:
-                            axis = () if payload["daily_coverage"]["calendar_tail_unverified"] else observation_axis
+                            axis = observation_axis if payload["analysis_status"] == "evaluable" else ()
                             payload = {**payload, "_wave_observations": axis}
                     except MemoryError:
                         raise

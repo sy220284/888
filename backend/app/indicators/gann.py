@@ -47,11 +47,14 @@ def _axis_dates(bars, index, anchor, future_sessions, count, *, include_calendar
             future_sessions[count - 1].isoformat() if count <= len(future_sessions) else None)
 
 
+from app.indicators.theory_rulebook import GANN
+
+
 def frozen_atr_fan(bars, anchor_index, known_index, price, direction, *, lookback=14):
     """Separate engineering calibration; a first-visible anchor freezes price/bar."""
     if not 0 <= anchor_index <= known_index < len(bars) or lookback < 1:
         raise ValueError("校准锚点、确认位置或回看长度无效")
-    base = {"basis": "frozen_mean_true_range", "scope": "engineering_research",
+    base = {"rule_id": GANN.FAN, "reason": f"{GANN.FAN}:frozen_mean_true_range", "basis": "frozen_mean_true_range", "scope": "engineering_research",
             "lookback": lookback, "known_at": bars[known_index]["date"],
             "anchor_date": bars[anchor_index]["date"]}
     if known_index < lookback:
@@ -130,7 +133,7 @@ def gann_geometry(
     windows = []
     for count in CYCLES:
         bar_date, calendar_date, session_date = _axis_dates(bars,index,anchor,future_sessions,count)
-        windows.append({"count":count,"bar_date":bar_date,"calendar_date":calendar_date,"session_date":session_date,
+        windows.append({"rule_id": GANN.COUNT, "reason": f"{GANN.COUNT}:anchor_excluded", "count":count,"bar_date":bar_date,"calendar_date":calendar_date,"session_date":session_date,
                         "session_status":"not_applicable" if bar_only else
                         "calendar_uncovered" if anchor not in sessions else
                         "beyond_calendar" if session_date is None else "available"})
@@ -163,7 +166,7 @@ def gann_geometry(
         "time_axis": "bar" if bar_only else "calendar_and_bar",
         "anchor": {"date": anchor_label, "price": price, "direction": direction},
         "scale": scale, "elapsed_bars": elapsed, "square_of_nine": wheel, "fan": line_values,
-        "fan_calibration": {"basis":scale_basis,"scope":
+        "fan_calibration": {"rule_id": GANN.ANGLE, "reason": f"{GANN.ANGLE}:{scale_basis}", "basis":scale_basis,"scope":
             "engineering_speed_projection" if scale_basis=="median_recent_swing_speed" else "explicit_chart_scale",
             "unit":"price_per_chart_bar", **({"swing_iqr": swing_iqr} if swing_iqr is not None else {})},
         "time_count_modes":dict(TIME_COUNT_MODES),
@@ -373,7 +376,7 @@ def price_time_squares(
         for window in windows:
             window["axis_status"] = {axis: window_status(window[axis], axis)
                                      for axis in ("date", "calendar_date", "session_date")}
-        output.append({"kind": kind, "anchor_date": anchor_label, "known_at": known_at, "price_points": float(points),
+        output.append({"rule_id": GANN.COUNT, "reason": f"{GANN.COUNT}:ga29_calendar_inclusive", "kind": kind, "anchor_date": anchor_label, "known_at": known_at, "price_points": float(points),
                        "period": period, "breached_at": breached, "windows": windows,
                        "time_count_modes":{**TIME_COUNT_MODES,"calendar":ORIGINAL_CALENDAR_AXIS}})
     return output
@@ -567,6 +570,8 @@ def gann_swing_indicator(
         "structural_break_scope": "prior_confirmed_swing_extreme_proxy",
         "wide_two_day_exception": "not_evaluated_without_historical_validation" if reversal_days == 3 else None,
     }
+    if reversal_days == 3:
+        result.update(rule_id=GANN.S1949, reason=f"{GANN.S1949}:three_consecutive_extrema")
     if wide_policy is not None:
         result.update(scope="experimental_wide_two_day_rule", wide_two_day_exception="evaluated",
                       wide_policy={"lookback": lookback, "range_ratio": ratio, "near_fraction": near},

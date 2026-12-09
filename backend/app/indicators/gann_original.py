@@ -102,6 +102,9 @@ def fit_chart_grid(profile: str, low: str, high: str, price_tick: str) -> dict:
             "price_tick": price_tick, "range_low": low, "range_high": high}
 
 
+from app.indicators.theory_rulebook import GANN
+
+
 def calibrated_chart_cell(profile: str, price: str, *, origin_price: str, price_per_cell: str) -> dict:
     """Research-only price adapter. Callers must state the price of cell 1 and a positive step.
 
@@ -111,7 +114,7 @@ def calibrated_chart_cell(profile: str, price: str, *, origin_price: str, price_
     if step <= 0:
         raise ValueError("每格价格必须为正")
     offset = (Fraction(price) - origin) / step
-    flags = {"scope": "explicit_price_grid_adapter", "origin_price": origin_price,
+    flags = {"rule_id": GANN.GRID, "reason": f"{GANN.GRID}:explicit_price_grid_adapter", "scope": "explicit_price_grid_adapter", "origin_price": origin_price,
              "price_per_cell": price_per_cell}
     capacity = _chart_capacity(profile)
     if not capacity:

@@ -20,7 +20,7 @@ class Rule:
     source: str
 
 
-RULEBOOK_VERSION = "theory-rulebook-v5"
+RULEBOOK_VERSION = "theory-rulebook-v6"
 RULES = (
     Rule("CN-VISIBILITY", "shared", "2", "engineering", "exchange_calendar_and_closed_session",
          "docs/three-theories-acceptance.md"),
@@ -87,6 +87,23 @@ class EW:
     R06 = "EW-R06"
     R07 = "EW-R07"
     G = "EW-G"
+    COMPOUND = "EW-COMPOUND"
 
 
 EW_RULE_IDS = (EW.R01, EW.R02, EW.R03, EW.R04, EW.R05, EW.R06, EW.R07, EW.G)
+
+class CHAN:
+    PEN = "CHAN-PEN"
+    EXIT = "CHAN-EXIT"
+    DIVERGENCE = "CHAN-DIVERGENCE"
+    EXTENSION = "CL-CENTER-20-EXTENSION"
+    EXPANSION = "CL-CENTER-20-EXPANSION"
+    NINE = "CL-CENTER-69-NINE"
+
+
+class GANN:
+    GRID = "GANN-GRID-ADAPTER"
+    ANGLE = "GANN-ANGULATION"
+    FAN = "GANN-ATR-FAN"
+    S1949 = "GANN-1949-SWING"
+    COUNT = "GANN-COUNT"

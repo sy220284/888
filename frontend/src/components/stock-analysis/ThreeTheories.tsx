@@ -64,7 +64,7 @@ function ForecastRow({row}: {row:TheoryForecastCandidate}) {
   </div>
 }
 function ForecastPanel({forecast,tab,joint}:{forecast:TheoryForecast;tab:Tab;joint:boolean}) {
-  if(forecast.status==='unavailable') return <p role="status" className="text-xs text-muted">观察日或连续行情缺失，暂不生成预测。</p>
+  if(forecast.status==='unavailable') return <p role="status" className="text-xs text-warning">观察日或连续行情缺失，暂不生成预测。</p>
   const status:Record<string,string>={unanimous:'三方方向一致（未校准）',partial_agreement:'部分方向一致',conflict:'方向有冲突',insufficient:'共同证据不足'}
   return <section className="space-y-2 rounded-md border border-border/60 p-3 text-xs" aria-label="当前走势条件研判">
     <header className="flex flex-wrap items-center justify-between gap-1"><h3 className="font-medium text-sm">当前走势条件研判</h3>{joint && <span className="text-muted">{status[forecast.agreement.status]??'待证'}</span>}</header>
@@ -478,7 +478,8 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
     <p>原始日 K SHA-256 {data.provenance.raw_daily_sha256}</p>
     <p>可见交易日历 SHA-256 {data.provenance.visible_sessions_sha256}</p>
     {data.provenance.rulebook && <p>规则书 {data.provenance.rulebook.version} · 成笔口径 {data.provenance.rulebook.chan_stroke_profile}</p>}
-    {data.elliott_search_budget && <p>波浪搜索 {data.elliott_search_budget.spent.toLocaleString()} / {data.elliott_search_budget.budget.toLocaleString()} 步{data.elliott_search_budget.exhausted ? ' · 有阶段触及上限' : ''}</p>}
+    {data.elliott_search_budget && <p>波浪搜索 {data.elliott_search_budget.spent.toLocaleString()} / {data.elliott_search_budget.budget.toLocaleString()} 步{data.elliott_search_budget.exhausted ? ' · 有阶段预算耗尽（增加额度可继续搜索）' : ''}</p>}
+    {!!data.elliott_search_budget?.sub_limited && <p className="text-warning">子证明被限 {data.elliott_search_budget.sub_limited} 次（增加总预算不能解除独立子查询上限）。</p>}
     {data.elliott_subdivision_search?.[data.period] && <p>细分搜索 {data.elliott_subdivision_search[data.period]!.spent.toLocaleString()} / {data.elliott_subdivision_search[data.period]!.budget.toLocaleString()} 步{data.elliott_subdivision_search[data.period]!.exhausted ? ' · 触及上限，未找到 ≠ 不存在' : ''}</p>}
   </div> : <p className="text-xs text-muted">暂无溯源信息。</p>
 
@@ -797,8 +798,9 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
         {data?.daily_coverage?.calendar_prefix_unverified && <p role="status" className="text-xs text-muted">
           较早历史超出已核验交易日历范围，缺档检查未覆盖全部历史。
         </p>}
-        {!!data?.daily_coverage?.missing_count && <p role="status" className="text-xs text-muted">
-          缺少 {data.daily_coverage.missing_count} 个已知交易日的日 K，仅分析最近缺口之后的完整行情。
+        {data?.analysis_status === "not_evaluable" && <p role="alert" className="rounded-md border border-warning p-3 text-sm text-warning">当前截面不可判定，暂停三理论计算、预测与选股方向。请补齐行情后重新分析。</p>}
+        {!!data?.daily_coverage?.missing_count && <p role="status" className="text-xs text-warning">
+          缺少 {data.daily_coverage.missing_count} 个已知交易日的日 K，当前研判已暂停，仅展示历史完整行情预览。
           最近缺失日 {data.daily_coverage.missing_dates.at(-1)}
         </p>}
         {data?.daily_coverage?.calendar_tail_unverified && <p role="status" className="text-xs text-warning">交易日历未覆盖所选截止日，暂不提供当前研判。</p>}
@@ -822,7 +824,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
                   {chan.divergence && <p className="text-muted">背驰 {chanDivergenceVerdictName(chan.divergence.verdict)}{chan.divergence.verdict !== 'insufficient_evidence' && ` · 佐证 ${chan.divergence.corroboration_count}/${chan.divergence.corroboration_total}`}</p>}
                   {data.forecast?.selected.chan && (() => {
                     const row = data.forecast!.selected.chan!
-                    const distance = watchDistances(row, data.forecast!.origin_close)
+                    const distance = watchDistances(row, data.forecast!.origin_close ?? NaN)
                     if (!distance) return null
                     return <p className="text-muted">盯盘 最近目标 {formatPrice(distance.target)} · 失效 {formatPrice(row.invalidation)}{distance.remaining != null && distance.adverse != null ? ` · 距目标 ${formatPrice(distance.remaining)} / 距失效 ${formatPrice(distance.adverse)}` : ''}</p>
                   })()}
@@ -846,7 +848,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
                   })()}
                   {data.forecast && (() => {
                     const row = data.forecast!.selected.elliott ?? (data.forecast!.elliott[0]?.scope === 'structure_watch' ? data.forecast!.elliott[0] : null)
-                    const distance = row && watchDistances(row, data.forecast!.origin_close)
+                    const distance = row && watchDistances(row, data.forecast!.origin_close ?? NaN)
                     if (!row || !distance) return null
                     return <p className="text-muted">盯盘 最近目标 {formatPrice(distance.target)} · 失效 {formatPrice(row.invalidation)}{distance.remaining != null && distance.adverse != null ? ` · 距目标 ${formatPrice(distance.remaining)} / 距失效 ${formatPrice(distance.adverse)}` : ''}</p>
                   })()}
@@ -866,7 +868,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
                         : <p className="text-muted">时间窗证据待补</p> })()}
                   <p className="text-muted">时价共振 {gann.confluence.active ? '进入窗口' : '未重合'}</p>
                   {data.forecast && (() => {
-                    const price = data.forecast!.origin_close
+                    const price = data.forecast!.origin_close ?? NaN
                     const levels = (data.forecast!.gann_geometry ?? []).flatMap(x => x.targets).filter(p => Number.isFinite(p) && p > 0)
                     const upper = levels.filter(p => p > price).reduce<number | null>((a, p) => a == null || p < a ? p : a, null)
                     const lower = levels.filter(p => p < price).reduce<number | null>((a, p) => a == null || p > a ? p : a, null)
