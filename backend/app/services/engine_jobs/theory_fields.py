@@ -96,9 +96,11 @@ def publish_theory_field(store, job_id, node_id, request):
         (pl.col("asset")==request.asset)&(pl.col("period")==request.period))
     theory = request.theory
     observations=frame.select("instrument_id","cutoff",theory+"_direction","evidence_sha256","sequence",
-                              theory+"_method",theory+"_scope").iter_rows()
-    for instrument_id,cutoff,value,revision,sequence,method,scope in observations:
-        if sequence not in eligible:
+                              theory+"_method",theory+"_scope","coverage").iter_rows()
+    for instrument_id,cutoff,value,revision,sequence,method,scope,coverage in observations:
+        # Re-check the indexed coverage: immutable older archives may have
+        # marked a missing-session suffix eligible.
+        if sequence not in eligible or coverage != "checked":
             withheld+=1
             value=None
         elif value is not None and strategy_evidence_grade(theory,method,scope)!="confirmed_movement":

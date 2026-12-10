@@ -128,8 +128,13 @@ def _normalize_daily(df_in, default_symbol: str | None = None, *, nontrading_fra
 
     # Stage the provider observations only; never touch SQLite in the fetch path.
     filtered = filter_halt_days(df)
-    if nontrading_frames is not None and filtered.height != df.height:
-        nontrading_frames.append(df.select(c for c in CANONICAL_DAILY_COLS if c in df.columns))
+    if (nontrading_frames is not None and filtered.height != df.height
+            and {"symbol", "date"} <= set(df.columns)):
+        # The repository will observe persisted bars. Stage only keys with
+        # no surviving row, so a same-key trade always wins.
+        excluded = df.join(filtered.select("symbol", "date"), on=["symbol", "date"], how="anti")
+        if not excluded.is_empty():
+            nontrading_frames.append(excluded.select(c for c in CANONICAL_DAILY_COLS if c in excluded.columns))
     df = filtered
 
     # 只保留 canonical 列
@@ -306,9 +311,23 @@ def _selected_custom_daily_provider(name: str, asset_type: str = "stock"):
     return custom.get_provider(name)
 
 
+def persist_excluded_daily_observations(
+    repo: KlineRepository, asset_type: str, frames: list[pl.DataFrame], bars: pl.DataFrame, source: str,
+) -> None:
+    """Record filtered observations only after the caller accepts the batch."""
+    if not frames:
+        return
+    observations = pl.concat(frames, how="diagonal_relaxed")
+    if not bars.is_empty():
+        # Also resolve conflicting observations that arrived in separate chunks.
+        observations = observations.join(bars.select("symbol", "date"), on=["symbol", "date"], how="anti")
+    repo._record_nontrading_evidence(asset_type, observations, source)
+
+
 def iter_daily_frames(
     symbols: list[str], capset: CapabilitySet, *,
     start_time: datetime, end_time: datetime, asset_type: str = "stock", on_chunk_done=None,
+    nontrading_frames: list[pl.DataFrame] | None = None,
 ):
     """只取标准日K帧, 不写正式数据、不计算指标; 调用方决定校验和发布边界。"""
     if asset_type not in {"stock", "etf", "index"}:
@@ -337,6 +356,7 @@ def iter_daily_frames(
     frame = sync_daily_batch(
         symbols, start_time=start_time, end_time=end_time,
         batch_size=limit.batch, rpm=limit.rpm, on_chunk_done=on_chunk_done, failed_out=failures,
+        nontrading_frames=nontrading_frames if asset_type != "index" else None,
     )
     if failures:
         raise RuntimeError(f"日K获取失败: {', '.join(failures[:10])}")
@@ -455,8 +475,7 @@ def sync_and_persist_daily_batch(
 
     if not df.is_empty():
         repo.append_daily(df)
-    for frame in nontrading_frames:
-        repo._record_nontrading_evidence("stock", frame, "tickflow_daily_batch")
+    persist_excluded_daily_observations(repo, "stock", nontrading_frames, df, "tickflow_daily_batch")
     if df.is_empty():
         return _finalize(0)
 

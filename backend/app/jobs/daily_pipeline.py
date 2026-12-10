@@ -857,9 +857,8 @@ def run_now(
     if stage_errors:
         raise PipelineStageError(stage_errors)
 
-    # Reconcile after a successful ingest even on a same-day replay: the
-    # source stamp identifies content changes, and a missing snapshot may
-    # mean the previous enqueue was rejected or its worker was interrupted.
+    # Reconcile the shared raw read view after a successful ingest, including
+    # same-day replay. This is independent of optional research scheduling.
     assets = []
     if (daily_allowed and (pull_a_share or override_start_date is not None)) or affected_symbols:
         assets.append("stock")
@@ -880,7 +879,9 @@ def run_now(
             raw_snapshots[asset] = {"error": str(exc)}
     if raw_snapshots:
         result["raw_market_snapshots"] = raw_snapshots
-    if assets:
+    if assets and settings.theory_close_auto_scan:
+        # Opt-in users still get same-day retry/reconciliation; do not admit
+        # background research into the strategy queue for everyone else.
         from app.services.theory_screener import enqueue_close_snapshots
 
         result["theory_snapshots"] = enqueue_close_snapshots(repo, assets)

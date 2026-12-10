@@ -155,3 +155,25 @@ def test_paired_archive_runs_real_service_and_merge_keeps_raw_gann_only(tmp_path
     assert data["gann_raw_qfq_paired"]["retrospective_holdout|day|5"]["action_free_common"] == 1
     assert all(benchmark.gann_only_metric(name) for key, group in data["strata"].items()
                if key.split("|")[2] == "raw" for name in group)
+
+
+def test_connector_search_counts_work_without_misreporting_private_cap_as_lane_exhaustion(monkeypatch):
+    from app.indicators import elliott
+
+    points = [{"date": "2025-01-02", "price": 10., "label": "W"},
+              {"date": "2025-01-03", "price": 8., "label": "X"}]
+    monkeypatch.setattr(elliott, "parse_wave_grammar", lambda bars, *, budget, **kw: {
+        "partitions_examined": budget, "combinations_examined": 0,
+        "budget_exhausted": True, "candidates": [],
+    })
+    lane = SearchBudget(60000)
+    item = _connector_evidence({"points": points}, [], lane, {}, {})[0]
+    assert lane.spent == 512
+    assert not lane.exhausted
+    assert item["status"] == "subquery_cap"
+
+    tight = SearchBudget(40)
+    item = _connector_evidence({"points": points}, [], tight, {}, {})[0]
+    assert tight.spent == 40
+    assert tight.exhausted
+    assert item["status"] == "budget_exhausted"

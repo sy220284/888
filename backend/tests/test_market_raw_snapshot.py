@@ -254,3 +254,19 @@ def test_repository_bulk_nontrading_pins_wal_even_when_initially_absent(tmp_path
     with pytest.raises(ValueError, match="停牌证据已更新"), read_scope():
         KlineRepository.get_daily_nontrading_evidence_batch(repo, ["000001.SZ"], day, day, "stock")
         wal.write_bytes(b"new transaction")
+
+
+def test_manifest_reuses_path_objects_but_restamps_each_file(tmp_path):
+    from tivelo_data.legacy import repository_files
+
+    a = date(2025, 1, 2)
+    part = put(tmp_path, a, [10.])
+    table = part.parent.parent
+    first = repository_files.date_partition_files(table, a, a)
+    with part.open("ab") as stream:
+        stream.write(b"new bytes")
+    second = repository_files.date_partition_files(table, a, a)
+    assert next(iter(first)) is next(iter(second))
+    assert first[part] != second[part]
+    part.unlink()
+    assert repository_files.date_partition_files(table, a, a) == {}

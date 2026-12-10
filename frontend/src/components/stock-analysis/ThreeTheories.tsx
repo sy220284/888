@@ -797,8 +797,10 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
         {data?.daily_coverage?.calendar_prefix_unverified && <p role="status" className="text-xs text-muted">
           较早历史超出已核验交易日历范围，缺档检查未覆盖全部历史。
         </p>}
-        {!!data?.daily_coverage?.missing_count && <p role="status" className="text-xs text-muted">
-          缺少 {data.daily_coverage.missing_count} 个已知交易日的日 K，仅分析最近缺口之后的完整行情。
+        {!!data?.daily_coverage?.missing_count && <p role="status" className="text-xs text-warning">
+          缺少 {data.daily_coverage.missing_count} 个已知交易日的日 K。{data.period === 'minute'
+            ? '分钟结果以已校验的分钟时段为准。'
+            : '图表仅展示最近缺口之后的结构；不输出当前方向。'}
           最近缺失日 {data.daily_coverage.missing_dates.at(-1)}
         </p>}
         {data?.daily_coverage?.calendar_tail_unverified && <p role="status" className="text-xs text-warning">交易日历未覆盖所选截止日，暂不提供当前研判。</p>}
@@ -1051,6 +1053,9 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
 
             {data.elliott_subdivision_search?.[data.period]?.exhausted && <p role="status" className="text-xs text-warning">
               部分细分搜索触及预算上限，未找到的细分不能视为不存在。
+            </p>}
+            {!!data.elliott_subdivision_search?.[data.period]?.connector_subquery_cap_count && <p role="status" className="text-xs text-warning">
+              有 {data.elliott_subdivision_search[data.period]!.connector_subquery_cap_count} 个连接浪触及各自的搜索上限，仍待证明。
             </p>}
             {data.elliott_cross_period && <CrossPeriodEvidence evidence={data.elliott_cross_period} />}
             {data.elliott_grammar && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs" open>

@@ -185,3 +185,20 @@ def test_daily_bars_stops_on_unexplained_gap_but_skips_confirmed_suspension(tmp_
     rows, basis = _daily_bars(repo, SYMBOL, START, sessions[-1], profile)
     assert basis == "qfq"
     assert [row["date"] for row in rows] == [sessions[i] for i in (0, 1, 3)]
+
+
+def test_missing_daily_sessions_are_not_registered_as_confirmed_f1(tmp_path):
+    repo = _repo(tmp_path)
+    cutoff = START + timedelta(days=10)
+    full = _payload()
+    points = extract_f1_points(full)
+    assert len(points) == 2
+    coverage = {"status": "truncated_at_missing_session"}
+    partial = {**full, "daily_coverage": coverage}
+    legacy_projection = {"section": "screen", "cutoff": full["cutoff"], "f1_points": points,
+                         "daily_coverage": coverage}
+    for observation in (partial, legacy_projection):
+        assert register_points(repo, SYMBOL, observation, cutoff, observed_on=cutoff) == 0
+    assert summary(repo)["registered"] == 0
+    assert register_points(repo, SYMBOL, {**full, "daily_coverage": {"status": "checked"}},
+                           cutoff, observed_on=cutoff) == 2

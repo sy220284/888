@@ -106,7 +106,7 @@ it('exposes the original-course decomposition, extension and square evidence', a
   const expanded: TheoryResult = {
     ...response,
     daily_coverage: {
-      status: 'checked', calendar_start: date, missing_count: 0, missing_dates: [],
+      status: 'truncated_at_missing_session', calendar_start: date, missing_count: 1, missing_dates: ['2026-11-17'],
       quarantined_closed_day_count: 1, quarantined_closed_dates: ['2026-11-14'],
     },
     chan: {
@@ -135,7 +135,7 @@ it('exposes the original-course decomposition, extension and square evidence', a
       ranking:[{identity:{pattern:'锯齿 C 浪候选',points:['2026-11-19',date]},pattern:'锯齿 C 浪候选',evidence_score:1,research_marks:1,component_count:2,invalidation:12.5,targets:[8,6.5]}],
     }]},
     elliott_fib_time_windows:{anchor_date:date,basis:'fibonacci_bar_counts_list_only',windows:[{offset_bars:1,date:'2026-11-19',status:'within_data'},{offset_bars:5,date:null,status:'beyond_data'}]},
-    elliott_subdivision_search: {day:{budget:100,spent:100,exhausted:true}},
+    elliott_subdivision_search: {day:{budget:100,spent:100,exhausted:true,connector_subquery_cap_count:2}},
     elliott_grammar: {
       partial_candidate_count: 2,
       profile: 'ew-888-cash-v2', search_bounded: false, partitions_examined: 1,
@@ -197,6 +197,7 @@ it('exposes the original-course decomposition, extension and square evidence', a
   }
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><ThreeTheories symbol="600000.SH" /></QueryClientProvider>))
+    expect(host.textContent).toContain('图表仅展示最近缺口之后的结构；不输出当前方向。')
     expect(host.textContent).toContain('同级别分解与逐级上推')
     expect(host.textContent).toContain('已闭合 · 中枢 1')
     expect(host.textContent).toContain('2007-09-18 新笔')
@@ -226,6 +227,7 @@ it('exposes the original-course decomposition, extension and square evidence', a
     await click('研究')
     expect(host.textContent).toContain('平台 · 子型待定 · 研究待核')
     expect(host.textContent).toContain('部分细分搜索触及预算上限')
+    expect(host.textContent).toContain('有 2 个连接浪触及各自的搜索上限，仍待证明。')
     expect(host.textContent).toContain('2 个部分候选，不参与跨周期证明')
     expect(host.textContent).toContain('候选 0')
     expect(host.textContent).not.toContain('可用父位')

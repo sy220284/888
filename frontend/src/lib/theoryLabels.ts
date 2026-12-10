@@ -234,7 +234,8 @@ export function wavePathBasisName(basis: string): string {
 
 // 连接浪（X 浪）细分证明状态。
 const connectorProofStatusNames: Record<string, string> = {
-  unverified: '细分待证', geometry_only: '仅几何吻合', recursive_pass: '递归语法通过', budget_exhausted: '预算耗尽，待证',
+  unverified: '细分待证', geometry_only: '仅几何吻合', recursive_pass: '递归语法通过', budget_exhausted: '细分阶段预算耗尽，待证',
+  subquery_cap: '单个连接浪触及搜索上限，待证',
 }
 export function connectorProofStatusName(status: string): string {
   return connectorProofStatusNames[status] ?? status

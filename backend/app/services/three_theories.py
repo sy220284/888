@@ -1057,6 +1057,9 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
         gap |= (payload.get("minute_coverage") or {}).get("status") == "previous_complete_block"
         sessions = ()
     else:
+        # A drawable suffix is not proof that the declared research window
+        # is complete. Preserve structures, but withhold actionable forecasts.
+        gap |= daily_coverage["status"] != "checked"
         latest = date.fromisoformat(bars[-1]["date"])
         gap |= bool({d.isoformat() for d in sessions if latest < d <= end and d not in nontrading} - {row["date"] for row in suffix})
     swing_states = None

@@ -600,7 +600,7 @@ export interface TheoryResult {
     channels?: { kind: string; origin: string; slope: number; baseline: number; parallel: number; target_date: string | null; target_low: number | null; target_high: number | null }[]
   }[]
   elliott_search_budget?: ElliottSearchLane & { stages: Record<string, ElliottSearchLane> }
-  elliott_subdivision_search?: Partial<Record<TheoryPeriod, { budget: number; spent: number; exhausted: boolean }>> | null
+  elliott_subdivision_search?: Partial<Record<TheoryPeriod, { budget: number; spent: number; exhausted: boolean; connector_subquery_cap_count?: number }>> | null
   elliott_grammar?: { profile: string; partial_candidate_count?: number; search_bounded: boolean; partitions_examined: number; combinations_examined?: number; beam_width?: number; beam_pruned?: boolean; budget_exhausted?: boolean; distinct_intervals?: number; covered_ranges?: { end: string; completed_starts: string[]; partial_start: string | null }[]; primary: GrammarWave | null; root_role: string; candidates: GrammarWave[]; candidate_count: number; review_candidates?: GrammarWave[]; review_candidate_count?: number } | null
   elliott_cross_period?: TheoryCrossPeriod | null
   elliott_top_down?: {

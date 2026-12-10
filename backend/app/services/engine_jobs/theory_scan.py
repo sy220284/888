@@ -202,6 +202,8 @@ def execute_theory_scan(store,locked,directory,observer):
                 coverage=payload["daily_coverage"]
                 if coverage["calendar_prefix_unverified"] or coverage["calendar_tail_unverified"] or coverage["status"]=="unverified":
                     reasons.add("calendar_coverage_unverified")
+                if coverage["status"] == "truncated_at_missing_session":
+                    reasons.add("missing_daily_sessions")
                 if coverage["quarantined_closed_day_count"]:
                     reasons.add("bar_on_calendar_closed_day")
                 if spec.knowledge!="historical_versions":

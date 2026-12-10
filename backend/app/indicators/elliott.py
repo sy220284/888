@@ -652,22 +652,25 @@ def _connector_evidence(record, bars, budget, cache, fine_query):
         key = (left["date"], right["date"], left["price"], right["price"], role)
         proof = cache.get(key)
         if proof is None:
-            limit = min(512, budget.remaining)
+            remaining = budget.remaining
+            limit = min(512, remaining)
             proof = {"status": "budget_exhausted" if not limit else "unverified",
                      "family": None, "confirmed_at": None}
             if limit:
                 kinds = tuple(k for k in ("Z", "F", "T", "MZ", "CMB") if allowed_parent(k, role))
                 result = parse_wave_grammar(bars, budget=limit, endpoint_query=(left, right), families=kinds,
                                             final=False, **fine_query)
-                budget.record(result["partitions_examined"] + result["combinations_examined"], result["budget_exhausted"])
+                stopped = result["budget_exhausted"]
+                private_cap_hit = stopped and limit < remaining
+                budget.record(result["partitions_examined"] + result["combinations_examined"], stopped and not private_cap_hit)
                 tree = next((row for row in result["candidates"] if row["status"] == "recursive_pass"), None)
                 if tree is not None:
                     proof = {"status": "recursive_pass", "family": tree["family"], "confirmed_at": tree["confirmed_at"]}
-                elif result["budget_exhausted"]:
-                    proof["status"] = "budget_exhausted"
+                elif stopped:
+                    proof["status"] = "subquery_cap" if private_cap_hit else "budget_exhausted"
                 elif any(row["status"] == "leaf_grain" for row in result["candidates"]):
                     proof["status"] = "geometry_only"
-                if not result["budget_exhausted"]:
+                if not stopped:
                     cache[key] = proof
             else:
                 budget.exhausted = True
@@ -945,13 +948,20 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
     active.sort(key=lambda r:(-(r["score"]+r["guidelines"].get("score",0)*.5),r["radius"],r["points"][-1]["date"]))
     if selection_only:
         return {"recognition": historical, "active": active[:24]}
+    unfinished_connectors = sum(
+        row["status"] == "subquery_cap"
+        for record in candidates for row in record.get("connector_evidence", ())
+    )
+    subdivision_search = budget.snapshot()
+    if unfinished_connectors:
+        subdivision_search["connector_subquery_cap_count"] = unfinished_connectors
     finest = fine_by_radius.get(1) or []
     return {"recognition":historical,"active":active[:24],"active_eligible":len(active),
             "governance":governance,
             "projection_coverage":projection_coverage(governance, active[:24], bars[-1]["close"] if bars else 0),
             "fib_time_windows":fibonacci_time_windows(bars, finest[-1].index if finest else -1),
             "active_search_quota":3,
-            "subdivision_search":{"budget":budget.limit,"spent":budget.spent,"exhausted":budget.exhausted}}
+            "subdivision_search":subdivision_search}
 
 
 def wave_analysis(bars: Sequence[dict], *, intraday: bool = False) -> list[dict]:

@@ -5,9 +5,15 @@ runs:
   steps:
     - shell: bash
       run: |
-        curl --fail --location --retry 3 -o /tmp/qlib.tar.gz https://github.com/chenditc/investment_data/releases/download/2026-12-02/qlib_bin.tar.gz
-        echo 'c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3  /tmp/qlib.tar.gz' | sha256sum -c -
+        set -euo pipefail
+        base=https://github.com/chenditc/investment_data/releases/download/2026-12-02
+        curl --fail --location --retry 3 --connect-timeout 30 --max-time 480 -o /tmp/qlib.tar.gz "$base/qlib_bin.tar.gz"
+        curl --fail --location --retry 3 --connect-timeout 30 --max-time 90 -o /tmp/qlib.manifest.json "$base/qlib_bin.manifest.json"
+        printf '%s  %s\n' \
+          c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3 /tmp/qlib.tar.gz \
+          e8be5856369eabce7b0dde0d394d63ec5b5ce7bfbeadee73594e7597ec5d928f /tmp/qlib.manifest.json | sha256sum -c -
         test "$(stat -c%s /tmp/qlib.tar.gz)" = 573855585
+        test "$(stat -c%s /tmp/qlib.manifest.json)" = 511
         mkdir /tmp/market
         python - <<'PY'
         import tarfile

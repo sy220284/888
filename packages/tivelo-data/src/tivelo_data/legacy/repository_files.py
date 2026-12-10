@@ -6,6 +6,7 @@ import stat
 from pathlib import Path
 from contextlib import contextmanager
 from datetime import date
+from functools import lru_cache
 from tempfile import SpooledTemporaryFile
 
 import pyarrow.parquet as pq
@@ -35,6 +36,13 @@ def changed():
     return TiveloError(ErrorCode.DATA_CONFLICT, "Legacy source changed after selection")
 
 
+@lru_cache(maxsize=32_768)
+def _archive_path(name: str) -> Path:
+    # Cache only the immutable spelling, never membership or stat results.
+    # Repeated before/after validation still visits every authoritative file.
+    return Path(name)
+
+
 def date_partition_files(table, start, end, *, file_id=identity):
     files = {}
     if table.is_symlink() or not table.is_dir():
@@ -55,9 +63,9 @@ def date_partition_files(table, start, end, *, file_id=identity):
                 raise TiveloError(ErrorCode.CONTRACT_INVALID, "Invalid dated archive partition")
             with os.scandir(folder.path) as parts:
                 for part in parts:
-                    path = Path(part.path)
-                    if path.suffix != ".parquet":
+                    if not part.name.endswith(".parquet") or part.name == ".parquet":
                         continue
+                    path = _archive_path(part.path)
                     info = part.stat(follow_symlinks=False)
                     if not stat.S_ISREG(info.st_mode):
                         raise TiveloError(ErrorCode.CONTRACT_INVALID, "Invalid archive partition file")

@@ -50,7 +50,7 @@ def env(tmp_path, monkeypatch):
     ).write_parquet(bad)
     calls = []
 
-    def fetch(symbols, capset, *, start_time, end_time, asset_type="stock", on_chunk_done=None):
+    def fetch(symbols, capset, *, start_time, end_time, asset_type="stock", on_chunk_done=None, nontrading_frames=None):
         calls.append((list(symbols), start_time.date(), end_time.date(), asset_type))
         # 源即使多返回股票/日期, 也只能改请求范围里的异常记录。
         yield pl.concat([frame(BAD_DAY), frame(BAD_DAY + timedelta(days=1), prices=(50.0, 60.0))])
@@ -600,3 +600,39 @@ def test_realtime_matrix_rebuilds_history_after_daily_repair_revision(monkeypatc
     ), ["test"])
     np.testing.assert_allclose(first.close[:, 0], [10.0, 20.0, 30.0])
     np.testing.assert_allclose(second.close[:, 0], [5.0, 7.0, 30.0])
+
+
+@pytest.mark.parametrize("write_fails", [False, True])
+def test_repair_records_provider_suspension_only_after_successful_partition_write(env, monkeypatch, write_fails):
+    from app.services.daily_trade_status import read_daily_status
+
+    path = env.root / f"kline_daily/date={BAD_DAY}/part.parquet"
+    ts = int(datetime.combine(BAD_DAY - timedelta(days=1), time(15), tzinfo=CN_TZ).timestamp() * 1000)
+    pl.read_parquet(path).with_columns(
+        pl.when(pl.col("symbol") == A).then(ts).otherwise(None).cast(pl.Int64).alias("quote_ts"),
+    ).write_parquet(path)
+    before = path.read_bytes()
+    raw = frame(BAD_DAY, (A, B), (0.0, 0.0)).with_columns(
+        pl.lit(0.0).alias("open"), pl.lit(0.0).alias("high"),
+        pl.lit(0.0).alias("volume"), pl.lit(0.0).alias("amount"),
+    )
+
+    def fetch(*args, nontrading_frames=None, **kwargs):
+        filtered = kline_sync._normalize_daily(raw, nontrading_frames=nontrading_frames)
+        return iter(()) if filtered.is_empty() else iter((filtered,))
+
+    monkeypatch.setattr(kline_sync, "iter_daily_frames", fetch)
+    report = integrity_check.run_check(env.root, asset_types=["stock"])
+    if write_fails:
+        def fail(*args, **kwargs):
+            raise OSError("partition write failed")
+        monkeypatch.setattr(env.repo, "_atomic_write_parquet", fail)
+        with pytest.raises(OSError, match="partition write failed"):
+            integrity_check.run_repair(env.repo, env.caps, report["id"])
+        assert path.read_bytes() == before
+        assert not read_daily_status(env.root, "stock", A, BAD_DAY, BAD_DAY)
+    else:
+        assert integrity_check.run_repair(env.repo, env.caps, report["id"])["status"] == "clean"
+        assert BAD_DAY in read_daily_status(env.root, "stock", A, BAD_DAY, BAD_DAY)
+        assert pl.read_parquet(path)["symbol"].to_list() == [B]
+    assert not read_daily_status(env.root, "stock", B, BAD_DAY, BAD_DAY)

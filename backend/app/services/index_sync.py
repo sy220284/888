@@ -487,8 +487,7 @@ def sync_and_persist_etf_daily(
         )
         if not raw.is_empty():
             total_rows += _persist_etf_frame(raw)
-        for frame in nontrading_frames:
-            repo._record_nontrading_evidence("etf", frame, "tickflow_daily_batch")
+        kline_sync.persist_excluded_daily_observations(repo, "etf", nontrading_frames, raw, "tickflow_daily_batch")
         if raw.is_empty():
             continue
         logger.info("etf daily synced: %d/%d chunks, +%d rows", i + 1, len(chunks), raw.height)

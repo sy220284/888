@@ -129,23 +129,56 @@ def observe_daily_status(root, asset_type, frame, source, *, cutoff=None):
 def read_daily_status(root, asset_type, symbol, start, end):
     return read_daily_status_many(root, asset_type, [symbol], start, end)[symbol]
 
+def _pending_keys(root, asset_type, symbols, start, end):
+    """None means the affected scope cannot be proved; fail closed."""
+    marker = _pending_path(root, asset_type)
+    if marker in _PENDING_UNDURABLE:
+        return None
+    try:
+        if not marker.exists():
+            return set()
+        keys = pl.read_parquet(marker, columns=["symbol", "date"], glob=False)
+        if (keys.schema != {"symbol": pl.String, "date": pl.Date}
+                or keys.drop_nulls().height != keys.height):
+            return None
+        return set(keys.filter(pl.col("symbol").is_in(symbols)
+                               & pl.col("date").is_between(start, end)).iter_rows())
+    except (OSError, pl.exceptions.PolarsError):
+        return None
+
+
 def read_daily_status_many(root, asset_type, symbols, start, end):
-    """Bulk positive nontrading evidence; absent evidence remains unknown."""
+    """Bulk positive evidence; only verified, unaffected keys may be used."""
     result = {symbol: {} for symbol in symbols}
     path = _path(root)
-    if (not result or asset_type not in ("stock", "etf") or not path.exists()
-            or status_pending(root, asset_type)):
+    if not result or asset_type not in ("stock", "etf") or not path.exists():
         return result
-    with closing(sqlite3.connect(path, timeout=30)) as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evidence'").fetchone():
-            return result
-        keys = list(result)
-        for i in range(0, len(keys), 400):
-            chunk = keys[i:i+400]
-            slots = ",".join("?" for _ in chunk)
-            for symbol, day, source, reason in db.execute(
-                f"SELECT symbol,day,source,reason FROM evidence WHERE asset=? AND symbol IN ({slots}) AND day BETWEEN ? AND ?",
-                (asset_type, *chunk, start.isoformat(), end.isoformat()),
-            ):
-                result[symbol][date.fromisoformat(day)] = {"source": source, "reason": reason}
+    keys = list(result)
+    pending = _pending_keys(root, asset_type, keys, start, end)
+    if pending is None:
+        return result
+    try:
+        with closing(sqlite3.connect(path, timeout=30)) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='evidence'").fetchone():
+                return result
+            for i in range(0, len(keys), 400):
+                chunk = keys[i:i+400]
+                slots = ",".join("?" for _ in chunk)
+                for symbol, day, source, reason in db.execute(
+                    f"SELECT symbol,day,source,reason FROM evidence WHERE asset=? AND symbol IN ({slots}) AND day BETWEEN ? AND ?",
+                    (asset_type, *chunk, start.isoformat(), end.isoformat()),
+                ):
+                    result[symbol][date.fromisoformat(day)] = {"source": source, "reason": reason}
+    except sqlite3.Error:
+        # A pending write may be due to a corrupt/locked SQLite database.
+        # Preserve the prior fail-closed behavior when it cannot be read.
+        if status_pending(root, asset_type):
+            return {symbol: {} for symbol in keys}
+        raise
+    # Also mask any affected keys recorded while the SQLite read was in flight.
+    after = _pending_keys(root, asset_type, keys, start, end)
+    if after is None:
+        return {symbol: {} for symbol in keys}
+    for symbol, day in pending | after:
+        result[symbol].pop(day, None)
     return result

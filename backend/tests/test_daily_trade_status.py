@@ -188,3 +188,121 @@ def test_locked_store_keeps_affected_evidence_unknown_until_same_keys_return(tmp
     daily_trade_status.record_daily_status(tmp_path, "stock", _frame([traded_row("600000.SH")]), "test")
     assert not daily_trade_status.status_pending(tmp_path, "stock")
     assert not read_daily_status(tmp_path, "stock", "600000.SH", DAY, DAY)
+
+
+@pytest.fixture
+def tickflow_daily(monkeypatch):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from app.services import kline_sync
+
+    monkeypatch.setattr(kline_sync.preferences, "get_daily_data_provider", lambda: "tickflow")
+    monkeypatch.setattr(kline_sync.preferences, "data_source_stamp", lambda: ("tickflow",))
+    monkeypatch.setattr(kline_sync, "get_client", lambda: SimpleNamespace(
+        klines=SimpleNamespace(batch=lambda *a, **kw: None),
+    ))
+    monkeypatch.setattr(kline_sync, "_sdk_call_with_deadline", lambda call: call())
+    monkeypatch.setattr(kline_sync, "fetch_adj_factor_single", lambda *a, **kw: pl.DataFrame())
+
+    def serve(rows):
+        raw = _frame(rows).with_columns(
+            pl.col("date").map_elements(
+                lambda day: int(datetime.combine(day, datetime.min.time(), UTC).timestamp() * 1000),
+                return_dtype=pl.Int64,
+            ).alias("timestamp"),
+        ).drop("date")
+        monkeypatch.setattr(kline_sync, "_compact_klines_to_df", lambda _: raw)
+
+    return serve, SimpleNamespace(has=lambda _: True, limits=lambda _: None)
+
+
+@pytest.mark.parametrize(("asset", "symbol"), [("stock", "600000.SH"), ("etf", "510300.SH")])
+@pytest.mark.parametrize("has_trade", [True, False], ids=["mixed", "suspension-only"])
+def test_bootstrap_records_suspension_without_persisting_zero_bars(tmp_path, tickflow_daily, asset, symbol, has_trade):
+    from app.services import daily_bootstrap
+
+    serve, capset = tickflow_daily
+    next_day = date(2026, 11, 3)
+    serve([zero_row(symbol), zero_row("600001.SH"), *([traded_row(symbol, next_day)] if has_trade else [])])
+    repo = _repo(tmp_path)
+    result = daily_bootstrap._ensure_history(repo, capset, symbol, asset, DAY, next_day, ("tickflow",))
+    assert result.height == int(has_trade)
+    assert DAY in read_daily_status(tmp_path, asset, symbol, DAY, next_day)
+    assert not read_daily_status(tmp_path, asset, "600001.SH", DAY, next_day)
+    folder = "kline_daily" if asset == "stock" else "kline_etf_daily"
+    assert not (tmp_path / folder / f"date={DAY}").exists()
+
+
+def test_batch_does_not_reobserve_persisted_trades(tmp_path, monkeypatch, tickflow_daily):
+    from app.services import kline_sync
+
+    serve, capset = tickflow_daily
+    serve([traded_row("600000.SH"), zero_row("600001.SH")])
+    observations = []
+    real_observe = daily_trade_status.observe_daily_status
+
+    def record(root, asset, frame, source, **kw):
+        observations.extend(frame.select("symbol", "date").iter_rows())
+        return real_observe(root, asset, frame, source, **kw)
+
+    monkeypatch.setattr(daily_trade_status, "observe_daily_status", record)
+    assert kline_sync.sync_and_persist_daily_batch(["600000.SH", "600001.SH"], _repo(tmp_path), capset) == 1
+    assert observations.count(("600000.SH", DAY)) == 1
+    assert DAY in read_daily_status(tmp_path, "stock", "600001.SH", DAY, DAY)
+
+
+def test_bootstrap_does_not_record_suspension_when_primary_write_fails(tmp_path, monkeypatch, tickflow_daily):
+    from app.services import daily_bootstrap
+
+    serve, capset = tickflow_daily
+    symbol, next_day = "600000.SH", date(2026, 11, 3)
+    serve([zero_row(symbol), traded_row(symbol, next_day)])
+    repo = _repo(tmp_path)
+
+    def fail(*args, **kwargs):
+        raise OSError("daily partition write failed")
+
+    monkeypatch.setattr(repo, "_write_daily_partition", fail)
+    with pytest.raises(OSError, match="daily partition write failed"):
+        daily_bootstrap._ensure_history(repo, capset, symbol, "stock", DAY, next_day, ("tickflow",))
+    assert not read_daily_status(tmp_path, "stock", symbol, DAY, next_day)
+
+
+def test_trade_in_another_chunk_wins_over_staged_suspension(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services import kline_sync
+
+    symbol = "600000.SH"
+    observe_daily_status(tmp_path, "stock", _frame([zero_row(symbol)]), "old", cutoff=DAY)
+    monkeypatch.setattr(kline_sync.preferences, "get_daily_data_provider", lambda: "tickflow")
+
+    def fetch(*args, nontrading_frames, **kwargs):
+        kline_sync._normalize_daily(_frame([zero_row(symbol)]), nontrading_frames=nontrading_frames)
+        return _frame([traded_row(symbol)])
+
+    monkeypatch.setattr(kline_sync, "sync_daily_batch", fetch)
+    capset = SimpleNamespace(has=lambda _: True, limits=lambda _: None)
+    assert kline_sync.sync_and_persist_daily_batch([symbol], _repo(tmp_path), capset) == 1
+    assert not read_daily_status(tmp_path, "stock", symbol, DAY, DAY)
+
+
+def test_pending_evidence_only_masks_affected_keys_for_detail_reads(tmp_path):
+    from app.services.daily_trade_status import read_daily_status_many
+
+    a, b = "600000.SH", "600001.SH"
+    next_day = date(2026, 11, 3)
+    observe_daily_status(tmp_path, "stock", _frame([zero_row(a), zero_row(a, next_day), zero_row(b)]),
+                         "seed", cutoff=next_day)
+    pl.DataFrame({"symbol": [a], "date": [DAY]}).write_parquet(daily_trade_status._pending_path(tmp_path, "stock"))
+    result = read_daily_status_many(tmp_path, "stock", [a, b], DAY, next_day)
+    assert set(result[a]) == {next_day}
+    assert set(result[b]) == {DAY}
+    assert daily_trade_status.status_pending(tmp_path, "stock")  # market publication remains fail-closed
+
+    daily_trade_status._path(tmp_path).write_bytes(b"unreadable database")
+    assert read_daily_status_many(tmp_path, "stock", [a, b], DAY, next_day) == {a: {}, b: {}}
+
+    daily_trade_status._pending_path(tmp_path, "stock").write_bytes(b"unreadable")
+    assert read_daily_status_many(tmp_path, "stock", [a, b], DAY, next_day) == {a: {}, b: {}}

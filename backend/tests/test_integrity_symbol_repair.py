@@ -295,6 +295,7 @@ def test_stock_close_recovers_from_queue_rejection_and_reconciles_targeted_repai
     from app.tickflow.capabilities import Cap
 
     pipeline, repo, _, state = _offline_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(pipeline.settings, "theory_close_auto_scan", True)
     monkeypatch.setattr(pipeline, "cn_today", lambda: TODAY)
     monkeypatch.setattr(repo, "latest_daily_date", lambda: TODAY)
     monkeypatch.setattr(repo, "symbols_lagging", lambda *a, **k: [])
@@ -326,3 +327,66 @@ def test_stock_close_recovers_from_queue_rejection_and_reconciles_targeted_repai
     assert state.calls[-1]["symbols"] == ["600002.SH"]
     assert repair["theory_snapshots"] == {"stock": {"task_id": "close-3"}}
     assert submitted == ["stock"] * 3
+
+
+@pytest.mark.parametrize("opt_in", [False, True], ids=["default", "explicit-opt-in"])
+def test_close_research_does_not_join_old_strategy_queue_by_default(tmp_path, monkeypatch, opt_in):
+    from threading import Event
+
+    from app.config import Settings
+    from app.services import integrity_check, preferences, strategy_run_queue, theory_screener
+    from app.tickflow.capabilities import Cap
+
+    pipeline, repo, _, _ = _offline_env(tmp_path, monkeypatch)
+    monkeypatch.delenv("THEORY_CLOSE_AUTO_SCAN", raising=False)
+    if opt_in:
+        monkeypatch.setenv("THEORY_CLOSE_AUTO_SCAN", "true")
+    monkeypatch.setattr(pipeline, "settings", Settings(_env_file=None))
+    monkeypatch.setattr(pipeline, "cn_today", lambda: TODAY)
+    monkeypatch.setattr(repo, "latest_daily_date", lambda: TODAY)
+    monkeypatch.setattr(repo, "symbols_lagging", lambda *a, **k: [])
+    monkeypatch.setattr(pipeline, "_resolve_universe", lambda *a: ["600001.SH"])
+    monkeypatch.setattr(pipeline, "run_pipeline", lambda **k: 0)
+    monkeypatch.setattr(integrity_check, "repair_known_data", lambda *a, **k: None)
+    monkeypatch.setattr(data_integrity, "scan_recent_integrity", lambda *a, **k: [])
+    monkeypatch.setattr(preferences, "load", lambda: {
+        "pipeline_pull_a_share": True, "pipeline_pull_index": False, "pipeline_pull_etf": False,
+        "adj_factor_provider": "tickflow", "minute_sync_enabled": False, "pipeline_regime_enabled": False,
+    })
+    manager = strategy_run_queue.StrategyRunManager()
+    started, release, strategy_done = Event(), Event(), Event()
+    caps = SimpleNamespace(has=lambda key: key == Cap.KLINE_DAILY_BATCH)
+    submitted = []
+
+    def research_job(handle):
+        started.set()
+        if not release.wait(8):
+            raise TimeoutError("test did not release research")
+        handle.complete("scan", {"total": 1})
+
+    def submit(_repo, request, on_submit):
+        submitted.append(request.asset_type)
+        handle = manager.get_or_submit(("theory-screen", request.asset_type), ["scan"], research_job)
+        return {"task_id": handle.id}
+
+    def run_old_strategy(handle):
+        handle.complete("old", {"total": 17, "symbols": ["600001.SH"]})
+        strategy_done.set()
+
+    monkeypatch.setattr(theory_screener, "submit", submit)
+    try:
+        result = pipeline.run_now(repo, caps)
+        if opt_in:
+            assert started.wait(3)
+        old = manager.get_or_submit(("strategy",), ["old"], run_old_strategy)
+        if opt_in:
+            assert not strategy_done.wait(.15)
+            assert submitted == ["stock"] and result["theory_snapshots"]["stock"]["task_id"]
+        else:
+            assert strategy_done.wait(.75), "legacy strategy was queued behind an unsolicited research scan"
+            assert submitted == [] and "theory_snapshots" not in result
+        assert "raw_market_snapshots" in result
+    finally:
+        release.set()
+    assert strategy_done.wait(3)
+    assert old.snapshot()["results"]["old"] == {"total": 17, "symbols": ["600001.SH"]}

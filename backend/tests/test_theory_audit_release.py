@@ -391,3 +391,38 @@ def test_f1_checkpoint_wal_bootstrap_retries_only_transient_busy(tmp_path, monke
         *args,**kwargs,factory=HotReadsSkipInitialization))
     with closing(cache._open(tmp_path)) as connection:
         assert connection.execute("SELECT count(*) FROM checkpoints").fetchone()==(0,)
+
+
+def test_interior_unknown_daily_gap_can_draw_but_not_emit_current_direction():
+    from app.market_time import CN_TZ
+    from app.services.theory_screener import screen_row
+    from app.services.three_theories import analyze_three_theories
+
+    rows = [("2025-01-02", 10.), ("2025-01-03", 11.), ("2025-01-07", 12.), ("2025-01-08", 13.)]
+    now = datetime(2025, 1, 8, 16, tzinfo=CN_TZ)
+    unknown = analyze_three_theories(_CalendarAuditRepo(rows), "600000.SH", "day", now, now.date())
+    assert unknown["latest_bar"] == "2025-01-08"
+    assert [row["date"] for row in unknown["bars"]] == ["2025-01-07", "2025-01-08"]
+    assert unknown["daily_coverage"]["status"] == "truncated_at_missing_session"
+    assert unknown["forecast"]["status"] == "unavailable"
+    assert not screen_row(unknown, now.date())["signal_evidence"]
+
+    verified = analyze_three_theories(_CalendarAuditRepo(rows, ["2025-01-06"]), "600000.SH", "day", now, now.date())
+    assert verified["daily_coverage"]["status"] == "checked"
+    assert len(verified["bars"]) == 4
+    assert verified["forecast"]["status"] == "available"
+
+
+def test_strategy_index_rejects_previously_materialized_direction_with_unknown_gaps():
+    from app.services.engine_jobs.theory_index import direction_value
+
+    cutoff = datetime(2025, 1, 8).date()
+    day = cutoff.isoformat()
+    payload = {
+        "daily_coverage": {"status": "truncated_at_missing_session"},
+        "forecast": {"status": "available", "origin_date": day, "observed_at": day,
+                     "selected": {"chan": {"direction": "up", "evidence_known_at": day, "observed_at": day}}},
+    }
+    assert direction_value(payload, "chan", cutoff) is None
+    payload["daily_coverage"]["status"] = "checked"
+    assert direction_value(payload, "chan", cutoff) == 1

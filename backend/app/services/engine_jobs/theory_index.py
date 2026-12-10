@@ -27,6 +27,9 @@ SCHEMA = {
 
 
 def direction_value(payload, theory, cutoff):
+    coverage = (payload.get("daily_coverage") or {}).get("status")
+    if coverage is not None and coverage != "checked":
+        return None
     forecast = payload.get("forecast") or {}
     day = cutoff.isoformat()
     if (forecast.get("status") != "available" or forecast.get("observed_at") != day

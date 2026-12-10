@@ -1699,6 +1699,18 @@ def test_theory_native_field_drives_delayed_next_open_backtest(make_manager,seed
     assert report.summary["rows"][0]["directions"]["gann"]==1,report.summary["rows"][0]
     with pytest.raises(JobError, match="已确认方向"):
         publish_theory_field(manager.store,scan_job,"theory", TheoryFieldRequest(period="day",theory="gann"))
+    # A previously indexed archive might mark an incomplete row eligible.
+    # Re-publishing should still reject it without mutating the archived file.
+    import polars as pl
+
+    from app.services.engine_jobs import theory_fields
+    real_read_index = theory_fields.read_index
+    with monkeypatch.context() as patch:
+        patch.setattr(theory_fields, "read_index", lambda *args: real_read_index(*args).with_columns(
+            pl.lit("truncated_at_missing_session").alias("coverage"),
+        ))
+        with pytest.raises(JobError, match="已确认方向"):
+            publish_theory_field(manager.store,scan_job,"theory",TheoryFieldRequest(period="day",theory="chan"))
     field=publish_theory_field(manager.store,scan_job,"theory",
         TheoryFieldRequest(period="day",theory="chan"))
     assert field["non_null"]>=1

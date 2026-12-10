@@ -67,6 +67,11 @@ def extract_f1_points(payload):
     and its future-confirmation guard: points confirmed after the payload
     cutoff are skipped, never registered.
     """
+    coverage = payload.get("daily_coverage") or {}
+    # A post-gap structure can still be inspected, but it must not enter the
+    # prospective confirmed-point sample or be promoted from a stored projection.
+    if coverage.get("status", "checked") != "checked" or coverage.get("calendar_tail_unverified"):
+        return []
     chan = payload.get("chan") or {}
     cutoff = day(payload["cutoff"]) if payload.get("cutoff") else None
     if payload.get("section") == "screen":
