@@ -49,8 +49,12 @@ def main():
     parser.add_argument("--pivot-limit", type=int, default=45)
     parser.add_argument("--sparse-partitions", action="store_true",
                         help="meter visited branches and terminal trials; exact endpoints only")
+    parser.add_argument("--prune-infeasible-partitions", action="store_true",
+                        help="reject impossible child spans or triangle overlap before terminal trials")
     parser.add_argument("--source-reference", help="source ID or pinned content URL; never used to fetch data")
     args = parser.parse_args()
+    if args.prune_infeasible_partitions and not (args.sparse_partitions and args.audit_child_legs):
+        parser.error("--prune-infeasible-partitions requires --sparse-partitions and --audit-child-legs")
     if args.audit_child_legs and not args.compare_ties:
         parser.error("--audit-child-legs requires --compare-ties")
     if not 4 <= args.pivot_limit <= 512:
@@ -73,7 +77,8 @@ def main():
                                   as_of=args.as_of, allow_closing_auction=args.allow_single_print_auction,
                                   allow_opening_print=args.allow_opening_print, source_float32=args.source_float32,
                                   compare_ties=args.compare_ties, pivot_limit=args.pivot_limit,
-                                  sparse_partitions=args.sparse_partitions, audit_child_legs=args.audit_child_legs)
+                                  sparse_partitions=args.sparse_partitions, audit_child_legs=args.audit_child_legs,
+                                  prune_infeasible_partitions=args.prune_infeasible_partitions)
     record = {"symbol": args.symbol, "daily_archive_sha256": ARCHIVE_SHA, "minute_input_sha256": minute_sha,
               "price_basis": "raw", "timestamps": "bar_end", "source_reference": args.source_reference, **result}
     args.output.write_text(json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False) + "\n")

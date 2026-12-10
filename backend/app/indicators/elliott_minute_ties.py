@@ -99,7 +99,8 @@ def scan_simple_geometry(chart, events, start, end, families, budget, *, on_witn
     return receipt(False)
 
 
-def _audit_simple_boundaries(chart, raw, left, right, families, budget, pivot_limit, parser, sparse):
+def _audit_simple_boundaries(chart, raw, left, right, families, budget, pivot_limit, parser, sparse, feasibility):
+    feasibility_options = {"prune_infeasible_partitions": True} if feasibility else {}
     pairs = list(product(left, right))
     geometry_limit = budget // 2
     witnesses, geometries = [], []
@@ -117,7 +118,7 @@ def _audit_simple_boundaries(chart, raw, left, right, families, budget, pivot_li
         anchors = {(chart[p.index]["date"], p.price): p for p in (start, end)}
         query = [{"date": stamp, "price": price} for stamp, price in anchors]
         search = parser(chart, families=options, endpoint_query=query, budget=cap, pivot_limit=pivot_limit,
-                        event_coordinates={**coordinates, **anchors}, sparse_partitions=sparse, **extra)
+                        event_coordinates={**coordinates, **anchors}, sparse_partitions=sparse, **extra, **feasibility_options)
         supported = sorted({c["family"] for c in search["candidates"] if c["status"] in SUPPORTED})
         complete_statuses = {"exact", "insufficient_fine_pivots", "anchored_extreme_overrun"}
         bounded = search["search_bounded"] or search["endpoint_status"] not in complete_statuses
@@ -125,22 +126,25 @@ def _audit_simple_boundaries(chart, raw, left, right, families, budget, pivot_li
                 "spent": search["partitions_examined"] + search["combinations_examined"],
                 "endpoint_status": search["endpoint_status"], "search_bounded": bounded,
                 "retryable": bool(search.get("budget_exhausted")), "supported_families": supported,
+                **({"feasibility_pruned_branches": search["feasibility_pruned_branches"]} if feasibility else {}),
                 "pruned_branches": search.get("pruned_branches"),
                 "skipped_logical_partitions": search.get("skipped_logical_partitions")}
 
-    proof = audit_simple_children(witnesses, resolve, budget=budget - spent)
+    proof = audit_simple_children(witnesses, resolve, budget=budget - spent, prioritize_shared=feasibility)
     for job in proof["jobs"]:
         for name in ("start", "end"):
             point = job[name]
             job[name] = {**asdict(point), "date": chart[point.index]["date"],
                          "known_from": chart[point.confirmed_at]["date"]}
-    return {"partition_budget_mode": "branch_checks" if sparse else "logical_partitions",
+    mode = "feasible_branch_checks" if feasibility else "branch_checks" if sparse else "logical_partitions"
+    return {"partition_budget_mode": mode,
             "pivot_radius": 1, "pivot_limit": pivot_limit, "geometry_spent": spent,
             "spent": spent + proof["spent"], "simple_geometry": geometries, "child_job_audit": proof}
 
 
 def compare_tied_child(chart, first, side, last, families, *, minutes, budget, pivot_limit=45,
-                       parser=parse_wave_grammar, sparse_partitions=False, audit_child_legs=False):
+                       parser=parse_wave_grammar, sparse_partitions=False, audit_child_legs=False,
+                       prune_infeasible_partitions=False):
     """Compare every observed alternative without promoting it into the pivot lattice."""
     left = tied_options(chart, first, side, minutes)
     right = tied_options(chart, last, "low" if side == "high" else "high", minutes)
@@ -156,7 +160,7 @@ def compare_tied_child(chart, first, side, last, families, *, minutes, budget, p
     raw = tuple(pivot_events(chart, 1))
     if audit_child_legs:
         audit = _audit_simple_boundaries(chart, raw, left["pivots"], right["pivots"],
-                                         families, budget, pivot_limit, parser, sparse_partitions)
+                                         families, budget, pivot_limit, parser, sparse_partitions, prune_infeasible_partitions)
         status = ("boundary_confirmation_unresolved" if len(audit["simple_geometry"]) != total else
                   "conditional_child_leg_audit")
         return {**report, **audit, "status": status}

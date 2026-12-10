@@ -558,7 +558,7 @@ class WaveProofGraph:
 def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True, beam_width=4,
                        confirmed_lattice=None, confirmed_events=None, event_coordinates=None, event_indices=None,
                        interior_events=None, lattice_radius=1, max_depth=None, proof_graph=None,
-                       sparse_partitions=False):
+                       sparse_partitions=False, prune_infeasible_partitions=False):
     """Search coherent trees on a shared fine-pivot lattice, not independent labels.
 
     ``budget`` may be an int or a shared ``SearchBudget``; a shared budget is
@@ -573,6 +573,8 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
 
     if sparse_partitions and endpoint_query is None:
         raise ValueError("稀疏分支核验必须提供精确端点")
+    if prune_infeasible_partitions and not sparse_partitions:
+        raise ValueError("可行性剪枝须使用实际分支计量")
     if max_depth is not None and max_depth < 0:
         raise ValueError("递归深度上限不得为负")
     shared_budget = budget if isinstance(budget, SearchBudget) else None
@@ -589,7 +591,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     pivots=all_pivots[-pivot_limit:]
     examined=0
     combinations=0
-    pruned_branches = skipped_logical_partitions = 0
+    pruned_branches = skipped_logical_partitions = feasibility_pruned_branches = 0
     beam_pruned=False
     bounded=len(all_pivots)>pivot_limit
     endpoint_status = None
@@ -723,12 +725,33 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         remaining = span - n * min_leg
         return comb(remaining//2+n-1,n-1) if remaining >= 0 and remaining % 2 == 0 else 0
 
-    def partitions(kind,a,b,n,min_leg,prefix=()):
+    @lru_cache(maxsize=2048)
+    def child_span_possible(options, span):
+        # The parser accepts a leaf of exactly its family length (except
+        # compound families), or a partition with >=3 edges per child.
+        return any(any((span == count and family not in ("MZ", "CMB")) or span >= count * 3
+                       for count in _GEOMETRY_LEGS[family]) for family in options)
+
+    def triangle_retracements_possible(indices, end):
+        edges = len(indices) - 1
+        if edges < 3:
+            return True
+
+        def overlap(a, b, c, d):
+            low1, high1 = interval(a, b)
+            low2, high2 = interval(c, d)
+            return min(high1, high2) > max(low1, low2)
+
+        if edges == 3:
+            return overlap(*indices)
+        return overlap(*indices[1:]) and overlap(*indices[2:], end)
+
+    def partitions(kind,a,b,n,min_leg,prefix=(),templates=()):
         # Branch-and-bound on the partial assignment. A rejected subtree
         # contributes its exact combinatorial size to the existing logical
         # search ledger, so finite-budget coverage and tie ordering stay
         # equivalent to the exhaustive enumeration.
-        nonlocal exhausted, pruned_branches, skipped_logical_partitions
+        nonlocal exhausted, pruned_branches, skipped_logical_partitions, feasibility_pruned_branches
         prefix=(*prefix,a)
         if n==1:
             if b-a>=min_leg and (b-a)%2==1:
@@ -754,7 +777,20 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                 else:
                     yield None,count
                 continue
-            yield from partitions(kind,mid,b,n-1,min_leg,prefix)
+            next_templates = templates
+            if prune_infeasible_partitions:
+                slot = len(prefix) - 1
+                if templates and min_leg > 1:
+                    next_templates = tuple(t for t in templates if child_span_possible(t[slot], mid-a)
+                                           and (n != 2 or child_span_possible(t[slot+1], b-mid)))
+                terminal_ok = (n != 2 or (prices[b]-prices[mid]) * (prices[partial[1]]-prices[partial[0]]) > 0)
+                if ((templates and not next_templates) or not terminal_ok
+                        or (kind == "T" and not triangle_retracements_possible(partial, b))):
+                    feasibility_pruned_branches += 1
+                    pruned_branches += 1
+                    skipped_logical_partitions += count
+                    continue
+            yield from partitions(kind,mid,b,n-1,min_leg,prefix,next_templates)
             if sparse_partitions and exhausted:
                 return
 
@@ -902,7 +938,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             min_leg=1 if b-a==count else 3
             if not partition_count(b-a, count, min_leg):
                 continue
-            for indices,logical_count in partitions(kind,a,b,count,min_leg):
+            for indices,logical_count in partitions(kind,a,b,count,min_leg,templates=templates if prune_infeasible_partitions else ()):
                 remaining=budget-examined-combinations
                 if logical_count>remaining:
                     examined+=remaining
@@ -1034,6 +1070,9 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         shared_budget.record(examined+combinations, exhausted)
     meter = ({"partition_budget_mode": "branch_checks", "pruned_branches": pruned_branches,
               "skipped_logical_partitions": skipped_logical_partitions} if sparse_partitions else {})
+    if prune_infeasible_partitions:
+        meter.update(partition_budget_mode="feasible_branch_checks",
+                     feasibility_pruned_branches=feasibility_pruned_branches)
     return {**meter, "profile":PROFILE,"pivot_radius":lattice_radius,"pivot_count":len(pivots),
             "max_depth":max_depth,"depth_limited":depth_limited,
             "proven_tree_depth":max((tree_depth(row) for row in displayed if row["status"]=="recursive_pass"), default=0),

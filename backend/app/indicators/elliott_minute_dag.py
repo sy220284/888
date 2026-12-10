@@ -6,7 +6,7 @@ from itertools import pairwise
 from app.indicators.elliott_grammar import child_templates
 
 
-def audit_simple_children(witnesses, resolve, *, budget):
+def audit_simple_children(witnesses, resolve, *, budget, prioritize_shared=False):
     """Resolve Z/F dependencies once per coordinate, child slot and chart.
 
     Every search attempt is charged, including retries. A bounded negative
@@ -52,6 +52,10 @@ def audit_simple_children(witnesses, resolve, *, budget):
             job = jobs[i]
             remaining = budget - spent
             cap = min(first_cap, remaining) if not phase else max(1, remaining // len(pending))
+            if phase and prioritize_shared and pending[i] > 1:
+                # A common disproof can settle several witnesses. Still
+                # leave at least half of this allowance for alternatives.
+                cap = max(cap, remaining // 2)
             if job["attempts"] and cap <= job["attempts"][-1]["limit"]:
                 continue
             result = resolve(job["families"], job["start"], job["end"], cap)

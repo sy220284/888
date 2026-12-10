@@ -84,3 +84,16 @@ def test_real_parser_audits_ties_without_electing_a_timestamp(mirror):
     assert sum(row["status"] == "verified_at_declared_pivot_grain" for row in proof["witnesses"]) == 2
     starts = [j["start"] for j in proof["jobs"] if j["start"]["index"] < 3]
     assert [p["known_from"] for p in starts] == [times[3].isoformat()] * len(starts)
+
+
+def test_prioritizing_shared_retry_can_resolve_paths_within_unchanged_limit():
+    def resolve(families, start, end, cap):
+        if (start.index, end.index) == (4, 8) and cap >= 12:
+            return {"status": "absent", "spent": 12}
+        return {"status": "bounded", "spent": cap}
+
+    old = audit_simple_children(paths(), resolve, budget=64)
+    new = audit_simple_children(paths(), resolve, budget=64, prioritize_shared=True)
+    assert all(row["status"] == "unresolved" for row in old["witnesses"])
+    assert all(row["status"] == "no_child_on_tested_axis" for row in new["witnesses"])
+    assert new["spent"] <= old["spent"] <= 64
