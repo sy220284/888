@@ -10,9 +10,10 @@ from app.indicators.chan_strokes import analyze_chan_profile
 from app.indicators.chan_center_exit import observe_center_exits
 from chan import ConfirmedMove, track_center_lineage
 from scripts.audit_theory_factor_evidence import plateau_evidence
-from app.indicators.elliott import confirmed_pivots, wave_scenarios
-from app.indicators.elliott_coarse import coarse_wave_interval, coarse_wave_recognition
+from app.indicators.elliott import confirmed_pivots, pivot_events, wave_scenarios
+from app.indicators.elliott_coarse import RADII, coarse_wave_interval, coarse_wave_recognition
 from app.indicators.elliott_grammar import geometry, parse_wave_grammar
+from app.indicators.elliott_parent_proof import audit_parent_legs, root_visit_status
 from app.services.theory_archive import Archive
 from app.services.theory_price_basis import project_prices
 from app.services.three_theories import _chan_inputs, _serialize_axis
@@ -37,7 +38,33 @@ def priced(rows, factors, case, stop):
     return project_prices(prefix, factors, case["symbol"], prefix[-1]["date"], case["basis"])[0]
 
 
-def wave_case(archive, case, *, quote_tick=None):
+def trace_parent_recall(bars, kind, side, dates, indexes, coarse, grammar, *, displayed, in_pool):
+    heads = indexes[0], indexes[-1]
+    confirmable = []
+    for radius in RADII:
+        available = {(bars[p.index]["date"], p.high) for p in pivot_events(bars, radius)}
+        if all((day, (side == "up") == (i % 2 == 1)) in available for i, day in enumerate(dates)):
+            confirmable.append(radius)
+    within_window = [radius for radius in confirmable
+                     if (limits := coarse["lane_limits"].get(radius))
+                     and heads[0] >= limits[0] and heads[1] >= limits[1]]
+    if displayed:
+        parent_discovery = "displayed"
+    elif in_pool:
+        parent_discovery = "in_pool_not_displayed"
+    elif not confirmable:
+        parent_discovery = "no_common_confirmed_scale"
+    elif not within_window:
+        parent_discovery = "outside_coarse_search_window"
+    else:
+        parent_discovery = "within_window_not_discovered"
+    return {"common_confirmed_radii": confirmable, "eligible_coarse_radii": within_window,
+            "parent_discovery": parent_discovery, "root_visit": root_visit_status(grammar, kind, side, dates),
+            # Labeled coordinates are used only in this isolated diagnostic.
+            "exact_parent_leg_evidence": audit_parent_legs(bars, kind, side, dates)}
+
+
+def wave_case(archive, case, *, quote_tick=None, trace_parents=False):
     rows, factors = bars_for(archive, case)
     anchors = tuple(case["anchors"])
     indices = {row["date"].isoformat(): i for i, row in enumerate(rows)}
@@ -98,6 +125,11 @@ def wave_case(archive, case, *, quote_tick=None):
             "consecutive_by_radius": {r: any(pivots[i:i+len(ends)] == ends for i in range(len(pivots)))
                                       for r, pivots in lanes.items()},
         })
+        if trace_parents:
+            reports[-1]["recognition_trace"] = trace_parent_recall(
+                bars, case["kind"], case["side"], anchors, ends, coarse, grammar,
+                displayed=automatic_parent_exact or auto_exact, in_pool=anchors in family_paths,
+            )
     through = date.fromisoformat(reports[-1]["cutoff"])
     result = {"id": case["id"], "input_sha256":input_digest(rows[:stop],
               [event for event in factors if event["trade_date"] <= through]), "prefixes": reports}
@@ -174,6 +206,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--archive", required=True, type=Path, help="固定归档原文件，必须匹配标注摘要")
     parser.add_argument("--quote-tick", help="已核实的原始行情报价单位，仅附加端点诊断，不改变验收")
+    parser.add_argument("--trace-parents", action="store_true", help="附加固定端点证明及搜索覆盖诊断")
     args = parser.parse_args()
     raw = (FIXTURES / "theory_manual" / "cases.json").read_bytes()
     labels = json.loads(raw)
@@ -182,7 +215,7 @@ def main():
             raise ValueError("归档摘要与冻结标注不一致")
     archive = Archive(args.data)
     result = {"labels_sha256":sha256(raw).hexdigest(),"source_archive_sha256":labels["archive_sha256"],
-              "scope":"single_reviewer_diagnostic", "wave":[wave_case(archive,c,quote_tick=args.quote_tick) for c in labels["wave"]],
+              "scope":"single_reviewer_diagnostic", "wave":[wave_case(archive,c,quote_tick=args.quote_tick,trace_parents=args.trace_parents) for c in labels["wave"]],
               "chan":[chan_case(archive,c) for c in labels["chan"]]}
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
 
