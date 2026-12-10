@@ -77,7 +77,7 @@ def points(payload):
         kind = fx["kind"]
         bar = bars[axis[day(d)]]
         add("chan", d, kind, bar["high" if kind=="top" else "low"], None)
-    waves = payload.get("elliott",[])
+    waves = [row for row in payload.get("elliott", []) if row.get("recognition_scope") != "coarse_geometry_only"]
     if waves:
         wave = waves[0]
         for p in wave["points"]:
@@ -203,7 +203,7 @@ def evaluate(payload, future, all_daily, metrics, labels=None, *, origin_close=N
     cd={"up":1,"down":-1}.get(tail.get("pen_direction"),0) if tail.get("status")=="observed_pen_candidate" else 0
     gd={"up":1,"down":-1}.get(swing.get("direction"),0)
     ed=0
-    waves=payload.get("elliott",[])
+    waves = [row for row in payload.get("elliott", []) if row.get("recognition_scope") != "coarse_geometry_only"]
     moves=(chan.get("segment_decomposition") or {}).get("same_level",[])
     shapes={"chan":moves[-1]["kind"] if moves else None,
             "elliott":waves[0]["pattern"] if waves else None,

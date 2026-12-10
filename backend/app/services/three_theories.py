@@ -1015,12 +1015,12 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
                                          chart_digest=chart_digest)
                     return wave_scenarios(chart, intraday=intraday, post_bars=suffix,
                                           subdivision_budget=lane.limit, period=target,
-                                          selection_only=screen_only, geometry_seed=seed,
+                                          selection_only=screen_only, geometry_seed=seed, parent_history=target == period,
                                           proof_graph_factory=(lambda: chart_graph(target, chart)) if target == period else None,
                                           subdivision_graph_factory=lambda: chart_graph(target, chart, direct_only=True))
 
                 scenarios = _shared_chart(chart, "wave_scenarios", scenarios_for_observation,
-                    intraday, _content_digest(suffix), lane.limit, target,
+                    intraday, _content_digest(suffix), lane.limit, target, target == period,
                     selection_only=screen_only, chart_digest=chart_digest)
                 period_counts[target], active_counts[target] = scenarios["recognition"], scenarios["active"]
                 if target == period:

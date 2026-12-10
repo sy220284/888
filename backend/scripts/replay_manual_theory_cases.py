@@ -50,7 +50,7 @@ def wave_case(archive, case):
         edges = [(min(r["low"] for r in bars[a:b+1]), max(r["high"] for r in bars[a:b+1]))
                  for a, b in zip(ends, ends[1:])]
         exact_shape = geometry(case["kind"], prices, [i - ends[0] for i in ends], edges)
-        scenario = wave_scenarios(bars, period="day")
+        scenario = wave_scenarios(bars, period="day", parent_history=True)
         grammar = parse_wave_grammar(bars)
         coarse = coarse_wave_recognition(bars, period="day", diagnostic=True)
         # Supply only the requested boundaries and family. Score the held
@@ -61,13 +61,22 @@ def wave_case(archive, case):
                            for path in scoped["paths"])
         family_paths = [path for kind,path in coarse["paths"] if kind == case["kind"]]
         near_paths = [path for path in family_paths if path[1:] == anchors[1:]]
-        auto = [tuple(p["date"] for p in c["points"]) for c in scenario["recognition"]]
+        auto = [tuple(p["date"] for p in wave["points"]) for wave in scenario["recognition"]
+                if wave.get("recognition_scope") != "coarse_geometry_only"]
+        parent_shape = "五浪推动" if case["kind"] == "I" else "锯齿调整"
+        parent_side = "上行" if case["side"] == "up" else "下行"
+        exact = [wave for wave in scenario["recognition"]
+                 if wave["pattern"] == parent_shape and wave["direction"] == parent_side
+                 and tuple(p["date"] for p in wave["points"]) == anchors]
+        automatic_parent_exact = any(wave.get("recognition_scope") == "coarse_geometry_only" for wave in exact)
+        auto_exact = any(wave.get("recognition_scope") != "coarse_geometry_only" for wave in exact)
         tree = [tuple(p["date"] for p in c["endpoints"]) for c in grammar["candidates"]
                 if c["family"] == case["kind"]]
         lanes = {radius: [p.index for p in confirmed_pivots(bars, radius)] for radius in (2, 4, 8, 16)}
         reports.append({
             "cutoff": bars[-1]["date"], "fixed_geometry": exact_shape["status"],
-            "auto_exact": anchors in auto, "tree_exact": anchors in tree,
+            "auto_exact": auto_exact,
+            "automatic_parent_geometry_exact": automatic_parent_exact, "tree_exact": anchors in tree,
             "coarse_pool_exact": anchors in family_paths,
             "coarse_display_exact": any(tuple(p["date"] for p in row["points"]) == anchors
                                         for row in coarse["candidates"]),

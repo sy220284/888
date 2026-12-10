@@ -22,6 +22,7 @@ RANGE_VARIANTS = 4
 RANGE_LIMIT = 96
 INTERVAL_PIVOT_LIMIT = 192
 INTERVAL_PATH_LIMIT = 32
+PARENT_PER_FAMILY = 4
 SHAPES = {
     "I": Shape("五浪推动", ("0", "1", "2", "3", "4", "5")),
     "Z": Shape("锯齿调整", ("0", "A", "B", "C")),
@@ -192,8 +193,16 @@ def _compact_path(path, skipped):
     return {"up": not path[0].high, "at": [(p.index, p.confirmed_at) for p in path], "skipped": skipped}
 
 
+def completed_parent_history(bars, *, period, existing):
+    """Automatic bounded search for completed parent shapes, not forecast inputs."""
+    seen = {wave_history_identity(row) for row in existing}
+    rows = coarse_wave_recognition(bars, period=period, radii=RADII[:-1], _parent_seen=seen)["parent_history"]
+    _mark_radius_stability(bars, rows)
+    return rows
+
+
 def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII, history_reserve=False,
-                            _interval=None):
+                            _interval=None, _parent_seen=None):
     """Keep both legacy adjacent pivots and coarser OHLC-validated hypotheses.
 
     Search complete ordinary impulses and zigzag price skeletons only. Do
@@ -315,6 +324,34 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII,
                           for _, (path, _, _, skipped) in ordered[:INTERVAL_PATH_LIMIT]],
                 "lanes": runs}
 
+    def candidate(entry):
+        (kind, _), (path, confirm_radii, penalty, skipped) = entry
+        item = _record(path, SHAPES[kind], bars, confirm_radii[0])
+        item.update(status="跨小拐点 · 细分待确认" if skipped else "细粒度 · 细分待确认",
+                    wave_degree=describe_degree(period),
+                    subdivision=[], recognition_scope="coarse_geometry_only",
+                    skipped_pivots=skipped, confirmation_radii=confirm_radii, scale_penalty=penalty)
+        return item
+
+    if _parent_seen is not None:
+        eligible = defaultdict(list)
+        for key, value in findings.items():
+            family, indexes = key
+            path, scales, penalty, skipped = value
+            width = max(scales)
+            if width < 2 or not skipped:
+                continue
+            identity = (SHAPES[family].name, "上行" if path[1].high else "下行",
+                        tuple(bars[i]["date"] for i in indexes))
+            if identity in _parent_seen:
+                continue
+            age = len(bars) - 1 - indexes[-1]
+            eligible[family].append(((age // max(2, width), -width, penalty, -len(scales), indexes),
+                                     (key, value)))
+        return {"parent_history": [candidate(entry)
+                for family in SHAPES
+                for _, entry in sorted(eligible[family], key=lambda row: row[0])[:PARENT_PER_FAMILY]]}
+
     def shortlist(pool):
         groups = defaultdict(list)
         for key, item in pool.items():
@@ -342,15 +379,6 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII,
     crossed = {key: item for key, item in findings.items() if item[3]}
     fine = {key: item for key, item in findings.items() if not item[3]}
     selected = (shortlist(crossed) + shortlist(fine))[:DISPLAY_LIMIT]
-
-    def candidate(entry):
-        (kind, _), (path, confirm_radii, penalty, skipped) = entry
-        item = _record(path, SHAPES[kind], bars, confirm_radii[0])
-        item.update(status="跨小拐点 · 细分待确认" if skipped else "细粒度 · 细分待确认",
-                    wave_degree=describe_degree(period),
-                    subdivision=[], recognition_scope="coarse_geometry_only",
-                    skipped_pivots=skipped, confirmation_radii=confirm_radii, scale_penalty=penalty)
-        return item
 
     candidates = list(map(candidate, selected))
 
@@ -383,15 +411,20 @@ def coarse_wave_stability(bars, *, period=None, history_reserve=False):
     """Verify a fixed path on neighboring radii, without rediscovering it."""
     base = coarse_wave_recognition(bars, period=period, history_reserve=history_reserve)
     visible = [*base["candidates"], *base.get("history_reserve", ())]
-    if not visible:
-        return base
+    _mark_radius_stability(bars, visible)
+    return base
+
+
+def _mark_radius_stability(bars, rows):
+    if not rows:
+        return
 
     @lru_cache(None)
     def coordinates(radius):
         return {(point.index, point.high, point.price) for point in pivot_events(bars, radius)}
 
     dates = {row["date"]: i for i, row in enumerate(bars)}
-    for row in visible:
+    for row in rows:
         up = row["direction"] == "上行"
         path = [(dates[point["date"]], up == (i % 2 == 1), point["price"])
                 for i, point in enumerate(row["points"])]
@@ -416,4 +449,3 @@ def coarse_wave_stability(bars, *, period=None, history_reserve=False):
                    else "param_sensitive" if "not_matched" in checks.values() else "stable")
         row["radius_stability"] = {"status": verdict, "neighbors": checks,
                                    "scope": "coarse_geometry_same_endpoints_only"}
-    return base

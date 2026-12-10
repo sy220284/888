@@ -64,7 +64,7 @@ def constrain_candidates(context: dict, candidates: list[dict]) -> tuple[list[di
     width = context["window_high"] - context["window_low"]
     tolerance = width * .15
     for index, candidate in enumerate(candidates):
-        if candidate.get("status") == "仅供复核":
+        if candidate.get("status") == "仅供复核" or candidate.get("recognition_scope") == "coarse_geometry_only":
             continue
         points = candidate["points"]
         if len(points) < 2 or points[-1]["date"] < context["earliest_start"]:
@@ -113,7 +113,7 @@ def top_down_analysis(period_counts: dict[str, list[dict]]) -> dict:
     counts, links = [], []
     for period in ("month", "week", "day"):
         candidates = period_counts[period]
-        eligible = [i for i, c in enumerate(candidates) if c.get("status") != "仅供复核"]
+        eligible = [i for i, c in enumerate(candidates) if c.get("status") != "仅供复核" and c.get("recognition_scope") != "coarse_geometry_only"]
         fallback = eligible[0] if eligible else None
         ranked = []
         if parent is not None:

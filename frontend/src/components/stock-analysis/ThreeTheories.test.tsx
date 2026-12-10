@@ -575,3 +575,21 @@ it('draws the new chart-first candidate without reinterpreting top-down indexes'
     host.remove()
   }
 })
+
+it('does not label an automatically found price skeleton as the main scenario', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  fetchTheories.mockResolvedValue({ ...response, elliott: [{
+    ...response.elliott[0], pattern: '五浪推动', status: '跨小拐点 · 细分待确认',
+    recognition_scope: 'coarse_geometry_only', skipped_pivots: 4, targets: [], active_leg: null,
+  }] })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><ThreeTheories symbol="600000.SH" /></QueryClientProvider>))
+    await act(async () => [...host.querySelectorAll('button')].find(el => el.textContent === '波浪理论')!.click())
+    await vi.waitFor(() => expect(host.textContent).toContain('五浪推动'))
+    expect(host.textContent).not.toContain('主情景 五浪推动')
+    expect(host.textContent).toContain('子浪待确认')
+  } finally { await act(async () => root.unmount()); client.clear(); host.remove() }
+})

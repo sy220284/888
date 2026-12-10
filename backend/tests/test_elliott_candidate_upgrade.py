@@ -178,3 +178,37 @@ def test_ab_prefix_discloses_all_eligible_families_without_promoting_a_tie(b, fa
         assert forecast["selected"]["elliott"] is None
         assert forecast["elliott_selection_status"] == "tied"
         assert "elliott" not in forecast["agreement"]["directions"]
+
+
+def test_completed_coarse_parent_in_automatic_history_without_affecting_selection():
+    # Four local reactions sit inside the parent legs. Their confirmed daily
+    # extrema stay within each leg and do not form adjacent parent nodes.
+    levels = [103, 100, 120, 115, 118, 111, 134, 128, 155, 149, 152, 131, 149, 143, 165, 159]
+    bars = _connected_bars(levels)
+    anchors = [bars[i * 5]["date"] for i in (1, 2, 5, 8, 11, 14)]
+
+    def find(rows):
+        return next((row for row in rows if row["pattern"] == "五浪推动"
+                     and [p["date"] for p in row["points"]] == anchors), None)
+
+    from app.indicators.elliott_top_down import top_down_analysis
+
+    baseline = wave_scenarios(bars, period="day", parent_history=False)
+    screen = wave_scenarios(bars, period="day", selection_only=True, parent_history=True)
+    earlier = wave_scenarios(bars[:71], period="day", parent_history=True)
+    full = wave_scenarios(bars, period="day", parent_history=True)
+    assert find(earlier["recognition"]) is None
+    match = find(full["recognition"])
+    assert match is not None
+    assert match["recognition_scope"] == "coarse_geometry_only"
+    assert match["as_of"] > anchors[-1] and not match["targets"]
+    assert find(baseline["recognition"]) is None
+    assert find(screen["recognition"]) is None
+    assert baseline["recognition"] == full["recognition"][:len(baseline["recognition"])]
+    assert {k: v for k, v in full.items() if k != "recognition"} == {
+        k: v for k, v in baseline.items() if k != "recognition"
+    }
+    counts = {"day": [match], "week": [], "month": []}
+    assert top_down_analysis(counts)["counts"][-1]["candidate_index"] is None
+    invalid = [{**bar, "low": 109.} if i == 30 else bar for i, bar in enumerate(bars)]
+    assert find(wave_scenarios(invalid, period="day", parent_history=True)["recognition"]) is None

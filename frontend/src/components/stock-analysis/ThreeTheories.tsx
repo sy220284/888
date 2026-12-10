@@ -344,7 +344,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
     }
   }, [data, rangeGroup, rangeVariant])
   const wave = rangeWave ?? waves[scenario]
-  const primaryWave = data?.elliott.find(item => item.status !== '仅供复核')
+  const primaryWave = data?.elliott.find(item => item.status !== '仅供复核' && !item.recognition_scope)
   const gann = data?.gann
   const chan = data?.chan
   const currentMovements = data?.overview?.f1_count ?? chan?.f1?.levels[0]?.movements.length ?? 0

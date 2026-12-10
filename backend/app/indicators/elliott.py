@@ -768,7 +768,7 @@ def wave_geometry_seed(bars):
 def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: Sequence[dict] = (),
                    subdivision_budget: int = 60_000, period: str | None = None,
                    selection_only: bool = False, geometry_seed=None, proof_graph_factory=None,
-                   subdivision_graph_factory=None) -> dict:
+                   subdivision_graph_factory=None, parent_history: bool = False) -> dict:
     """Compute the same candidates and votes; defer chart-only enrichment for a scan."""
     from app.indicators.elliott_market_guidelines import (
         market_guidelines,
@@ -948,6 +948,12 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
     active.sort(key=lambda r:(-(r["score"]+r["guidelines"].get("score",0)*.5),r["radius"],r["points"][-1]["date"]))
     if selection_only:
         return {"recognition": historical, "active": active[:24]}
+    if parent_history and period in ("day", "week", "month"):
+        # Separate automatic geometry from the original proof and active
+        # search. It can supplement the historical list, not evict its
+        # candidates, consume their subdivision budget, or vote for a target.
+        from app.indicators.elliott_coarse import completed_parent_history
+        historical.extend(completed_parent_history(bars, period=period, existing=historical))
     unfinished_connectors = sum(
         row["status"] == "subquery_cap"
         for record in candidates for row in record.get("connector_evidence", ())
