@@ -499,3 +499,38 @@ it('shows a review-only wave without marking it as a primary count', async () =>
     expect(host.textContent).toContain('不参与主浪选择')
   } finally { await act(async () => root.unmount()); client.clear(); host.remove() }
 })
+
+
+it('draws the new chart-first candidate without reinterpreting top-down indexes', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  const geometry: TheoryResult['elliott'][number] = {
+    ...response.elliott[0], pattern: '锯齿调整', status: '跨小拐点 · 细分待确认',
+    recognition_scope: 'coarse_geometry_only', skipped_pivots: 4, targets: [], active_leg: null,
+  }
+  const expanded = {
+    ...response, elliott_coarse: [geometry], elliott_history_order: [1, 0],
+    elliott_top_down: {
+      counts: [{ period: 'day', pattern: response.elliott[0].pattern, status: 'test', candidate_index: 0 }],
+      links: [],
+    },
+  }
+  fetchTheories.mockResolvedValue(expanded)
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const button = (name: string) => [...host.querySelectorAll('button')].find(el => el.textContent === name)!
+  const selected = () => host.querySelector('[aria-label="浪型方案"] [aria-pressed="true"]')?.textContent
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><ThreeTheories symbol="600000.SH" /></QueryClientProvider>))
+    await act(async () => button('波浪理论').click())
+    await vi.waitFor(() => expect(selected()).toContain('图表首选 · 子浪待证'))
+    expect(host.textContent).not.toContain('1.618 → 8')
+    await act(async () => button('查看联立候选').click())
+    expect(selected()).toContain('锯齿 C 浪候选')
+    expect(host.textContent).toContain('1.618 → 8')
+  } finally {
+    await act(async () => root.unmount())
+    client.clear()
+    host.remove()
+  }
+})

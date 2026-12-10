@@ -17,6 +17,7 @@ MAX_PIVOTS = 48
 RECENT_ENDS = 6
 PATH_BUDGET = 1800
 DISPLAY_LIMIT = 8
+HISTORY_RESERVE = 8
 RANGE_VARIANTS = 4
 RANGE_LIMIT = 96
 SHAPES = {
@@ -97,7 +98,85 @@ def _bounded_range_keys(ranges, limit):
     return sorted(selected, key=lambda key: (-key[2], key[0], key[1]))
 
 
-def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII):
+def wave_history_identity(row):
+    return row["pattern"], row.get("direction"), tuple(point["date"] for point in row["points"])
+
+
+def rank_wave_history(bars, historical, alternatives):
+    """Presentation order only; never elect a forecast or prove a parent role."""
+    indexes = {bar["date"]: i for i, bar in enumerate(bars)}
+    direct = {"价格结构与直接细分符合", "第五浪直接细分符合"}
+    incomplete = {"仅供复核", "第五浪待细分", "父浪位置待校验", "失败五浪候选"}
+
+    def rank(row):
+        first, last = row["points"][0]["date"], row["points"][-1]["date"]
+        age = len(bars) - 1 - indexes.get(last, -1)
+        if row["status"] in incomplete or row["pattern"] == "失败五浪候选":
+            tier = 2
+        elif row.get("developing") or row["status"] == "形成中":
+            tier = 1
+        else:
+            tier = 0
+        # Let evidence break ties among nearby terminal bars, not allow an
+        # old proof to outrank the most recently completed segment by default.
+        return (tier, age // 4, row["status"] not in direct, age,
+                row.get("recognition_scope") == "coarse_geometry_only",
+                -(row.get("score", 0.) + .5 * (row.get("guidelines", {}).get("score") or 0.)),
+                first, row["pattern"])
+
+    return sorted([*historical, *alternatives], key=rank)
+
+
+def _history_representatives(findings, selected, rank):
+    # Keep one leading path per family, terminal pivot and logarithmic span.
+    # The reserve covers different degrees without undoing the existing
+    # chart shortlist; longer spans have independent slots from short swings.
+    excluded = {key for key, _ in selected}
+    best = {}
+    widest = {}
+    for key, value in findings.items():
+        if key in excluded:
+            continue
+        family, indexes = key
+        span_group = (indexes[-1] - indexes[0]).bit_length()
+        bucket = (family, span_group, indexes[-1])
+        entry = (key, value)
+        end_group = (family, indexes[-1])
+        former = widest.get(end_group)
+        if former is None or (indexes[0], rank(entry)) < (former[0][1][0], rank(former)):
+            widest[end_group] = entry
+        if bucket not in best or rank(entry) < rank(best[bucket]):
+            best[bucket] = entry
+    lengths = sorted({span for _, span, _ in best}, reverse=True)
+    grouped = defaultdict(list)
+    for (family, span, _), entry in sorted(best.items(), key=lambda pair: (-pair[0][2], rank(pair[1]))):
+        grouped[(family, span)].append(entry)
+    pools = [grouped[(family, span)] for span in lengths for family in SHAPES
+             if grouped[(family, span)]]
+    # Prefer representation of each span. If a group still has room after
+    # the first pass, a different terminal pivot can take a later slot.
+    # For each family, devote two terminal slots to the widest usable
+    # interval, then alternate span buckets for the remaining slots.
+    ends = {family: [entry for (kind, _), entry in sorted(widest.items(), key=lambda item: -item[0][1])
+                      if kind == family] for family in SHAPES}
+    out = [entries[i] for i in range(2) for entries in ends.values() if i < len(entries)]
+    chosen = {key for key, _ in out}
+    while pools and len(out) < HISTORY_RESERVE:
+        remaining = []
+        for pool in pools:
+            key, _ = pool[0]
+            if key not in chosen:
+                out.append(pool[0])
+                chosen.add(key)
+            if len(out) == HISTORY_RESERVE:
+                break
+            if len(pool) > 1:
+                remaining.append(pool[1:])
+        pools = remaining
+    return out
+
+
+def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII, history_reserve=False):
     """Keep both legacy adjacent pivots and coarser OHLC-validated hypotheses.
 
     Search complete ordinary impulses and zigzag price skeletons only. Do
@@ -208,14 +287,16 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII)
     fine = {key: item for key, item in findings.items() if not item[3]}
     selected = (shortlist(crossed) + shortlist(fine))[:DISPLAY_LIMIT]
 
-    candidates = []
-    for (kind, _), (path, radii, penalty, skipped) in selected:
-        item = _record(path, SHAPES[kind], bars, radii[0])
+    def candidate(entry):
+        (kind, _), (path, confirm_radii, penalty, skipped) = entry
+        item = _record(path, SHAPES[kind], bars, confirm_radii[0])
         item.update(status="跨小拐点 · 细分待确认" if skipped else "细粒度 · 细分待确认",
                     wave_degree=describe_degree(period),
                     subdivision=[], recognition_scope="coarse_geometry_only",
-                    skipped_pivots=skipped, confirmation_radii=radii, scale_penalty=penalty)
-        candidates.append(item)
+                    skipped_pivots=skipped, confirmation_radii=confirm_radii, scale_penalty=penalty)
+        return item
+
+    candidates = list(map(candidate, selected))
 
     # Compact secondary drill-down for recent terminal pivots. Group by
     # interval so one start's many variants cannot hide another plausible
@@ -234,6 +315,8 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII)
 
     out = {"candidates":candidates,"ranges":compact,"range_limit_reached":len(ranges)>len(range_keys),
            "candidate_count":len(findings),"lanes":runs,"scope":"price_geometry_only"}
+    if history_reserve:
+        out["history_reserve"] = list(map(candidate, _history_representatives(findings, selected, rank)))
     if diagnostic:
         out["paths"] = [(kind, tuple(bars[i]["date"] for i in indices)) for kind,indices in findings]
         out["path_lanes"] = {key: frozenset(item[1]) for key,item in findings.items()}
@@ -241,10 +324,10 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII)
     return out
 
 
-def coarse_wave_stability(bars, *, period=None):
+def coarse_wave_stability(bars, *, period=None, history_reserve=False):
     """Verify a fixed path on neighboring radii, without rediscovering it."""
-    base = coarse_wave_recognition(bars, period=period)
-    visible = base["candidates"]
+    base = coarse_wave_recognition(bars, period=period, history_reserve=history_reserve)
+    visible = [*base["candidates"], *base.get("history_reserve", ())]
     if not visible:
         return base
 

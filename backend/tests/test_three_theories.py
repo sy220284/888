@@ -396,6 +396,8 @@ def test_section_projection_preserves_provenance_and_selected_detail(monkeypatch
     coarse = client.get(path, params={**params, "section": "elliott"}).json()
     assert coarse["elliott_coarse_search"]["scope"] == "price_geometry_only"
     assert coarse["elliott_coarse_ranges"] is not None
+    assert "elliott_history_order" not in data
+    assert sorted(coarse["elliott_history_order"]) == list(range(len(coarse["elliott"]) + len(coarse["elliott_coarse"])))
     all_overlays = client.get(path, params={**params, "wave_coarse": True}).json()
     assert all_overlays["elliott_coarse_ranges"] == coarse["elliott_coarse_ranges"]
     assert all_overlays["forecast"] == data["forecast"]

@@ -101,3 +101,44 @@ def test_fixed_neighbor_geometry_is_not_rejected_by_discovery_window():
     # At radius 3 these four extrema are all confirmed. They form an adjacent
     # path there, which is omitted from the additional-candidate discovery list.
     assert row["radius_stability"]["neighbors"]["3"] == "matched"
+
+
+def test_detail_wave_brings_in_geometry_without_promoting_it_into_forecast():
+    from app.services.three_theories import add_coarse_wave_observation
+
+    bars = candles(P)
+    wanted = tuple(bars[i]["date"] for i in ANCHORS)
+    payload = {"period": "day", "bars": bars, "elliott": [],
+               "forecast": {"selected": {"elliott": None}},
+               "elliott_grammar": {"candidates": []},
+               "provenance": {"input_bars_sha256": "causal"}}
+    value = add_coarse_wave_observation(payload)
+    found = [item for item in (value["elliott_coarse"][i] for i in value["elliott_history_order"])
+             if item["pattern"] == "五浪推动" and tuple(p["date"] for p in item["points"]) == wanted]
+    assert found
+    assert found[0]["recognition_scope"] == "coarse_geometry_only"
+    assert found[0]["targets"] == [] and found[0]["subdivision"] == []
+    assert found[0]["as_of"] > wanted[-1]
+    assert value["forecast"] == payload["forecast"] and value["elliott_grammar"] == payload["elliott_grammar"]
+    assert value["elliott"] == payload["elliott"]
+    truncated = bars[:ANCHORS[-1]+1]
+    earlier = add_coarse_wave_observation({**payload, "bars": truncated,
+                                           "provenance": {"input_bars_sha256": "unconfirmed"}})
+    assert not any(tuple(p["date"] for p in item["points"]) == wanted
+                   for item in earlier["elliott_coarse"])
+
+
+def test_detail_ranking_prefers_current_completed_window_to_old_proof_or_open_count():
+    from app.indicators.elliott_coarse import rank_wave_history
+
+    bars = candles(list(range(1, 61)))
+
+    def item(label, status, a, b, *, developing=False, score=1.):
+        return {"pattern": label, "status": status, "developing": developing, "score": score,
+                "points": [{"date": bars[a]["date"]}, {"date": bars[b]["date"]}]}
+
+    old = item("old", "价格结构与直接细分符合", 2, 21, score=99.)
+    open_leg = item("open", "形成中", 44, 58, developing=True, score=100.)
+    current = item("current", "价格形态候选", 44, 57)
+    review = item("review", "仅供复核", 48, 58, score=101.)
+    assert rank_wave_history(bars, [old, open_leg, review, current], []) == [current, old, open_leg, review]

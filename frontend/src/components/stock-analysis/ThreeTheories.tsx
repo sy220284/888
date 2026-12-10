@@ -220,9 +220,9 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
   })
   const setOptions: typeof setChartOptions = value => { if (!locked) setChartOptions(value) }
   const [extraLayers, setExtraLayers] = useState<Tab[]>([])
-  const [scenario, setScenarioIndex] = useState(0)
+  const [chosenScenario, setScenarioIndex] = useState<number | null>(null)
   const [rangePicker, setRangePicker] = useState<{ key: string; group: number; variant: number | null } | null>(null)
-  const setScenario = (index: number) => { setRangePicker(null); setScenarioIndex(index) }
+  const setScenario = (index: number | null) => { setRangePicker(null); setScenarioIndex(index) }
   const [joint, setJoint] = useState(false)
   const [anchorDraft, setAnchorDraft] = useState('')
   const [side, setSide] = useState<'low' | 'high'>('low')
@@ -243,7 +243,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
     else url.searchParams.delete('as_of')
     window.history.replaceState(window.history.state, '', url)
   }, [active, locked, symbol, tab, options.period, options.price_basis, options.as_of, options.bi_standard])
-  useEffect(() => { setPicked(null) }, [symbol, active, tab, scenario, rangePicker, options.period, options.as_of, options.price_basis, options.minutes, options.session_count, options.anchor, options.bi_standard])
+  useEffect(() => { setPicked(null) }, [symbol, active, tab, chosenScenario, rangePicker, options.period, options.as_of, options.price_basis, options.minutes, options.session_count, options.anchor, options.bi_standard])
   const overlays = active ? [tab, ...extraLayers.filter(layer => layer !== tab)] : []
   const client = useQueryClient()
   const axisCache = useRef<{ symbol: string; window: TheoryRequest; bars: KlineRow[]; digest: string } | null>(null)
@@ -295,7 +295,15 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
   const candidate = data?.forecast?.status === 'available' && data.forecast.selected[tab] || null
   const draftSignature = candidate ? data?.observation_draft_sha256?.[tab] ?? null : null
   const [observationDraft, setObservationDraft] = useState<{signature: string; threshold: string} | null>(null)
-  const waves = data ? [...data.elliott, ...(data.elliott_coarse ?? [])] : []
+  const waves = useMemo(() => data ? [...data.elliott, ...(data.elliott_coarse ?? [])] : [], [data])
+  const reportedOrder = data?.elliott_history_order
+  const ranked = !!reportedOrder && reportedOrder.length === waves.length && new Set(reportedOrder).size === waves.length
+    && reportedOrder.every(index => Number.isInteger(index) && index >= 0 && index < waves.length)
+  const waveOrder = ranked ? reportedOrder : waves.map((_, index) => index)
+  // candidate_index in the top-down proof still addresses the original
+  // Elliott array. Only the default and the order of buttons change.
+  const scenario = chosenScenario != null && waves[chosenScenario]
+    ? chosenScenario : (waveOrder[0] ?? 0)
   const coarseRanges = data?.elliott_coarse_ranges ?? []
   const rangeKey = [symbol, data?.period, data?.cutoff, options.price_basis, data?.provenance?.input_bars_sha256].join(':')
   const activeRange = rangePicker?.key === rangeKey ? rangePicker : null
@@ -328,7 +336,6 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
   const gannAnchor = data?.overview?.gann_anchor ?? gann?.anchor
   const chart = useMemo(() => {
     const data = drawData
-    const waves = data ? [...data.elliott, ...(data.elliott_coarse ?? [])] : []
     const wave = rangeWave ?? waves[scenario]
     const gann = data?.gann
     const intraday = data?.period === 'minute'
@@ -441,7 +448,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
       .sort((a, b) => String(a.time).localeCompare(String(b.time)))
     const bands = drawings.filter(drawing => drawing.points.every(point => times.has(point.time)))
     return { series: lines, markers: plottedMarkers, drawings: bands.length ? [bands] : undefined }
-  }, [drawData, extraLayers, tab, scenario, rangeWave])
+  }, [drawData, extraLayers, tab, scenario, rangeWave, waves])
 
   const liveDaily = options.period === 'day' && !options.as_of && (options.price_basis ?? 'raw') === 'qfq' && !locked
   // Same-price-scale ordinary candles can stay visible during the first request,
@@ -465,7 +472,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
 
   function changeWindow(period: TheoryPeriod, asOf: string) {
     if (locked) return
-    setScenario(0)
+    setScenario(null)
     setAnchorDraft('')
     setAnchorPicking(false)
     setOptions(current => ({ period, as_of: asOf || undefined, bi_standard: current.bi_standard, price_basis: current.price_basis, verify_intraday: current.verify_intraday, minutes: current.minutes, session_count: current.session_count }))
@@ -720,8 +727,8 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
               {Object.entries(periods).map(([value, name]) => <option key={value} value={value}>{name}</option>)}
             </select>
           </label>
-          {options.period === "minute" && <><label className={labelClass}>分钟周期<select className={inputClass} value={options.minutes ?? 5} onChange={e => {setScenario(0); setOptions(old => ({...old, minutes:Number(e.target.value) as 1 | 5 | 15 | 30 | 60}));}}>{[1,5,15,30,60].map(n => <option key={n} value={n}>{n}分钟</option>)}</select></label><label className={labelClass}>回看交易日<select className={inputClass} value={options.session_count ?? 10} onChange={e => {setScenario(0); setOptions(old => ({...old, session_count:Number(e.target.value)}));}}>{[1,5,10,20].map(n => <option key={n} value={n}>{n}日</option>)}</select></label></>}
-          <label className={labelClass}>价格口径<select disabled={locked} className={inputClass} value={options.price_basis ?? "raw"} onChange={e => {setScenario(0); setOptions(old => ({...old, price_basis:e.target.value as "raw" | "qfq" | "hfq", anchor:undefined, anchor_side:undefined, price_per_bar:undefined}));}}><option value="raw">不复权</option><option value="qfq">前复权</option><option value="hfq">后复权</option></select></label>
+          {options.period === "minute" && <><label className={labelClass}>分钟周期<select className={inputClass} value={options.minutes ?? 5} onChange={e => {setScenario(null); setOptions(old => ({...old, minutes:Number(e.target.value) as 1 | 5 | 15 | 30 | 60}));}}>{[1,5,15,30,60].map(n => <option key={n} value={n}>{n}分钟</option>)}</select></label><label className={labelClass}>回看交易日<select className={inputClass} value={options.session_count ?? 10} onChange={e => {setScenario(null); setOptions(old => ({...old, session_count:Number(e.target.value)}));}}>{[1,5,10,20].map(n => <option key={n} value={n}>{n}日</option>)}</select></label></>}
+          <label className={labelClass}>价格口径<select disabled={locked} className={inputClass} value={options.price_basis ?? "raw"} onChange={e => {setScenario(null); setOptions(old => ({...old, price_basis:e.target.value as "raw" | "qfq" | "hfq", anchor:undefined, anchor_side:undefined, price_per_bar:undefined}));}}><option value="raw">不复权</option><option value="qfq">前复权</option><option value="hfq">后复权</option></select></label>
           <label className={labelClass}>回放日期
             <input disabled={locked} className={inputClass} type="date" value={options.as_of ?? ''} onChange={e => changeWindow(options.period, e.target.value)} />
           </label>
@@ -1100,14 +1107,18 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
             </details>}
             {wave ? <>
               <div className="flex flex-wrap gap-2" aria-label="浪型方案">
-                {waves.map((item, i) => <button key={i} type="button" aria-pressed={!rangeWave && i === scenario} onClick={() => setScenario(i)}
-                  className={`space-y-0.5 rounded-md border p-2.5 text-left text-xs ${!rangeWave && i === scenario ? 'border-violet-400/60 bg-violet-400/10' : 'border-border/60 text-muted'}`}>
-                  <span className="block font-medium text-foreground">{item.status === '仅供复核' ? '复核候选' : item.recognition_scope ? (item.skipped_pivots ? '跨小拐点备选' : '细粒度备选') : i === 0 ? '排序首选' : `备选 ${i}`}</span>
-                  <span className="block">{item.pattern}</span>
-                  <span className="block">{directionName(item.direction)} · {item.status}{item.guidelines?.score != null ? ` · 排序分 ${(item.guidelines.score * 100).toFixed(1)}（非概率）` : ''}</span>
-                </button>)}
+                {waveOrder.map((index, rank) => {
+                  const item = waves[index]
+                  const selected = !rangeWave && index === scenario
+                  return <button key={index} type="button" aria-pressed={selected} onClick={() => setScenario(index)}
+                    className={`space-y-0.5 rounded-md border p-2.5 text-left text-xs ${selected ? 'border-violet-400/60 bg-violet-400/10' : 'border-border/60 text-muted'}`}>
+                    <span className="block font-medium text-foreground">{item.status === '仅供复核' ? '复核候选' : item.recognition_scope ? (ranked && rank === 0 ? '图表首选 · 子浪待证' : item.skipped_pivots ? '跨小拐点备选' : '细粒度备选') : rank === 0 ? '图表首选' : `备选 ${rank}`}</span>
+                    <span className="block">{item.pattern}</span>
+                    <span className="block">{directionName(item.direction)} · {item.status}{item.guidelines?.score != null ? ` · 排序分 ${(item.guidelines.score * 100).toFixed(1)}（非概率）` : ''}</span>
+                  </button>
+                })}
               </div>
-              <p className="text-xs text-muted">{wave.status === '仅供复核' ? '仅展示价格形态，不参与主浪选择或目标推演。' : wave.recognition_scope ? (wave.skipped_pivots ? `已核对跨过的 ${wave.skipped_pivots} 个小拐点及其间 K 线，只画形态，子浪待确认。` : "已核对相邻确认拐点及其间 K 线，只画形态，子浪待确认。") : "排序首选紫色实线，备选情景灰色虚线同图对照；组内治理见证据页。"}</p>
+              <p className="text-xs text-muted">{wave.status === '仅供复核' ? '仅展示价格形态，不参与主浪选择或目标推演。' : wave.recognition_scope ? (wave.skipped_pivots ? `已核对跨过的 ${wave.skipped_pivots} 个小拐点及其间 K 线，只画形态，子浪待确认。` : "已核对相邻确认拐点及其间 K 线，只画形态，子浪待确认。") : "图表首选按本周期近期完成结构排序，不是预测结论；其他情景以虚线对照。"}</p>
               {wave.discovery_basis === 'nested_counter_swing' && <p className="text-xs text-muted">跨过一对内部拐点；已核对区间全部高低价，子浪证据另列。</p>}
               {wave.radius_stability && <p className="text-xs text-muted">相邻拐点尺度 · {
                 wave.radius_stability.status==='stable'?'端点一致':

@@ -17,7 +17,7 @@ from app.indicators.chan_expansion import center_expansions, quasi_third_points
 from app.indicators.chan_f1 import analyze_f1
 from app.indicators.chan_strokes import BiStandard, analyze_chan_profile, chan_pen_tail
 from app.indicators.elliott import confirmed_pivots, wave_geometry_seed, wave_scenarios
-from app.indicators.elliott_coarse import coarse_wave_stability
+from app.indicators.elliott_coarse import coarse_wave_stability, rank_wave_history, wave_history_identity
 from app.indicators.elliott_cross_period import reconcile_candidates, reconcile_month_through_weeks
 from app.indicators.elliott_grammar import parse_wave_grammar
 from app.indicators.elliott_top_down import top_down_analysis
@@ -1130,16 +1130,25 @@ def add_coarse_wave_observation(payload):
     if not bars or period == "minute":
         return payload
     with theory_scope():
-        coarse = _shared_chart(bars, "wave_coarse", lambda: coarse_wave_stability(bars, period=period),
+        coarse = _shared_chart(bars, "wave_coarse_ranked",
+                               lambda: coarse_wave_stability(bars, period=period, history_reserve=True),
                                period, chart_digest=payload["provenance"]["input_bars_sha256"])
-    def identity(row):
-        return row["pattern"], tuple(point["date"] for point in row["points"])
-
-    adjacent = {identity(row) for row in payload["elliott"]}
-    added = [row for row in coarse["candidates"] if identity(row) not in adjacent]
+    original = payload["elliott"]
+    seen = set(map(wave_history_identity, original))
+    added = []
+    for row in (*coarse["candidates"], *coarse["history_reserve"]):
+        key = wave_history_identity(row)
+        if key not in seen:
+            added.append(row)
+            seen.add(key)
+    rows = [*original, *added]
+    positions = {id(row): number for number, row in enumerate(rows)}
+    ordered = rank_wave_history(bars, original, added)
     return {**payload, **deepcopy({
         "elliott_coarse": added, "elliott_coarse_ranges": coarse["ranges"],
-        "elliott_coarse_search": {k:v for k,v in coarse.items() if k not in ("candidates","ranges")}
+        # Ordering is a permutation of the existing arrays, not duplicate trees.
+        "elliott_history_order": [positions[id(row)] for row in ordered],
+        "elliott_coarse_search": {k:v for k,v in coarse.items() if k not in ("candidates","ranges","history_reserve")}
                                  | {"displayed":len(added)},
     })}
 

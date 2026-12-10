@@ -576,6 +576,7 @@ export interface TheoryResult {
   elliott_fib_time_windows?: { anchor_date: string | null; basis: string; windows: { offset_bars: number; date: string | null; status: 'within_data' | 'beyond_data' }[] } | null
   elliott_projection_coverage?: { groups:number; structural_candidates:number; projectable:number; comparable_groups:number } | null
   elliott_coarse?: TheoryResult["elliott"] | null
+  elliott_history_order?: number[] | null
   elliott_coarse_ranges?: { family: "I" | "Z"; start: number; end: number; paths: { up: boolean; at: [number, number][]; skipped: number }[] }[] | null
   elliott_coarse_search?: { candidate_count: number; displayed: number; scope: string; lanes: { radius: number; pivots: number; examined: number; pivot_window_limited: boolean; exhausted: boolean }[] } | null
   elliott: {
