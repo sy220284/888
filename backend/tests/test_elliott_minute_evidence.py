@@ -94,3 +94,25 @@ def test_recorded_opening_print_and_float32_need_explicit_provenance():
     broken = [{**rows[0], "high": value+.01}, *rows[1:]]
     assert not check_minute_window(broken, daily, [day], **opts, source_float32=True,
                                    allow_opening_print=True)[1]
+
+
+def test_real_parser_proves_same_child_under_two_synthetic_tied_starts():
+    days, rows, _ = inputs()
+    turns = [(0, 110), (60, 130), (92, 103), (115, 115), (163, 85), (239, 110)]
+    values = []
+    for (left, a), (right, b) in pairwise(turns):
+        values.extend(round(a+(b-a)*i/(right-left), 2) for i in range(right-left))
+    values.append(turns[-1][1])
+    candles = [{**row, "open": v, "high": 130.0 if i == 61 else v, "low": v, "close": v}
+               for i, (row, v) in enumerate(zip(rows, values, strict=True))]
+    daily = []
+    for day in days:
+        batch = [r for r in candles if r["datetime"].date() == day]
+        daily.append({"date": day, "open": batch[0]["open"], "close": batch[-1]["close"],
+                      "high": max(r["high"] for r in batch), "low": min(r["low"] for r in batch)})
+    result = inspect_minute_child(candles, daily, days, "I.2", days[1], "high", days[3],
+                                 minutes=5, tick=".01", as_of=rows[-1]["datetime"], compare_ties=True)
+    assert result["status"] == "ambiguous_intraday_endpoint"
+    proof = result["boundary_sensitivity"]
+    assert proof["status"] == "invariant_child_geometry" and proof["invariant_family"] == "Z"
+    assert proof["pairs_total"] == 2 and not proof["unique_time"]

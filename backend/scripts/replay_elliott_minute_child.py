@@ -42,6 +42,8 @@ def main():
     parser.add_argument("--allow-single-print-auction", action="store_true")
     parser.add_argument("--allow-opening-print", action="store_true")
     parser.add_argument("--source-float32", action="store_true")
+    parser.add_argument("--compare-ties", action="store_true",
+                        help="compare all bounded equal-price endpoints; never elect a unique timestamp")
     parser.add_argument("--source-reference", help="source ID or pinned content URL; never used to fetch data")
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9]{6}\.(SH|SZ)", args.symbol):
@@ -60,7 +62,8 @@ def main():
     result = inspect_minute_child(read_minute_csv(args.minute_csv, args.symbol), daily, days, args.role,
                                   args.first, args.first_side, args.last, minutes=args.minutes, tick=args.tick,
                                   as_of=args.as_of, allow_closing_auction=args.allow_single_print_auction,
-                                  allow_opening_print=args.allow_opening_print, source_float32=args.source_float32)
+                                  allow_opening_print=args.allow_opening_print, source_float32=args.source_float32,
+                                  compare_ties=args.compare_ties)
     record = {"symbol": args.symbol, "daily_archive_sha256": ARCHIVE_SHA, "minute_input_sha256": minute_sha,
               "price_basis": "raw", "timestamps": "bar_end", "source_reference": args.source_reference, **result}
     args.output.write_text(json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False) + "\n")

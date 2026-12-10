@@ -7,6 +7,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from app.indicators.elliott import endpoint_pivot_query, pivot_events
 from app.indicators.elliott_grammar import child_templates, parse_wave_grammar
+from app.indicators.elliott_minute_ties import compare_tied_child
 from app.services.theory_minute import OHLC, local_stamp, session_minutes
 
 
@@ -110,7 +111,7 @@ def check_minute_window(rows, daily, sessions, *, minutes, tick, as_of, allow_cl
 
 def inspect_minute_child(rows, daily, sessions, role, first, side, last, *, minutes, tick,
                          as_of, budget=18000, pivot_limit=45, allow_closing_auction=False,
-                         allow_opening_print=False, source_float32=False):
+                         allow_opening_print=False, source_float32=False, compare_ties=False):
     """Check one supported child role against unique, confirmed minute extrema."""
     parent, label = role.split(".")
     labels = {"I": "12345", "Z": "ABC"}.get(parent, "")
@@ -132,8 +133,12 @@ def inspect_minute_child(rows, daily, sessions, role, first, side, last, *, minu
         price = (max if field == "high" else min)(r[field] for r in group)
         matches = [r["date"] for r in group if r[field] == price]
         if len(matches) != 1:
-            return {**base, "status": "ambiguous_intraday_endpoint", "endpoint_date": day.isoformat(),
-                    "candidate_times": matches}
+            report = {**base, "status": "ambiguous_intraday_endpoint", "endpoint_date": day.isoformat(),
+                      "candidate_times": matches}
+            if compare_ties:
+                report["boundary_sensitivity"] = compare_tied_child(
+                    chart, first, side, last, families, minutes=minutes, budget=budget, pivot_limit=pivot_limit)
+            return report
         ends.append({"date": matches[0], "price": price})
     events = tuple(pivot_events(chart, 1))
     confirmed = {(chart[p.index]["date"], p.price) for p in events}
