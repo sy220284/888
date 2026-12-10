@@ -214,3 +214,21 @@ PYTHONPATH="$PWD" uv run --frozen python scripts/replay_manual_theory_cases.py \
 `--quote-tick` 只附加原始行情端点证据，必须由使用者确认所评股票的报价单位。诊断要求左右两侧已知、同一报价档且两侧不穿越，并检查档案交易日连续性。当时点还没看见右侧 K 线，不能报告已形成平顶。它不替换推荐日期、不改变冻结行情摘要或任何命中判定。
 
 平安银行 2015-06-08 和 06-09 的未复权高点按 0.01 元报价均为 17.45，6 月 10 日时才有右侧证据；现用前复权的全精度最高日却是 6 月 8 日。公司[半年报](https://static.cninfo.com.cn/finalpage/2015-08-14/1201433989.PDF#page=55)记录的是 4 月 13 日年度除权，[发行公告](https://static.cninfo.com.cn/finalpage/2015-05-20/1201036098.PDF)记录新增限售股 5 月 21 日上市。两份公告不证明 6 月事件表已穷尽；在有独立行情与完整公司行动证据前，保持两日歧义和旧口径漏判，不强行给 6 月 9 日过关。原自动主浪仍 0/48，自动父浪几何 8/48，指定区间 30/48。
+
+## 分离的长浪端点盲测
+
+`scripts/elliott_holdout.py` 从固定归档按证券代码摘要与预先定义的季度截面抽取日线；每个证券仅出现一次，排除已用于上述冻结人工/AI 样例的证券。默认沪、深、京各 60 张，每张保留截止日及此前共 252 根已闭合日 K 线。直接盲标 30 根及以上的普通五浪推动或锯齿调整。题包只含行情、匿名编号与摘要；证券对照单独保存，不给标注者看。这里的覆盖数是可标注图数，不是正例数。原 48 截面冻结验收保持独立。
+
+```bash
+PYTHONPATH="$PWD" uv run --frozen python scripts/elliott_holdout.py build \
+  --archive "$ARCHIVE" --data "$QLIB_BIN" --pack holdout.json \
+  --mapping identity-map.json --template review-template.json
+PYTHONPATH="$PWD" uv run --frozen python scripts/elliott_holdout.py score \
+  --pack holdout.json --first first.json --second second.json --output holdout-score.json
+```
+
+两位评审各独立填同一摘要：每案填 `state` 与 `evidence`；`confirmed` 另填 `family`（`I`/`Z`）、`direction`（`up`/`down`）、`endpoints`（按原图日期递增，包含起点）。`absent` 是未见本题口径的完成形态，`uncertain` 单独计数。任何端点、方向或状态分歧均需第三人通过 `--decisions` 逐案裁定。摘要与评审记录留痕，但不宣称工具能验证现实中评审互不接触。不提交题包原行情、不替人填标注。
+
+评分分别给出原自动首位/列表精确命中、自动几何备选精确命中及明确反例中错误发出候选次数。正例少于 90 或明确反例少于 45，标记样本不足；达到样本数也不等于发布验收，硬规则、因果确认与原冻结主识别门仍独立检验。四个合成控制对真实引擎执行上/下镜像五浪和锯齿，合成命中不计入市场盲标分数。
+
+另核对[腾讯未复权日线](https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sz000001,day,2015-06-05,2015-06-11,20,)和[腾讯前复权日线](https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sz000001,day,2015-06-05,2015-06-11,20,qfq)。平安银行 2015-06-08/09 每种报价口径内高点分别均为 17.450、10.892；后复权返回两日均 2205.067。两份数据供应链是否独立未核实；这份交叉核对支持两日歧义，不能用来替换冻结归档或单独指定 9 日。实验中按直接子浪证据重排三种方式均不能找回茅台，部分还压掉宁德末截面，因此未改生产排序。
