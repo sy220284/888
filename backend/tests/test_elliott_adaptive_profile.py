@@ -53,3 +53,10 @@ def test_invalid_ohlc_stays_out_of_the_shadow_queue():
         jobs, report = discovery_queue(chart, mode)
         assert jobs == []
         assert report["reason"] == "invalid_ohlc"
+
+
+def test_unreported_or_nonfinite_volume_does_not_pass_liquidity_check():
+    bars = candles()
+    for row in bars[-20:]:
+        row["volume"] = float("nan")
+    assert adaptive_profile(bars)["reason"] == "unverified_volume"

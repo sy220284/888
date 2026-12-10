@@ -2,11 +2,14 @@
 
 import argparse
 import json
+import tarfile
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
+from hashlib import file_digest
 from pathlib import Path
 
 from app.indicators.elliott import endpoint_pivot_query, pivot_events
-from app.indicators.elliott_adaptive import MODES, ROOT_FAMILIES, discovery_queue
+from app.indicators.elliott_adaptive import MODES, ROOT_FAMILIES, adaptive_profile, discovery_queue
 from app.indicators.elliott_coarse import SHAPES, completed_parent_history
 from app.indicators.elliott_grammar import parse_wave_grammar
 from app.indicators.elliott_parent_proof import root_visit_status
@@ -27,7 +30,7 @@ def _ordinary_trees(rows):
 def _search(bars, jobs, budget, events, *, sparse):
     if budget < len(jobs):
         raise ValueError("budget must permit at least one visit per queued job")
-    query = endpoint_pivot_query(bars, events)
+    query = endpoint_pivot_query(bars, events) if jobs else {}
     meter = dict(sparse_partitions=True, prune_infeasible_partitions=True) if sparse else {}
     spent = 0
     checked, kept = [], {}
@@ -44,7 +47,39 @@ def _search(bars, jobs, budget, events, *, sparse):
             "spent": spent, "checked": checked, "recursive": [kept[key] for key in sorted(kept)]}
 
 
-def chart_report(bars, period, *, budget, max_jobs=48):
+def chart_coverage(bars, sessions):
+    if not bars or sessions is None:
+        return {"status": "unverified_coverage"}
+    dates = {row["date"] for row in bars}
+    window = set(sessions[bisect_left(sessions, min(dates)):bisect_right(sessions, max(dates))])
+    if dates - window:
+        return {"status": "date_not_in_calendar"}
+    if missing := window - dates:
+        return {"status": "missing_sessions", "missing_sessions": len(missing)}
+    return {"status": "verified"}
+
+
+def archive_sessions(path, expected_digest):
+    with path.open("rb") as fd:
+        if file_digest(fd, "sha256").hexdigest() != expected_digest:
+            raise ValueError("archive digest does not match the frozen pack")
+    with tarfile.open(path, "r|gz") as data:
+        for member in data:
+            if member.name == "qlib_bin/calendars/day.txt" and member.isfile() and member.size < 1_000_000:
+                with data.extractfile(member) as fd:
+                    sessions = tuple(fd.read().decode("ascii").splitlines())
+                if sessions and sessions == tuple(sorted(set(sessions))):
+                    return sessions
+                break
+    raise ValueError("archive has no valid daily trading calendar")
+
+
+def chart_report(bars, period, *, budget, max_jobs=48, coverage_verified=False):
+    profile = adaptive_profile(bars, coverage_verified=coverage_verified)
+    if profile.get("reason") in ("invalid_ohlc", "invalid_dates", "unverified_coverage"):
+        return {"profile": profile, "baseline_recursive": [], "coarse_candidates": [],
+                "coarse_anchors": _search(bars, [], budget, (), sparse=False),
+                "shadow": {mode: _search(bars, [], budget, (), sparse=True) for mode in MODES}}
     events = tuple(pivot_events(bars, 1))
     anchored = defaultdict(list)
     baseline = parse_wave_grammar(bars, budget=budget)
@@ -68,7 +103,7 @@ def chart_report(bars, period, *, budget, max_jobs=48):
     return report
 
 
-def run(pack, mapping, per_exchange, *, budget, max_jobs):
+def run(pack, mapping, per_exchange, *, budget, max_jobs, sessions=None):
     cases = _cases(pack)
     digest = pack_digest(pack)
     if (mapping["pack_sha256"] != digest or set(mapping["identity_mapping"]) != set(cases)
@@ -83,11 +118,15 @@ def run(pack, mapping, per_exchange, *, budget, max_jobs):
     for exchange, group in exchanges.items():
         for cid in group:
             case = cases[cid]
-            row = chart_report(case["bars"],case["period"],budget=budget,max_jobs=max_jobs)
-            rows.append({"case_id": cid,"exchange": exchange,"as_of": case["bars"][-1]["date"],**row})
+            coverage = chart_coverage(case["bars"], sessions)
+            row = chart_report(case["bars"],case["period"],budget=budget,max_jobs=max_jobs,
+                               coverage_verified=coverage["status"] == "verified")
+            rows.append({"case_id": cid,"exchange": exchange,"as_of": case["bars"][-1]["date"],
+                         "coverage": coverage, **row})
 
     def summarize(rows):
-        result = {"charts":len(rows),"profile_status":Counter(r["profile"]["status"] for r in rows),
+        result = {"charts":len(rows),"coverage":Counter(r["coverage"]["status"] for r in rows),
+                  "profile_status":Counter(r["profile"]["status"] for r in rows),
                   "fallback":Counter(r["profile"]["reason"] for r in rows if "reason" in r["profile"]),
                   "coarse_candidates":sum(len(r["coarse_candidates"]) for r in rows),
                   "coarse_anchors":sum(r["coarse_anchors"]["jobs"] for r in rows),
@@ -115,12 +154,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("pack","mapping","output"):
         parser.add_argument("--"+key,required=True,type=Path)
+    parser.add_argument("--archive", type=Path,
+                        help="pinned pack archive; without its calendar, all charts are unverified")
     parser.add_argument("--per-exchange",type=int,default=8)
     parser.add_argument("--budget",type=int,default=18_000)
     parser.add_argument("--max-jobs",type=int,default=48)
     args = parser.parse_args()
-    report = run(json.loads(args.pack.read_text()),json.loads(args.mapping.read_text()),args.per_exchange,
-                 budget=args.budget,max_jobs=args.max_jobs)
+    pack = json.loads(args.pack.read_text())
+    sessions = archive_sessions(args.archive, pack["archive_sha256"]) if args.archive else None
+    report = run(pack,json.loads(args.mapping.read_text()),args.per_exchange,
+                 budget=args.budget,max_jobs=args.max_jobs,sessions=sessions)
     args.output.write_text(json.dumps(report,ensure_ascii=False,sort_keys=True,allow_nan=False)+"\n")
     print(json.dumps(report["summary"]["all"],ensure_ascii=False))
 

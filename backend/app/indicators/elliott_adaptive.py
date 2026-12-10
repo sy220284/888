@@ -1,5 +1,6 @@
 """Causal, opt-in research profile for parent-wave discovery, never a hard rule."""
 
+from datetime import date
 from itertools import pairwise, product
 from math import isfinite, log, sqrt
 from statistics import median
@@ -14,25 +15,46 @@ MODES = ("fixed", "volatility", "volatility_elasticity")
 SHORT, LONG = 20, 80
 
 
+def chart_input_error(bars):
+    try:
+        dates = [date.fromisoformat(b["date"]) for b in bars]
+    except (KeyError, TypeError, ValueError):
+        return "invalid_dates"
+    if any(a >= b for a,b in pairwise(dates)):
+        return "invalid_dates"
+    try:
+        for bar in bars:
+            o, h, lo, c = (bar[k] for k in ("open", "high", "low", "close"))
+            if not all(isfinite(p) and p > 0 for p in (o, h, lo, c)) or not lo <= min(o,c) <= max(o,c) <= h:
+                return "invalid_ohlc"
+    except (KeyError, TypeError, ValueError):
+        return "invalid_ohlc"
+    return None
+
+
 def adaptive_profile(bars, *, coverage_verified=True):
     """Measure completed bars only; never guess the cause of a data break."""
-    receipt = {"known_from": bars[-1]["date"] if bars else None}
+    receipt = {"known_from": bars[-1].get("date") if bars else None}
 
     def fallback(reason):
         return {**receipt, "status": "fixed_fallback", "reason": reason}
 
+    invalid = chart_input_error(bars)
+    if invalid is not None:
+        return fallback(invalid)
     if not coverage_verified:
         return fallback("unverified_coverage")
     if len(bars) <= LONG:
         return fallback("insufficient_history")
     tail = bars[-LONG-1:]
     values = [[bar[name] for name in ("open", "high", "low", "close")] for bar in tail]
-    if not all(all(isfinite(x) and x > 0 for x in v) and v[2] <= min(v[0], v[3]) <= max(v[0], v[3]) <= v[1]
-               for v in values):
-        return fallback("invalid_ohlc")
     latest = tail[-SHORT:]
+    volumes = [b.get("volume") for b in latest]
+    reported = [v for v in volumes if isinstance(v, (float, int)) and isfinite(v) and v >= 0]
+    if len(reported) < SHORT * 4 // 5:
+        return fallback("unverified_volume")
     if (sum(b["high"] == b["low"] for b in latest) >= SHORT // 5
-            or sum(b.get("volume") is not None and b["volume"] <= 0 for b in latest) >= SHORT // 5):
+            or sum(v == 0 for v in reported) >= SHORT // 5):
         return fallback("sparse_trading")
 
     ranges = [max(hi-lo, abs(hi-prev), abs(lo-prev))/prev for (_, _, _, prev), (_, hi, lo, _) in pairwise(values)]
@@ -64,7 +86,7 @@ def discovery_queue(bars, mode, *, coverage_verified=True, pivot_limit=45, max_j
     if mode not in MODES or pivot_limit < 4 or max_jobs < 1:
         raise ValueError("invalid discovery queue configuration")
     profile = adaptive_profile(bars, coverage_verified=coverage_verified)
-    if profile.get("reason") == "invalid_ohlc":
+    if profile.get("reason") in ("invalid_ohlc", "invalid_dates"):
         return [], profile
     pivots = confirmed_pivots(bars, 1)[-pivot_limit:]
     queue = []
