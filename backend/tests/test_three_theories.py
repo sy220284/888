@@ -410,6 +410,19 @@ def test_section_projection_preserves_provenance_and_selected_detail(monkeypatch
     assert not revised.get("chart_reused") and revised["bars"] == data["bars"]
     assert client.get(path, params={**params, "chart_sha256": "invalid"}).status_code == 422
 
+    interval = {**params, "section": "elliott", "detail_only": True, "chart_sha256": proof,
+                "wave_start": data["bars"][0]["date"], "wave_end": data["bars"][-1]["date"], "wave_family": "I"}
+    checked = client.get(path, params=interval)
+    assert checked.status_code == 200, checked.text
+    scoped = checked.json()
+    assert set(scoped) == {"chart_sha256", "interval"}
+    assert scoped["chart_sha256"] == proof
+    assert scoped["interval"]["status"] == "no_match"
+    assert not scoped["interval"]["paths"]
+    assert client.get(path, params={**interval, "chart_sha256": "0"*64}).status_code == 409
+    assert client.get(path, params={**interval, "section": "chan"}).status_code == 422
+    assert client.get(path, params={**interval, "wave_end": interval["wave_start"]}).status_code == 422
+
 
 @pytest.mark.parametrize("section", ["chan", "elliott", "gann"])
 def test_focused_analysis_only_runs_the_requested_theory(monkeypatch, section):

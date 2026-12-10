@@ -20,6 +20,8 @@ DISPLAY_LIMIT = 8
 HISTORY_RESERVE = 8
 RANGE_VARIANTS = 4
 RANGE_LIMIT = 96
+INTERVAL_PIVOT_LIMIT = 192
+INTERVAL_PATH_LIMIT = 32
 SHAPES = {
     "I": Shape("五浪推动", ("0", "1", "2", "3", "4", "5")),
     "Z": Shape("锯齿调整", ("0", "A", "B", "C")),
@@ -176,20 +178,48 @@ def _history_representatives(findings, selected, rank):
     return out
 
 
-def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII, history_reserve=False):
+def coarse_wave_interval(bars, family, start, end):
+    """Inspect one supplied interval; estimate neither its degree nor direction of the next move."""
+    if family not in SHAPES or start >= end:
+        raise ValueError("波浪区间须指定浪型且起点早于终点")
+    indexes = {bar["date"]: i for i, bar in enumerate(bars)}
+    if start not in indexes or end not in indexes:
+        return {"status": "outside_chart", "paths": [], "scope": "price_geometry_only"}
+    return coarse_wave_recognition(bars, _interval=(family, indexes[start], indexes[end]))
+
+
+def _compact_path(path, skipped):
+    return {"up": not path[0].high, "at": [(p.index, p.confirmed_at) for p in path], "skipped": skipped}
+
+
+def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII, history_reserve=False,
+                            _interval=None):
     """Keep both legacy adjacent pivots and coarser OHLC-validated hypotheses.
 
     Search complete ordinary impulses and zigzag price skeletons only. Do
     not claim the children, predict the next move, or edit legacy voting.
     """
-    lengths = ((6, "I"), (4, "Z"))
+    lengths = ((6, "I"), (4, "Z")) if _interval is None else ((len(SHAPES[_interval[0]].labels), _interval[0]),)
     axis = price_axis(bars)
     findings = {}
     runs = []
     lane_limits = {}
+    pending = False
     for radius in radii:
         events = list(pivot_events(bars, radius))
-        pivots = events[-MAX_PIVOTS:]
+        if _interval is None:
+            pivots = events[-MAX_PIVOTS:]
+        else:
+            _, start, end = _interval
+            pivots = [p for p in events if start <= p.index <= end]
+            if not pivots or pivots[0].index != start:
+                continue
+            if pivots[-1].index != end:
+                pending |= end + radius >= len(bars)
+                continue
+            if len(pivots) > INTERVAL_PIVOT_LIMIT:
+                runs.append({"radius": radius, "pivot_window_limited": True, "exhausted": False, "examined": 0})
+                continue
         pred = _legs(pivots, axis)
         count = 0
         exhausted = False
@@ -198,7 +228,10 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII,
 
         @lru_cache(None)
         def reach(index):
-            return 1 + max((reach(i) for i in pred[index]), default=0)
+            predecessors = pred[index]
+            if _interval is None or index == 0:
+                return 1 + max((reach(i) for i in predecessors), default=0)
+            return max((n + 1 for i in predecessors if (n := reach(i))), default=0)
 
         def visit(reverse, length, kind):
             nonlocal count, exhausted
@@ -216,12 +249,14 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII,
                             return
                 return
             indices = reverse[::-1]
+            if _interval is not None and indices[0] != 0:
+                return
             # The ordinary adjacent recognizer runs radii 2/4/8/16 only.
             # Radius 1 is an independent fine-scale geometry lane: excluding
             # its adjacent paths creates a real coverage hole (notably for
             # short monthly histories) even with every pivot confirmed.
             # The same exact OHLC envelope/hard-rule gate still applies.
-            if radius != 1 and all(b - a == 1 for a, b in pairwise(indices)):
+            if _interval is None and radius != 1 and all(b - a == 1 for a, b in pairwise(indices)):
                 return
             path = [pivots[i] for i in indices]
             prices = [p.price for p in path]
@@ -240,9 +275,11 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII,
 
         # Each family has a hard independent ceiling. Within that ceiling,
         # reserve a slice for each recent end to avoid concentrating on one.
-        quota = PATH_BUDGET // len(lengths) // RECENT_ENDS
+        quota = PATH_BUDGET // len(lengths) // RECENT_ENDS if _interval is None else PATH_BUDGET
+        ends = (range(len(pivots) - 1, max(-1, len(pivots) - RECENT_ENDS - 1), -1)
+                if _interval is None else (len(pivots) - 1,))
         for length, kind in lengths:
-            for end in range(len(pivots) - 1, max(-1, len(pivots) - RECENT_ENDS - 1), -1):
+            for end in ends:
                 if reach(end) >= length:
                     ceiling = count + quota
                     exhausted = False
@@ -250,7 +287,7 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII,
                     truncated |= exhausted
         lane_limits[radius] = (pivots[0].index, pivots[-RECENT_ENDS:][0].index) if pivots else None
         runs.append({"radius":radius,"pivots":len(pivots),"examined":count,
-                     "pivot_window_limited":len(events)>MAX_PIVOTS,"exhausted":truncated})
+                     "pivot_window_limited":_interval is None and len(events)>MAX_PIVOTS,"exhausted":truncated})
 
     # Keep the cross-pivot shortlist independent of the new adjacent
     # fine-scale lane. Otherwise extra radius-one endpoints can displace
@@ -258,6 +295,25 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII,
     def rank(pair):
         (family, indexes), (_, radii, penalty, _) = pair
         return (penalty, -len(radii), -(indexes[-1] - indexes[0]), family, indexes)
+
+    if _interval is not None:
+        family, start, end = _interval
+        limited = any(row["pivot_window_limited"] or row["exhausted"] for row in runs)
+        ordered = sorted(findings.items(), key=rank)
+        if ordered:
+            status = "matched"
+        elif limited:
+            status = "search_incomplete"
+        elif pending:
+            status = "pending_confirmation"
+        else:
+            status = "no_match"
+        return {"family": family, "start": start, "end": end, "status": status,
+                "scope": "price_geometry_only", "search_incomplete": limited,
+                "candidate_count": len(ordered), "display_limited": len(ordered) > INTERVAL_PATH_LIMIT,
+                "paths": [_compact_path(path, skipped)
+                          for _, (path, _, _, skipped) in ordered[:INTERVAL_PATH_LIMIT]],
+                "lanes": runs}
 
     def shortlist(pool):
         groups = defaultdict(list)
@@ -309,8 +365,7 @@ def coarse_wave_recognition(bars, *, period=None, diagnostic=False, radii=RADII,
     for kind, start, end in range_keys:
         rows = []
         for _, (path, _, _, skipped) in sorted(ranges[(kind,start,end)], key=rank)[:RANGE_VARIANTS]:
-            rows.append({"up":not path[0].high, "at":[(p.index,p.confirmed_at) for p in path],
-                         "skipped":skipped})
+            rows.append(_compact_path(path, skipped))
         compact.append({"family":kind,"start":start,"end":end,"paths":rows})
 
     out = {"candidates":candidates,"ranges":compact,"range_limit_reached":len(ranges)>len(range_keys),

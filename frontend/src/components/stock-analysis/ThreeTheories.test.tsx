@@ -7,8 +7,8 @@ import type { TheoryRequest, TheoryResult } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { ThreeTheories, matchesPriceLayer } from './ThreeTheories'
 
-const { fetchTheories, fetchLedger, plot, plotProps } = vi.hoisted(() => ({ fetchTheories: vi.fn(), fetchLedger: vi.fn(), plot: vi.fn(), plotProps: vi.fn() }))
-vi.mock('@/lib/api', () => ({ api: { stockTheories: fetchTheories, getForwardLedger: fetchLedger } }))
+const { fetchTheories, fetchInterval, fetchLedger, plot, plotProps } = vi.hoisted(() => ({ fetchTheories: vi.fn(), fetchInterval: vi.fn(), fetchLedger: vi.fn(), plot: vi.fn(), plotProps: vi.fn() }))
+vi.mock('@/lib/api', () => ({ api: { stockTheories: fetchTheories, stockWaveInterval: fetchInterval, getForwardLedger: fetchLedger } }))
 vi.mock('@/components/charts/FinancialPlot', () => ({
   FinancialPlot: (props: { series: { id: string }[]; onPointSelect?: (point: { time: string; price: number | null }) => void }) => {
     plot(props.series.map(series => series.id))
@@ -449,6 +449,47 @@ it('draws the selected wider wave range without giving it a prediction', async (
     await act(async () => button('画备选 2').click())
     expect(host.textContent).toContain('已核对相邻确认拐点及其间 K 线，只画形态，子浪待确认')
     expect(host.textContent).not.toContain('已核对跨过的 0 个小拐点')
+  } finally {
+    await act(async () => root.unmount())
+    client.clear()
+    host.remove()
+  }
+})
+
+it('queries a scoped interval only on submit and draws its exact endpoints', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  const digest = 'a'.repeat(64)
+  const bars = Array.from({length: 8}, (_, i) => ({
+    date: `2026-11-${i + 13}`, open: 10, high: 14 + i, low: 6 + i, close: 10,
+  }))
+  fetchTheories.mockResolvedValue({ ...response, bars,
+    provenance: { input_bars_sha256: digest },
+    elliott_coarse_ranges: [{ family: 'Z', start: 0, end: 6, paths: [] }],
+  })
+  fetchInterval.mockClear().mockResolvedValue({ chart_sha256: digest, interval: {
+    status: 'matched', family: 'Z', start: 0, end: 6, candidate_count: 1,
+    paths: [{ up: true, at: [[0,1], [2,3], [4,5], [6,7]], skipped: 2 }],
+  } })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}>
+      <ThreeTheories symbol="600000.SH" />
+    </QueryClientProvider>))
+    const button = (name: string) => [...host.querySelectorAll('button')].find(el => el.textContent?.startsWith(name))!
+    await act(async () => button('波浪理论').click())
+    await vi.waitFor(() => expect(button('精查此区间')).toBeDefined())
+    expect(fetchInterval).not.toHaveBeenCalled()
+    await act(async () => button('精查此区间').click())
+    await vi.waitFor(() => expect(button('画备选 1')).toBeDefined())
+    expect(fetchInterval).toHaveBeenCalledWith('600000.SH', expect.objectContaining({
+      chart_sha256: digest, wave_start: bars[0].date, wave_end: bars[6].date, wave_family: 'Z',
+    }), expect.any(AbortSignal))
+    await act(async () => button('画备选 1').click())
+    const last = plotProps.mock.calls.at(-1)![0] as { series: { id: string; data: { value: number }[] }[] }
+    expect(last.series.find(s => s.id === 'waves')?.data.map(p => p.value)).toEqual([6,16,10,20])
+    expect(host.textContent).toContain('只画形态，子浪待确认')
   } finally {
     await act(async () => root.unmount())
     client.clear()

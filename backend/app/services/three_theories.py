@@ -17,7 +17,9 @@ from app.indicators.chan_expansion import center_expansions, quasi_third_points
 from app.indicators.chan_f1 import analyze_f1
 from app.indicators.chan_strokes import BiStandard, analyze_chan_profile, chan_pen_tail
 from app.indicators.elliott import confirmed_pivots, wave_geometry_seed, wave_scenarios
-from app.indicators.elliott_coarse import coarse_wave_stability, rank_wave_history, wave_history_identity
+from app.indicators.elliott_coarse import (
+    coarse_wave_interval, coarse_wave_stability, rank_wave_history, wave_history_identity,
+)
 from app.indicators.elliott_cross_period import reconcile_candidates, reconcile_month_through_weeks
 from app.indicators.elliott_grammar import parse_wave_grammar
 from app.indicators.elliott_top_down import top_down_analysis
@@ -1122,6 +1124,12 @@ def analyze_theory_periods(repo, symbol, periods, now, as_of=None, *,
         for period in periods:
             yield period, _analyze_three_theories(repo,symbol,period,now,as_of,
                 bi_standard=bi_standard,price_basis=price_basis,prepared=prepared)
+
+
+def inspect_coarse_wave_interval(payload, family, start, end):
+    """Search only the verified chart, without decorating the forecast or default detail."""
+    with theory_scope():
+        return coarse_wave_interval(payload["bars"], family, start.isoformat(), end.isoformat())
 
 
 def add_coarse_wave_observation(payload):

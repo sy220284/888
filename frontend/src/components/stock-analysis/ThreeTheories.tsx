@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { SeriesMarker, Time, UTCTimestamp } from 'lightweight-charts'
 import { AnalysisKChart, type LevelType, type PriceLevel } from './AnalysisKChart'
-import type { KlineRow, LevelSeries } from '@/lib/api'
+import type { KlineRow, LevelSeries, WaveIntervalRequest } from '@/lib/api'
 import { api, type TheoryPeriod, type TheoryResult, type TheoryRequest, type WaveSubdivision, type TheoryForecast, type TheoryForecastCandidate } from '@/lib/api'
 import {
   adjacentStatusName, chanBollStateName, chanDiseaseStageName, chanDivergenceCalibreName, chanDivergenceVerdictName, chanF1OriginLimitName, chanF1StatusName,
@@ -222,7 +222,8 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
   const [extraLayers, setExtraLayers] = useState<Tab[]>([])
   const [chosenScenario, setScenarioIndex] = useState<number | null>(null)
   const [rangePicker, setRangePicker] = useState<{ key: string; group: number; variant: number | null } | null>(null)
-  const setScenario = (index: number | null) => { setRangePicker(null); setScenarioIndex(index) }
+  const [interval, setInterval] = useState<{ key: string; input: WaveIntervalRequest; variant: number | null } | null>(null)
+  const setScenario = (index: number | null) => { setRangePicker(null); setInterval(null); setScenarioIndex(index) }
   const [joint, setJoint] = useState(false)
   const [anchorDraft, setAnchorDraft] = useState('')
   const [side, setSide] = useState<'low' | 'high'>('low')
@@ -243,7 +244,7 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
     else url.searchParams.delete('as_of')
     window.history.replaceState(window.history.state, '', url)
   }, [active, locked, symbol, tab, options.period, options.price_basis, options.as_of, options.bi_standard])
-  useEffect(() => { setPicked(null) }, [symbol, active, tab, chosenScenario, rangePicker, options.period, options.as_of, options.price_basis, options.minutes, options.session_count, options.anchor, options.bi_standard])
+  useEffect(() => { setPicked(null) }, [symbol, active, tab, chosenScenario, rangePicker, interval, options.period, options.as_of, options.price_basis, options.minutes, options.session_count, options.anchor, options.bi_standard])
   const overlays = active ? [tab, ...extraLayers.filter(layer => layer !== tab)] : []
   const client = useQueryClient()
   const axisCache = useRef<{ symbol: string; window: TheoryRequest; bars: KlineRow[]; digest: string } | null>(null)
@@ -307,8 +308,25 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
   const coarseRanges = data?.elliott_coarse_ranges ?? []
   const rangeKey = [symbol, data?.period, data?.cutoff, options.price_basis, data?.provenance?.input_bars_sha256].join(':')
   const activeRange = rangePicker?.key === rangeKey ? rangePicker : null
-  const rangeGroup = coarseRanges[activeRange?.group ?? 0]
-  const rangeVariant = activeRange?.variant != null ? rangeGroup?.paths[activeRange.variant] : undefined
+  const suggestedRange = coarseRanges[activeRange?.group ?? 0]
+  const activeInterval = interval?.key === rangeKey ? interval : null
+  const chartDigest = data?.provenance?.input_bars_sha256
+  const intervalRequest = activeInterval && chartDigest ? {
+    ...options, ...screenTask, section: 'elliott' as const, detail_only: true,
+    chart_sha256: chartDigest, ...activeInterval.input,
+  } : null
+  const intervalQuery = useQuery({
+    queryKey: QK.stockTheories(symbol, intervalRequest ?? { wave_interval_idle: true }),
+    queryFn: ({ signal }) => api.stockWaveInterval(symbol, intervalRequest!, signal),
+    enabled: active && tab === 'elliott' && intervalRequest !== null,
+    retry: false, staleTime: 60_000,
+  })
+  const intervalResult = intervalQuery.data?.chart_sha256 === chartDigest ? intervalQuery.data?.interval : undefined
+  const rangeGroup = activeInterval
+    ? (intervalResult && intervalResult.status !== 'outside_chart' ? intervalResult : undefined)
+    : suggestedRange
+  const rangeIndex = activeInterval ? activeInterval.variant : activeRange?.variant
+  const rangeVariant = rangeIndex != null ? rangeGroup?.paths[rangeIndex] : undefined
   const rangeWave = useMemo<TheoryResult['elliott'][number] | undefined>(() => {
     if (!data || !rangeGroup || !rangeVariant) return undefined
     const { at, up } = rangeVariant
@@ -1089,21 +1107,61 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
               </div>)}
               {data.elliott_top_down.links.map(link => <p key={link.child}>{periods[link.parent]} {link.context.parent_leg} 浪 → {periods[link.child]} · {({ consistent: '一致', tension: '存在冲突', contradiction: '方向或时间不符' } as Record<string, string>)[link.verdict]} · {link.reason} · {link.survivors} 个候选</p>)}
             </details>}
-            {!!coarseRanges.length && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs">
+            {(!!coarseRanges.length || (chartDigest && data.period !== 'minute')) && <details className="space-y-2 rounded-md border border-border/60 p-3 text-xs">
               <summary className="cursor-pointer font-medium">按起止区间查看跨小拐点备选（含细粒度）</summary>
-              <label className={labelClass}>区间
+              {!!coarseRanges.length && <label className={labelClass}>区间
                 <select className={inputClass} value={activeRange?.group ?? 0}
-                  onChange={e => setRangePicker({ key: rangeKey, group: Number(e.target.value), variant: null })}>
+                  onChange={e => { setInterval(null); setRangePicker({ key: rangeKey, group: Number(e.target.value), variant: null }) }}>
                   {coarseRanges.map((group, i) => <option key={i} value={i}>
                     {data.bars[group.start]?.date} → {data.bars[group.end]?.date} · {group.family === 'I' ? '五浪推动' : '锯齿调整'}
                   </option>)}
                 </select>
-              </label>
-              {rangeGroup?.paths.map((variant, i) => <button type="button" className={buttonClass} key={i}
-                aria-pressed={activeRange?.variant === i}
-                onClick={() => setRangePicker({ key: rangeKey, group: activeRange?.group ?? 0, variant: i })}>
-                画备选 {i + 1} · {variant.skipped ? `跳过 ${variant.skipped} 个小拐点` : '细粒度相邻拐点'}
-              </button>)}
+              </label>}
+              {chartDigest && data.period !== 'minute' && <form key={`${rangeKey}:${activeRange?.group ?? 0}`}
+                className="flex flex-wrap items-end gap-2"
+                onSubmit={event => {
+                  event.preventDefault()
+                  const fields = new FormData(event.currentTarget)
+                  const wave_start = String(fields.get('wave_start')), wave_end = String(fields.get('wave_end'))
+                  if (wave_start >= wave_end) {
+                    const end = event.currentTarget.elements.namedItem('wave_end') as HTMLInputElement
+                    end.setCustomValidity('终点必须晚于起点')
+                    end.reportValidity()
+                    end.setCustomValidity('')
+                    return
+                  }
+                  setInterval({ key: rangeKey, variant: null,
+                    input: { wave_start, wave_end, wave_family: fields.get('wave_family') === 'Z' ? 'Z' : 'I' } })
+                }}>
+                <label className={labelClass}>起点<input type="date" name="wave_start" className={inputClass} required
+                  defaultValue={suggestedRange ? data.bars[suggestedRange.start]?.date : ''} /></label>
+                <label className={labelClass}>终点<input type="date" name="wave_end" className={inputClass} required
+                  defaultValue={suggestedRange ? data.bars[suggestedRange.end]?.date : ''} /></label>
+                <label className={labelClass}>浪型<select name="wave_family" className={inputClass} defaultValue={suggestedRange?.family ?? 'I'}>
+                  <option value="I">五浪推动</option><option value="Z">锯齿调整</option>
+                </select></label>
+                <button type="submit" className={buttonClass} disabled={!!activeInterval && intervalQuery.isFetching}>精查此区间</button>
+                {activeInterval && <button type="button" className={buttonClass} onClick={() => setInterval(null)}>返回预选</button>}
+              </form>}
+              {activeInterval && <p role="status" className="text-muted">
+                {activeInterval.input.wave_start} → {activeInterval.input.wave_end} ·{' '}
+                {intervalQuery.isFetching ? '正在检查指定区间…'
+                  : intervalQuery.isError ? '区间查询未完成。行情如已更新，请刷新图表再试。'
+                  : intervalResult?.status === 'outside_chart' ? '起点或终点不在当前图表；周月线请选择实际 K 线日期。'
+                  : intervalResult?.status === 'pending_confirmation' ? '终点附近仍有尺度未到确认时限，暂不判定。'
+                  : intervalResult?.status === 'search_incomplete' ? '搜索触及上限，未找到不等于不存在。'
+                  : intervalResult?.status === 'no_match' ? '在已检查的尺度中没有符合硬规则的形态。'
+                  : intervalResult?.status === 'matched' ? `找到 ${intervalResult.candidate_count} 个价格形态，子浪待证。${intervalResult.search_incomplete ? '部分尺度触及搜索上限。' : ''}${intervalResult.display_limited ? '仅显示排序靠前的 32 个。' : ''}` : ''}
+              </p>}
+              {!!rangeGroup?.paths.length && <div className="flex flex-wrap gap-2">
+                {rangeGroup.paths.map((variant, i) => <button type="button" className={buttonClass} key={i}
+                  aria-pressed={rangeIndex === i}
+                  onClick={() => activeInterval
+                    ? setInterval({ ...activeInterval, variant: i })
+                    : setRangePicker({ key: rangeKey, group: activeRange?.group ?? 0, variant: i })}>
+                  画备选 {i + 1} · {variant.skipped ? `跳过 ${variant.skipped} 个小拐点` : '细粒度相邻拐点'}
+                </button>)}
+              </div>}
             </details>}
             {wave ? <>
               <div className="flex flex-wrap gap-2" aria-label="浪型方案">

@@ -30,7 +30,7 @@ from app.services import stock_reports, theory_forward_ledger, theory_overview, 
 from app.services.ndjson_heartbeat import with_heartbeat
 from app.services.stock_analyzer import analyze_stock_stream
 from app.services.three_theories import (
-    Period, add_coarse_wave_observation, analyze_three_theories, theory_response_section,
+    Period, add_coarse_wave_observation, analyze_three_theories, inspect_coarse_wave_interval, theory_response_section,
 )
 from app.services.today_research import closed_through, observation_draft_digest
 from app.services.shared_work import WorkBusyError
@@ -183,11 +183,20 @@ def get_theories(
     wave_coarse: bool = False,
     screen_task: str | None = Query(None, min_length=1, max_length=128),
     chart_sha256: str | None = Query(None, pattern=r"^[0-9a-f]{64}$"),
+    wave_start: date | None = None,
+    wave_end: date | None = None,
+    wave_family: Literal["I", "Z"] | None = None,
 ):
     if minutes not in (1, 5, 15, 30, 60):
         raise HTTPException(422, "分钟周期须为 1、5、15、30 或 60")
     if (anchor is None) != (anchor_side is None):
         raise HTTPException(422, "锚点日期与高低点类型必须同时填写")
+    wave_interval = any(value is not None for value in (wave_start, wave_end, wave_family))
+    if wave_interval and (
+        wave_start is None or wave_end is None or wave_start >= wave_end or wave_family is None
+        or not chart_sha256 or section != "elliott" or period == "minute"
+    ):
+        raise HTTPException(422, "波浪区间须提供日周月波浪图表摘要、有序起止日期与浪型")
     theory = section if detail_only and section in ("chan", "elliott", "gann") else None
     if detail_only and theory is None:
         raise HTTPException(422, "单理论详情须选择缠论、波浪或江恩")
@@ -208,6 +217,12 @@ def get_theories(
         )
         if snapshot is not None:
             theory_screener.check_screen_chart(repo, snapshot, row, as_of, payload, theory=theory)
+        if wave_interval:
+            current_chart = payload["provenance"]["input_bars_sha256"]
+            if chart_sha256 != current_chart:
+                raise HTTPException(409, "行情截面已变化，请刷新图表后重试")
+            return {"chart_sha256": current_chart,
+                    "interval": inspect_coarse_wave_interval(payload, wave_family, wave_start, wave_end)}
         if section == "elliott" or (section == "all" and wave_coarse):
             payload = add_coarse_wave_observation(payload)
         result = theory_response_section(payload, section)

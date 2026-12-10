@@ -142,3 +142,48 @@ def test_detail_ranking_prefers_current_completed_window_to_old_proof_or_open_co
     current = item("current", "价格形态候选", 44, 57)
     review = item("review", "仅供复核", 48, 58, score=101.)
     assert rank_wave_history(bars, [old, open_leg, review, current], []) == [current, old, open_leg, review]
+
+
+def test_exact_window_can_find_old_confirmed_parent_without_changing_default():
+    from app.indicators.elliott_coarse import coarse_wave_interval
+
+    bars = candles(P + [170, 163] * 32)
+    start, *_, end = ANCHORS
+    expected = ("I", tuple(bars[i]["date"] for i in ANCHORS))
+    assert expected not in keys(bars)
+    result = coarse_wave_interval(bars, "I", bars[start]["date"], bars[end]["date"])
+    assert result["status"] == "matched"
+    assert any(tuple(i for i, _ in row["at"]) == ANCHORS for row in result["paths"])
+    assert all(row["at"][0][0] == start and row["at"][-1][0] == end for row in result["paths"])
+    assert all(known > i and known < len(bars) for row in result["paths"] for i, known in row["at"])
+    assert expected not in keys(bars)
+
+
+def test_exact_window_preserves_confirmation_and_ohlc_rules():
+    from app.indicators.elliott_coarse import coarse_wave_interval
+
+    bars = candles(P)
+    start, *_, end = ANCHORS
+    scope = ("I", bars[start]["date"], bars[end]["date"])
+    assert coarse_wave_interval(bars[:end+1], *scope)["status"] == "pending_confirmation"
+    # The chart begins with no left context; future terminal bars cannot
+    # repair the start, so this is not a pending terminal confirmation.
+    assert coarse_wave_interval(bars[:end+1], "I", bars[0]["date"], scope[-1])["status"] == "no_match"
+    assert coarse_wave_interval(bars, *scope)["paths"]
+    bars[13]["low"] = bars[9]["low"] - .5
+    found = coarse_wave_interval(bars, *scope)["paths"]
+    assert not any(tuple(i for i, _ in row["at"]) == ANCHORS for row in found)
+    assert coarse_wave_interval(bars, "Z", "1900-01-01", bars[end]["date"])["status"] == "outside_chart"
+
+
+def test_exact_window_distinguishes_budget_cap_from_no_match(monkeypatch):
+    from app.indicators import elliott_coarse
+
+    bars = candles(P)
+    start, *_, end = ANCHORS
+    scope = ("I", bars[start]["date"], bars[end]["date"])
+    assert elliott_coarse.coarse_wave_interval(bars, *scope)["status"] == "matched"
+    monkeypatch.setattr(elliott_coarse, "INTERVAL_PIVOT_LIMIT", 2)
+    result = elliott_coarse.coarse_wave_interval(bars, *scope)
+    assert result["status"] == "search_incomplete" and not result["paths"]
+    assert any(row["pivot_window_limited"] for row in result["lanes"])

@@ -269,6 +269,24 @@ export interface TheoryRequest {
   price_basis?: 'raw' | 'qfq' | 'hfq'
   verify_intraday?: boolean
 }
+export interface WaveIntervalRequest {
+  wave_start: string
+  wave_end: string
+  wave_family: 'I' | 'Z'
+}
+export interface WaveIntervalGroup {
+  family: 'I' | 'Z'
+  start: number
+  end: number
+  paths: { up: boolean; at: [number, number][]; skipped: number }[]
+}
+export type WaveIntervalResult = { chart_sha256: string; interval:
+  | { status: 'outside_chart'; paths: [] }
+  | (WaveIntervalGroup & {
+      status: 'matched' | 'no_match' | 'search_incomplete' | 'pending_confirmation';
+      search_incomplete: boolean; display_limited: boolean; candidate_count: number
+    })
+}
 interface TheoryPoint {
   date: string
   price: number
@@ -577,7 +595,7 @@ export interface TheoryResult {
   elliott_projection_coverage?: { groups:number; structural_candidates:number; projectable:number; comparable_groups:number } | null
   elliott_coarse?: TheoryResult["elliott"] | null
   elliott_history_order?: number[] | null
-  elliott_coarse_ranges?: { family: "I" | "Z"; start: number; end: number; paths: { up: boolean; at: [number, number][]; skipped: number }[] }[] | null
+  elliott_coarse_ranges?: WaveIntervalGroup[] | null
   elliott_coarse_search?: { candidate_count: number; displayed: number; scope: string; lanes: { radius: number; pivots: number; examined: number; pivot_window_limited: boolean; exhausted: boolean }[] } | null
   elliott: {
     recognition_scope?: "coarse_geometry_only"; skipped_pivots?: number
@@ -5337,6 +5355,13 @@ export const api = {
       if (value !== undefined) query.set(key, String(value))
     }
     return request<TheoryResult>(`/api/stock-analysis/theories?${query}`, { signal, quiet: true })
+  },
+  stockWaveInterval: (symbol: string, options: TheoryRequest & WaveIntervalRequest, signal?: AbortSignal) => {
+    const query = new URLSearchParams({ symbol })
+    for (const [key, value] of Object.entries(options)) {
+      if (value !== undefined) query.set(key, String(value))
+    }
+    return request<WaveIntervalResult>(`/api/stock-analysis/theories?${query}`, { signal, quiet: true })
   },
   stockTheoriesOverviewBatch: (symbols: string[], asOf?: string) =>
     request<{ items: TheoryOverviewItem[] }>('/api/stock-analysis/theories/overview-batch', {
