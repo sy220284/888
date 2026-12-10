@@ -96,7 +96,7 @@ def scan_simple_geometry(chart, events, start, end, families, budget):
 
 
 def compare_tied_child(chart, first, side, last, families, *, minutes, budget, pivot_limit=45,
-                       parser=parse_wave_grammar):
+                       parser=parse_wave_grammar, sparse_partitions=False):
     """Compare every observed alternative without promoting it into the pivot lattice."""
     left = tied_options(chart, first, side, minutes)
     right = tied_options(chart, last, "low" if side == "high" else "high", minutes)
@@ -115,12 +115,13 @@ def compare_tied_child(chart, first, side, last, families, *, minutes, budget, p
     # pair. It never becomes an interior pivot or part of a default scan.
     coordinates = extra.pop("event_coordinates")
     share, remainder = divmod(budget, total)
+    meter_options = {"sparse_partitions": True} if sparse_partitions else {}
     for i, (a, b) in enumerate(product(left["pivots"], right["pivots"])):
         ends = [{"date": chart[p.index]["date"], "price": p.price} for p in (a, b)]
         anchors = {**coordinates, **{(e["date"], e["price"]): p for e, p in zip(ends, (a, b), strict=True)}}
         limit = share + int(i < remainder)
         search = parser(chart, endpoint_query=ends, families=families, pivot_limit=pivot_limit,
-                        budget=limit, event_coordinates=anchors, **extra)
+                        budget=limit, event_coordinates=anchors, **extra, **meter_options)
         supported = [row for row in search["candidates"] if row["status"] in SUPPORTED]
         spent = search["partitions_examined"] + search["combinations_examined"]
         simple = (scan_simple_geometry(chart, raw, a, b, families, limit - spent)
@@ -130,6 +131,9 @@ def compare_tied_child(chart, first, side, last, families, *, minutes, budget, p
         results.append({"start": ends[0]["date"], "end": ends[1]["date"], "limit": limit,
                         "spent": total_spent, "recursive_search_spent": spent,
                         "simple_geometry": simple,
+                        "partition_budget_mode": search.get("partition_budget_mode", "logical_partitions"),
+                        "pruned_branches": search.get("pruned_branches"),
+                        "skipped_logical_partitions": search.get("skipped_logical_partitions"),
                         "search_bounded": search["search_bounded"], "endpoint_status": search["endpoint_status"],
                         "families": sorted({r["family"] for r in supported}),
                         "recursive_families": sorted({r["family"] for r in supported

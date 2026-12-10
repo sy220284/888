@@ -557,17 +557,22 @@ class WaveProofGraph:
 
 def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True, beam_width=4,
                        confirmed_lattice=None, confirmed_events=None, event_coordinates=None, event_indices=None,
-                       interior_events=None, lattice_radius=1, max_depth=None, proof_graph=None):
+                       interior_events=None, lattice_radius=1, max_depth=None, proof_graph=None,
+                       sparse_partitions=False):
     """Search coherent trees on a shared fine-pivot lattice, not independent labels.
 
     ``budget`` may be an int or a shared ``SearchBudget``; a shared budget is
     charged the examined+combined work and marked exhausted on overrun.
     ``max_depth`` bounds grammar recursion: cells at the depth limit may
     still prove leaf-grain geometry but cannot claim recursive children.
+    In an explicit endpoint audit, sparse_partitions meters each branch
+    check and terminal trial instead of charging for unreachable leaves.
     """
     from app.indicators.elliott import confirmed_pivots, consolidate_pivots, pivot_events
     from app.indicators.theory_search_budget import SearchBudget
 
+    if sparse_partitions and endpoint_query is None:
+        raise ValueError("稀疏分支核验必须提供精确端点")
     if max_depth is not None and max_depth < 0:
         raise ValueError("递归深度上限不得为负")
     shared_budget = budget if isinstance(budget, SearchBudget) else None
@@ -584,6 +589,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     pivots=all_pivots[-pivot_limit:]
     examined=0
     combinations=0
+    pruned_branches = skipped_logical_partitions = 0
     beam_pruned=False
     bounded=len(all_pivots)>pivot_limit
     endpoint_status = None
@@ -639,7 +645,8 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
     prices = tuple(units(p) for p in exact_prices)
     bar_indices = tuple(p.index for p in pivots)
     exhausted=False
-    graph = proof_graph if len(pivots) >= 4 and proof_graph is not None and proof_graph.bars is bars else None
+    graph = (proof_graph if not sparse_partitions and len(pivots) >= 4
+             and proof_graph is not None and proof_graph.bars is bars else None)
     frames = []
     # The proof depends on pivot metadata, exact interval extrema, relative
     # elapsed bars and parser options. Absolute window indices are output
@@ -721,6 +728,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         # contributes its exact combinatorial size to the existing logical
         # search ledger, so finite-budget coverage and tie ordering stay
         # equivalent to the exhaustive enumeration.
+        nonlocal exhausted, pruned_branches, skipped_logical_partitions
         prefix=(*prefix,a)
         if n==1:
             if b-a>=min_leg and (b-a)%2==1:
@@ -730,12 +738,25 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             count=partition_count(b-mid,n-1,min_leg)
             if not count:
                 continue
+            # Charge before evaluating the branch: stopping with zero
+            # remaining work cannot perform an unmetered price-rule check.
+            if sparse_partitions:
+                yield None, 1
+                if examined + combinations >= budget:
+                    exhausted = True
+                    return
             partial=(*prefix,mid)
             if (not _partition_extension_possible(kind, partition_prices(partial), prices[b])
                     or not _retracement_prefix_possible(kind, partial, prices, interval)):
-                yield None,count
+                if sparse_partitions:
+                    pruned_branches += 1
+                    skipped_logical_partitions += count
+                else:
+                    yield None,count
                 continue
             yield from partitions(kind,mid,b,n-1,min_leg,prefix)
+            if sparse_partitions and exhausted:
+                return
 
     def rank(candidate):
         return (candidate["status"]!="recursive_pass",candidate["status"]=="review_only",
@@ -1011,7 +1032,9 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         return 1 + max((tree_depth(child) for child in candidate["children"]), default=0)
     if shared_budget is not None:
         shared_budget.record(examined+combinations, exhausted)
-    return {"profile":PROFILE,"pivot_radius":lattice_radius,"pivot_count":len(pivots),
+    meter = ({"partition_budget_mode": "branch_checks", "pruned_branches": pruned_branches,
+              "skipped_logical_partitions": skipped_logical_partitions} if sparse_partitions else {})
+    return {**meter, "profile":PROFILE,"pivot_radius":lattice_radius,"pivot_count":len(pivots),
             "max_depth":max_depth,"depth_limited":depth_limited,
             "proven_tree_depth":max((tree_depth(row) for row in displayed if row["status"]=="recursive_pass"), default=0),
             "completed_subproblems":len(complete_cells),
