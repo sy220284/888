@@ -1,11 +1,13 @@
 """Sensitivity of a child shape to equal-price minute boundary choices."""
 
 from collections import Counter
+from dataclasses import asdict
 from datetime import datetime, timedelta
 from itertools import groupby, pairwise, product
 
 from app.indicators.elliott import Pivot, endpoint_pivot_query, pivot_events
 from app.indicators.elliott_grammar import geometry, parse_wave_grammar
+from app.indicators.elliott_minute_dag import audit_simple_children
 from app.indicators.elliott_paths import leg_envelope_holds
 from app.indicators.theory_compute import price_axis
 
@@ -51,7 +53,7 @@ def tied_options(chart, day, field, minutes):
     return {"pivots": pivots, "runs": runs, "unresolved": unresolved, "hit_count": len(hits)}
 
 
-def scan_simple_geometry(chart, events, start, end, families, budget):
+def scan_simple_geometry(chart, events, start, end, families, budget, *, on_witness=None):
     """Test complete three-leg OHLC geometry without needing a recursive cell."""
     kinds = [kind for kind in families if kind in ("Z", "F")]
     spent = 0
@@ -91,12 +93,54 @@ def scan_simple_geometry(chart, events, start, end, families, budget):
             result = geometry(kind, [p.price for p in path], times)
             if result["status"] == "geometry_pass":
                 counts[kind] += 1
+                if on_witness is not None:
+                    on_witness(kind, path)
                 witnesses.setdefault(kind, [chart[p.index]["date"] for p in path])
     return receipt(False)
 
 
+def _audit_simple_boundaries(chart, raw, left, right, families, budget, pivot_limit, parser, sparse):
+    pairs = list(product(left, right))
+    geometry_limit = budget // 2
+    witnesses, geometries = [], []
+    spent = 0
+    for i, (a, b) in enumerate(pairs):
+        cap = (geometry_limit - spent) // (len(pairs) - i)
+        receipt = scan_simple_geometry(chart, raw, a, b, families, cap,
+                                       on_witness=lambda kind, path: witnesses.append((kind, path)))
+        spent += receipt["spent"]
+        geometries.append({"start": chart[a.index]["date"], "end": chart[b.index]["date"], **receipt})
+    extra = endpoint_pivot_query(chart, raw)
+    coordinates = extra.pop("event_coordinates")
+
+    def resolve(options, start, end, cap):
+        anchors = {(chart[p.index]["date"], p.price): p for p in (start, end)}
+        query = [{"date": stamp, "price": price} for stamp, price in anchors]
+        search = parser(chart, families=options, endpoint_query=query, budget=cap, pivot_limit=pivot_limit,
+                        event_coordinates={**coordinates, **anchors}, sparse_partitions=sparse, **extra)
+        supported = sorted({c["family"] for c in search["candidates"] if c["status"] in SUPPORTED})
+        complete_statuses = {"exact", "insufficient_fine_pivots", "anchored_extreme_overrun"}
+        bounded = search["search_bounded"] or search["endpoint_status"] not in complete_statuses
+        return {"status": "supported" if supported else "bounded" if bounded else "absent",
+                "spent": search["partitions_examined"] + search["combinations_examined"],
+                "endpoint_status": search["endpoint_status"], "search_bounded": bounded,
+                "retryable": bool(search.get("budget_exhausted")), "supported_families": supported,
+                "pruned_branches": search.get("pruned_branches"),
+                "skipped_logical_partitions": search.get("skipped_logical_partitions")}
+
+    proof = audit_simple_children(witnesses, resolve, budget=budget - spent)
+    for job in proof["jobs"]:
+        for name in ("start", "end"):
+            point = job[name]
+            job[name] = {**asdict(point), "date": chart[point.index]["date"],
+                         "known_from": chart[point.confirmed_at]["date"]}
+    return {"partition_budget_mode": "branch_checks" if sparse else "logical_partitions",
+            "pivot_radius": 1, "pivot_limit": pivot_limit, "geometry_spent": spent,
+            "spent": spent + proof["spent"], "simple_geometry": geometries, "child_job_audit": proof}
+
+
 def compare_tied_child(chart, first, side, last, families, *, minutes, budget, pivot_limit=45,
-                       parser=parse_wave_grammar, sparse_partitions=False):
+                       parser=parse_wave_grammar, sparse_partitions=False, audit_child_legs=False):
     """Compare every observed alternative without promoting it into the pivot lattice."""
     left = tied_options(chart, first, side, minutes)
     right = tied_options(chart, last, "low" if side == "high" else "high", minutes)
@@ -110,6 +154,12 @@ def compare_tied_child(chart, first, side, last, families, *, minutes, budget, p
     if not left["pivots"] or not right["pivots"]:
         return {**report, "status": "boundary_confirmation_unresolved"}
     raw = tuple(pivot_events(chart, 1))
+    if audit_child_legs:
+        audit = _audit_simple_boundaries(chart, raw, left["pivots"], right["pivots"],
+                                         families, budget, pivot_limit, parser, sparse_partitions)
+        status = ("boundary_confirmation_unresolved" if len(audit["simple_geometry"]) != total else
+                  "conditional_child_leg_audit")
+        return {**report, **audit, "status": status}
     extra = endpoint_pivot_query(chart, raw)
     # A tied time is admitted only to the exact boundary lookup for that
     # pair. It never becomes an interior pivot or part of a default scan.

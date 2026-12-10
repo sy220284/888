@@ -44,11 +44,15 @@ def main():
     parser.add_argument("--source-float32", action="store_true")
     parser.add_argument("--compare-ties", action="store_true",
                         help="compare all bounded equal-price endpoints; never elect a unique timestamp")
+    parser.add_argument("--audit-child-legs", action="store_true",
+                        help="audit shared Z/F legs for ambiguous endpoints; does not elect a wave")
     parser.add_argument("--pivot-limit", type=int, default=45)
     parser.add_argument("--sparse-partitions", action="store_true",
                         help="meter visited branches and terminal trials; exact endpoints only")
     parser.add_argument("--source-reference", help="source ID or pinned content URL; never used to fetch data")
     args = parser.parse_args()
+    if args.audit_child_legs and not args.compare_ties:
+        parser.error("--audit-child-legs requires --compare-ties")
     if not 4 <= args.pivot_limit <= 512:
         parser.error("pivot-limit must be between 4 and 512")
     if not re.fullmatch(r"[0-9]{6}\.(SH|SZ)", args.symbol):
@@ -69,7 +73,7 @@ def main():
                                   as_of=args.as_of, allow_closing_auction=args.allow_single_print_auction,
                                   allow_opening_print=args.allow_opening_print, source_float32=args.source_float32,
                                   compare_ties=args.compare_ties, pivot_limit=args.pivot_limit,
-                                  sparse_partitions=args.sparse_partitions)
+                                  sparse_partitions=args.sparse_partitions, audit_child_legs=args.audit_child_legs)
     record = {"symbol": args.symbol, "daily_archive_sha256": ARCHIVE_SHA, "minute_input_sha256": minute_sha,
               "price_basis": "raw", "timestamps": "bar_end", "source_reference": args.source_reference, **result}
     args.output.write_text(json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False) + "\n")

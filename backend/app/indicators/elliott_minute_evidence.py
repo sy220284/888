@@ -111,8 +111,11 @@ def check_minute_window(rows, daily, sessions, *, minutes, tick, as_of, allow_cl
 
 def inspect_minute_child(rows, daily, sessions, role, first, side, last, *, minutes, tick,
                          as_of, budget=18000, pivot_limit=45, allow_closing_auction=False,
-                         allow_opening_print=False, source_float32=False, compare_ties=False, sparse_partitions=False):
+                         allow_opening_print=False, source_float32=False, compare_ties=False, sparse_partitions=False,
+                         audit_child_legs=False):
     """Check one supported child role against unique, confirmed minute extrema."""
+    if audit_child_legs and not compare_ties:
+        raise ValueError("child-leg audit requires boundary comparison")
     parent, label = role.split(".")
     labels = {"I": "12345", "Z": "ABC"}.get(parent, "")
     if len(label) != 1 or label not in labels or first >= last or side not in ("high", "low"):
@@ -138,7 +141,7 @@ def inspect_minute_child(rows, daily, sessions, role, first, side, last, *, minu
             if compare_ties:
                 report["boundary_sensitivity"] = compare_tied_child(
                     chart, first, side, last, families, minutes=minutes, budget=budget, pivot_limit=pivot_limit,
-                    sparse_partitions=sparse_partitions)
+                    sparse_partitions=sparse_partitions, audit_child_legs=audit_child_legs)
             return report
         ends.append({"date": matches[0], "price": price})
     events = tuple(pivot_events(chart, 1))
