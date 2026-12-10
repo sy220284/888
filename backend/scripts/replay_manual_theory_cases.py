@@ -9,6 +9,7 @@ from app.indicators.chan_f1 import analyze_f1
 from app.indicators.chan_strokes import analyze_chan_profile
 from app.indicators.chan_center_exit import observe_center_exits
 from chan import ConfirmedMove, track_center_lineage
+from scripts.audit_theory_factor_evidence import plateau_evidence
 from app.indicators.elliott import confirmed_pivots, wave_scenarios
 from app.indicators.elliott_coarse import coarse_wave_interval, coarse_wave_recognition
 from app.indicators.elliott_grammar import geometry, parse_wave_grammar
@@ -36,7 +37,7 @@ def priced(rows, factors, case, stop):
     return project_prices(prefix, factors, case["symbol"], prefix[-1]["date"], case["basis"])[0]
 
 
-def wave_case(archive, case):
+def wave_case(archive, case, *, quote_tick=None):
     rows, factors = bars_for(archive, case)
     anchors = tuple(case["anchors"])
     indices = {row["date"].isoformat(): i for i, row in enumerate(rows)}
@@ -44,7 +45,8 @@ def wave_case(archive, case):
     reports = []
     high_first = case["side"] == "down"
     for stop in range(ends[-1] + 1, min(ends[-1] + 17, len(rows) + 1)):
-        bars = _serialize_axis(priced(rows, factors, case, stop))
+        projected = priced(rows, factors, case, stop)
+        bars = _serialize_axis(projected)
         prices = [bars[i]["high" if high_first != bool(j % 2) else "low"]
                   for j, i in enumerate(ends)]
         edges = [(min(r["low"] for r in bars[a:b+1]), max(r["high"] for r in bars[a:b+1]))
@@ -97,8 +99,16 @@ def wave_case(archive, case):
                                       for r, pivots in lanes.items()},
         })
     through = date.fromisoformat(reports[-1]["cutoff"])
-    return {"id": case["id"], "input_sha256":input_digest(rows[:stop],
-            [event for event in factors if event["trade_date"] <= through]), "prefixes": reports}
+    result = {"id": case["id"], "input_sha256":input_digest(rows[:stop],
+              [event for event in factors if event["trade_date"] <= through]), "prefixes": reports}
+    if quote_tick is not None:
+        result["raw_tick_endpoint_diagnostics"] = [
+            {"endpoint": day, **plateau_evidence(rows, projected, date.fromisoformat(day),
+               "high" if high_first != bool(i % 2) else "low", through, tick=quote_tick,
+               sessions=archive.sessions)}
+            for i, day in enumerate(anchors)
+        ]
+    return result
 
 
 def chan_case(archive, case):
@@ -163,6 +173,7 @@ def main():
     parser.add_argument("--data", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--archive", required=True, type=Path, help="固定归档原文件，必须匹配标注摘要")
+    parser.add_argument("--quote-tick", help="已核实的原始行情报价单位，仅附加端点诊断，不改变验收")
     args = parser.parse_args()
     raw = (FIXTURES / "theory_manual" / "cases.json").read_bytes()
     labels = json.loads(raw)
@@ -171,7 +182,7 @@ def main():
             raise ValueError("归档摘要与冻结标注不一致")
     archive = Archive(args.data)
     result = {"labels_sha256":sha256(raw).hexdigest(),"source_archive_sha256":labels["archive_sha256"],
-              "scope":"single_reviewer_diagnostic", "wave":[wave_case(archive,c) for c in labels["wave"]],
+              "scope":"single_reviewer_diagnostic", "wave":[wave_case(archive,c,quote_tick=args.quote_tick) for c in labels["wave"]],
               "chan":[chan_case(archive,c) for c in labels["chan"]]}
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
 
