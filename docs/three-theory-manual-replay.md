@@ -313,3 +313,21 @@ PYTHONPATH="$PWD" uv run --frozen python scripts/replay_elliott_parent_queue.py 
 180 图中 179 图通过日历核对，1 图有未解释缺日被跳过。可用图的粗候选有 1,004 条、829 个独立起止查询；锚定仅重现 1 棵默认已有的普通结构，没有新增。固定、波动、波动加弹性各找到**相同的 3 棵**，实际分支单位分别为 29,335、34,889、43,331，未观察到自适应增益，因此不启用。冻结 48 截面的正式严格结果不变。上述图表没有独立人类标签，不据此估算精确命中率或误报率。
 
 另用宽队列在末端筛出的 5 棵已验证锯齿作**事后诊断目标**：只把它们用于对照，不传给任何逐日前缀搜索。共回放 233 个截面，五条在两种队列与默认根路径中都于右侧确认当天首次出现，无提前发生。默认、48 和 128 根候选任务上限的命中截面分别是 37、66、86；额外命中来自更早的终点仍有资格再查，不是首次确认更快。窗口移出时仍可能消失、随着稀疏队列重新命中，这不能当作失效后再次确认，也不证明宽队列更准确。
+
+### 独立逐日盲标：先锁口径，再看结果
+
+端点版 `scripts/elliott_holdout.py` 保留，不能用它判断是否早报或迟报。另用 `scripts/elliott_holdout_timing.py` 建立不复权的逐日盲包，排除旧开发盲包与冻结案例标的；不把用来挑参数的旧 180 图当作最终测试。确定抽样、样本量与评分后，才运行模型。下面的开发映射只供抽样排除，不能给盲标员。
+
+```bash
+cd backend
+PYTHONPATH="$PWD" uv run --frozen python scripts/elliott_holdout_timing.py build \
+  --archive "$ARCHIVE" --data "$QLIB_BIN" --development-mapping "$DEVELOPMENT_MAPPING" \
+  --pack timing-pack.json --mapping timing-private-map.json --template timing-template.json
+PYTHONPATH="$PWD" uv run --frozen python scripts/elliott_holdout_timing.py score \
+  --archive "$ARCHIVE" --pack timing-pack.json --first review-a.json --second review-b.json \
+  --output timing-report.json
+```
+
+- 两位评审独立在同一匿名包上填写 `confirmed`、`absent`、`uncertain`。评审只看冻结图表、不看身份或模型结果。监测为最后 32 个交易日，观察普通推动/普通锯齿中跨度至少 30 根的结构，终点在监测期或紧邻此前一日；正例须保留完整有序端点并在逐日前缀上注明最早可确认日 `eligible_from` 和理由。不能把终点日期直接当确认日，最早监测日已确认、口径内多个同等合理主数或复权事件不能区分时标为 `uncertain`。负例表示该观察范围内无可确认结构，不代表整张图从无波浪。日期分歧和端点分歧都要第三位独立仲裁，使用 `--decisions`，不可由程序补签。
+- 三组影子队列每个已收盘截面都只读当时的原始 K 线前缀，用同一上限和原生硬规则。分开计提前、按时、滞后、首位不符、备选命中、负例报出、首次正确之后保留的截面以及实际检查步数。首位是首个经原生解析证明的队列假设，不是交易指令；正例中与参考不同的首位单独统计，不擅自判一切其他结构都错。
+- 日期、全窗口四价或同源日历未通过的图不进分母；无法解释缺日不猜测是停牌。人类不确定与输入不可用分别计数。严守正例 90、负例 45 的最小样本；不足只给出样本不足状态，不宣布通过。原冻结 48 截面与生产路径不变。

@@ -38,7 +38,7 @@ def _cases(pack):
     return cases
 
 
-def freeze_wave_reviews(pack, first, second, decisions=None):
+def freeze_wave_reviews(pack, first, second, decisions=None, *, monitor_bars=None):
     """Compare two full reviews, with a third independent decision on each disagreement."""
     cases = _cases(pack)
     digest = pack_digest(pack)
@@ -69,7 +69,15 @@ def freeze_wave_reviews(pack, first, second, decisions=None):
                         or ends != sorted(set(ends)) or chart[ends[-1]] - chart[ends[0]] < MIN_SPAN):
                     raise ValueError("invalid endpoint sequence, family, direction or span")
                 result[key].update({"family": family, "direction": side, "endpoints": ends})
-            elif family is not None or side is not None or ends not in (None, []):
+                if monitor_bars is not None:
+                    eligible = row.get("eligible_from")
+                    monitor = len(chart) - monitor_bars
+                    if (eligible not in chart or chart[eligible] <= max(chart[ends[-1]], monitor, 0)
+                            or chart[ends[-1]] < max(0, monitor - 1)):
+                        raise ValueError("confirmation must be inside the review window after the final endpoint")
+                    result[key]["eligible_from"] = eligible
+            elif (family is not None or side is not None or ends not in (None, [])
+                  or (monitor_bars is not None and row.get("eligible_from") is not None)):
                 raise ValueError("negative or uncertain review cannot carry a target endpoint")
         return result
 
@@ -142,7 +150,7 @@ def held_symbols(fixtures):
     return result
 
 
-def build_holdout(archive, archive_sha, excluded, per_venue):
+def build_holdout(archive, archive_sha, excluded, per_venue, *, price_basis="qfq", chart_eligible=None):
     """Take one prefix per symbol, selected without prices, candidates or outcomes."""
     if not 1 <= per_venue <= 100:
         raise ValueError("per-venue size must be in 1..100")
@@ -167,11 +175,12 @@ def build_holdout(archive, archive_sha, excluded, per_venue):
                 repo = ReplayRepo(symbol, rows, events, day)
                 try:
                     prepared = _prepare_history(repo, symbol, day - timedelta(days=900),
-                                                day, datetime.combine(day, CLOSE_READY, tzinfo=TZ), "qfq")
+                                                day, datetime.combine(day, CLOSE_READY, tzinfo=TZ), price_basis)
                 except ValueError:
                     continue
                 bars = list(prepared.chart("day").bars[-SNAPSHOT_BARS:])
-                if len(bars) != SNAPSHOT_BARS or bars[-1]["date"] != day.isoformat():
+                if (len(bars) != SNAPSHOT_BARS or bars[-1]["date"] != day.isoformat()
+                        or (chart_eligible is not None and not chart_eligible(bars))):
                     continue
                 key = pack_digest([SCHEMA, archive_sha, s, day.isoformat()])[:24]
                 cases.append({"case_id": key, "period": "day", "bars": bars,
@@ -179,7 +188,7 @@ def build_holdout(archive, archive_sha, excluded, per_venue):
                 mapping[key] = {"symbol": symbol, "cutoff": day.isoformat()}
                 coverage[venue] += 1
                 break
-    pack = {"schema": SCHEMA, "archive_sha256": archive_sha, "price_basis": "qfq",
+    pack = {"schema": SCHEMA, "archive_sha256": archive_sha, "price_basis": price_basis,
             "coverage": dict(coverage), "cases": sorted(cases, key=lambda row: row["case_id"])}
     return pack, mapping
 
