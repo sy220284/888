@@ -246,3 +246,24 @@ PYTHONPATH="$PWD" uv run --frozen python scripts/elliott_holdout.py score \
 - **平安**：16/16 个截面的冻结端点均未同时在当前细轴确认，保留平顶歧义，不补判。
 
 另取盲测留出中的前 24 张匿名图与 3 个期末样例，只向自动发现的 164 条路径分配每图总计至多 18,000 步的独立子浪查询：123 条未得子浪证据、22 条搜索有界未完、19 条细轴未齐端点，未新增可确认的完整父浪。该实验不能替代独立双标；没有把定向证明写进生产预测。严格主浪仍 0/48，自动父浪几何仍 8/48，指定区间 30/48。
+
+## 分钟证据：先对齐完整 OHLC，再查子浪
+
+冻结日线验收不变。新入口 `scripts/replay_elliott_minute_child.py` 只检查一个已指定的日线父浪腿：导入不复权的分钟 CSV，按沪深交易时段检查每根收盘标记和完整日程，聚合 OHLC 必须逐字段与冻结的原始日线同报价位；任一日失败，全窗口不交给子浪解析器。重复分钟、价位不符、午休外错位、未闭合日均不能跳过后拼接。已知单价 09:30 开盘印记、已知折叠收盘集合竞价和已知 float32 表示均须显式声明，不能用价格容差掩盖实质偏差。float32 原值必须恰是该报价按 IEEE 754 单精度编码的值，不是近似相等即可。多个分钟达到同一个日线边界极值时保留歧义，不任选一根。
+
+例如茅台二浪（`NATIVE_MINUTE_CSV` 必须是未复权、分钟结束时间，列为 `datetime,open,high,low,close`，可另带 `symbol`；根据源格式决定是否显式启用末两项）：
+
+```bash
+PYTHONPATH="$PWD" uv run --frozen python scripts/replay_elliott_minute_child.py \
+  --archive "$ARCHIVE" --data "$QLIB_BIN" --minute-csv "$NATIVE_MINUTE_CSV" \
+  --symbol 600519.SH --role I.2 --first-side high \
+  --first 2019-01-21 --last 2019-01-23 --context-start 2019-01-18 --context-end 2019-01-24 \
+  --as-of 2019-01-24T15:00:00 --minutes 1 --tick 0.01 --raw-close-stamped \
+  --allow-opening-print --source-float32 --output minute-child-evidence.json
+```
+
+用公开的 [A股 1 分钟 OHLCV](https://huggingface.co/datasets/neigezhu/china-a-share-1min-ohlcv/tree/ba589a11534825044fe5a6b84838f50ba8d8d188) 单证券文件现场核验（不提交第三方原始行情）：
+
+- **茅台二浪**：五个完整交易日，只有 01-21、01-22 四价一致；例如 01-23 分钟聚合高 674.33、冻结日线高 674.50。[腾讯原始日线](https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh600519,day,2019-01-18,2019-01-24,20,)也报 674.50。三日不一致，未进入子浪证明。03-04 至 03-08 的第四浪窗口同样未通过四价对账。
+- **宁德二浪**：含前后上下文的十个交易日四价全匹配；2021-04-30 的 392.00 同时见于五个不同分钟，不能唯一定位浪端。第四浪四价对账通过，子浪原生分钟网格超过设定的拐点上限，状态是未查完，不是“不存在”。
+- 严格日线主浪仍 0/48；上述分钟结果没有升格为日线正式验收。
