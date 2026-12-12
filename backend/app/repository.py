@@ -3051,13 +3051,27 @@ class KlineRepository:
             self._optimistic_upsert_partition(out, date_df, publication)
 
     @staticmethod
-    def _partition_fingerprint(path: Path) -> tuple[int, int] | None:
-        """分区文件的修改指纹 (mtime_ns, size); 不存在返回 None。"""
+    def _partition_fingerprint(path: Path) -> tuple[int, ...] | None:
+        from tivelo_data.legacy.repository_files import identity
+
         try:
-            st = path.stat()
+            return identity(path.stat())
         except FileNotFoundError:
             return None
-        return (st.st_mtime_ns, st.st_size)
+
+    @staticmethod
+    def _read_partition_base(path: Path) -> tuple[pl.DataFrame, tuple[int, ...] | None]:
+        """从同一文件句柄获取版本与内容，避免读取过程中路径被原子替换。"""
+        from tivelo_data.legacy.repository_files import identity
+
+        try:
+            with path.open("rb") as stream:
+                revision = identity(os.fstat(stream.fileno()))
+                raw = stream.read()
+        except FileNotFoundError:
+            return pl.DataFrame(), None
+        # Release the handle before Polars work and any Windows replacement.
+        return pl.read_parquet(raw), revision
 
     def _optimistic_upsert_partition(
         self,
@@ -3083,8 +3097,7 @@ class KlineRepository:
             ).sort(["symbol", "date"])
 
         for _ in range(retries):
-            existing = pl.read_parquet(out, glob=False) if out.exists() else pl.DataFrame()
-            base_fp = self._partition_fingerprint(out)
+            existing, base_fp = self._read_partition_base(out)
             merged = _merge(existing)
             with self._write_lock:
                 if self._partition_fingerprint(out) != base_fp:
@@ -3093,7 +3106,7 @@ class KlineRepository:
             return
         # 乐观重试耗尽 (罕见: 高频并发写同一分区): 退回锁内全量模式保证正确性
         with self._write_lock:
-            existing = pl.read_parquet(out, glob=False) if out.exists() else pl.DataFrame()
+            existing, _ = self._read_partition_base(out)
             self._write_partition_locked(out, _merge(existing), existing, publication)
 
     def _write_partition_locked(

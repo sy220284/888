@@ -88,3 +88,24 @@ def test_heavy_merge_runs_outside_write_lock(tmp_path: Path, monkeypatch) -> Non
     t.join(timeout=5)
     out = tmp_path / "kline_daily" / "date=2026-09-07" / "part.parquet"
     assert pl.read_parquet(out)["symbol"].to_list() == ["000001.SZ", "000002.SZ"]
+
+
+def test_replace_between_read_and_merge_cannot_overwrite_newer_partition(tmp_path, monkeypatch):
+    repo = KlineRepository(DataStore(tmp_path))
+    repo.merge_live_daily_asset("stock", _frame(["000001.SZ"]))
+    read = pl.read_parquet
+    replaced = False
+
+    def interleaved(*args, **kwargs):
+        nonlocal replaced
+        old = read(*args, **kwargs)
+        if not replaced:
+            replaced = True
+            repo.merge_live_daily_asset("stock", _frame(["000002.SZ"]))
+        return old
+
+    monkeypatch.setattr(pl, "read_parquet", interleaved)
+    repo.merge_live_daily_asset("stock", _frame(["000003.SZ"]))
+    out = tmp_path / "kline_daily" / "date=2026-09-07" / "part.parquet"
+    assert replaced
+    assert read(out)["symbol"].to_list() == ["000001.SZ", "000002.SZ", "000003.SZ"]
