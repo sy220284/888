@@ -99,3 +99,15 @@ def test_stock_wave_analogue_excludes_overlapping_and_future_labels():
     assert feature_reader(bars)(20)==(.2,1.)
     bars[-1]["volume"]=None
     assert feature_reader(bars)(20)==(.2,None)
+
+
+def test_parent_period_start_is_not_confirmation_time():
+    parent = derive_context({"active_leg": "C", "targets": [{"price": 15}],
+                             "points": [{"date": "2026-09-30", "price": 10,
+                                         "confirmed_at": "2026-10-30"}]}, "month")
+    child = {"pattern": "五浪推动", "score": 1,
+             "points": [{"date": "2026-10-09", "price": 11},
+                        {"date": "2026-10-16", "price": 13, "confirmed_at": "2026-10-23"}]}
+    assert constrain_candidates(parent, [child])[0] == []
+    child["points"][-1]["confirmed_at"] = "2026-10-30"
+    assert constrain_candidates(parent, [child])[1] == "consistent"

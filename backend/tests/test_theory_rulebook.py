@@ -59,3 +59,14 @@ def test_frozen_digest_matches_bundle_and_tracks_mounted_engine(tmp_path, monkey
     file.unlink()
     with pytest.raises(FileNotFoundError):
         fingerprint.algorithm_digest()
+
+
+def test_calculation_version_ignores_static_server_but_keeps_price_admission(monkeypatch):
+    from app.services import theory_fingerprint as fp
+    sources = {"app/frontend_static.py": "1", "app/repository.py": "2"}
+    monkeypatch.setattr(fp, "algorithm_inputs", lambda: {"sources": sources, "distributions": {}})
+    initial = fp.algorithm_digest()
+    sources["app/frontend_static.py"] = "3"
+    assert fp.algorithm_digest() == initial
+    sources["app/repository.py"] = "4"
+    assert fp.algorithm_digest() != initial

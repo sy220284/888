@@ -157,3 +157,14 @@ def test_target_admitted_later_is_never_backdated_or_double_counted():
     assert [r["target"] for r in third["target_events"]] == [140.0]
     fourth = observe_wave_lifecycle(case("2025-01-09", []), third, observed_range=(103, 145))
     assert not fourth["target_events"]
+
+
+def test_revised_prefix_splits_tracking_even_if_still_selected():
+    first = observe_wave_lifecycle(case("2025-01-06", [item("推动")]))
+    second = production_observe(case("2025-01-07", [item("推动")]), first,
+                                observation_bars=[bar("2025-01-06", 102, 112), bar("2025-01-07", 99, 135)])
+    assert second["events"][0]["status"] == "invalidation_coverage_unverified"
+    assert not second["target_events"] and not second["invalidated"]
+    assert second["scenarios"][0]["first_observed"] == "2025-01-07"
+    third = observe_wave_lifecycle(case("2025-01-08", []), second, (99, 112))
+    assert third["invalidated"][0]["first_observed"] == "2025-01-07"

@@ -329,8 +329,11 @@ it('shows independent current forecast and alternative evidence',async()=>{
 })
 
 it('distinguishes a tied elliott abstention from insufficient evidence',async()=>{
+  const row={source:'elliott' as const,method:'active_3',direction:'up' as const,anchor_date:date,evidence_known_at:date,
+    observed_at:date,origin_close:11,targets:[15],invalidation:9,scope:'active_conditional',duration_reference:null,pattern:'进行中第三浪',
+    trigger:{date,price:11}}
   const expanded: TheoryResult={...response,forecast:{version:'forward-evidence-v1',status:'available',observed_at:date,
-    origin_date:date,origin_close:11,period:'day',chan:[],elliott:[],gann:[],gann_geometry:[],gann_time:[],
+    origin_date:date,origin_close:11,period:'day',chan:[],elliott:[row],gann:[],gann_geometry:[],gann_time:[],
     elliott_selection_status:'tied',
     selected:{chan:null,elliott:null,gann:null},agreement:{directions:{},status:'insufficient'}}}
   fetchTheories.mockResolvedValue(expanded)
@@ -345,6 +348,7 @@ it('distinguishes a tied elliott abstention from insufficient evidence',async()=
     const button=[...host.querySelectorAll('button')].find(el=>el.textContent==='波浪理论')!
     await act(async()=>button.click())
     expect(host.textContent).toContain('波浪主选 平票弃权：同区间多组主选证据打平，系统主动弃权，未指定主选情景。')
+    expect(host.textContent).toContain('备选证据（1）')
     expect(host.textContent).not.toContain('当前周期无符合条件的预测候选。')
   }finally{await act(async()=>root.unmount());client.clear();host.remove()}
 })

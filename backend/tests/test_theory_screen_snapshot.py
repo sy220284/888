@@ -180,3 +180,53 @@ def test_corrupt_snapshot_reports_actionable_error(tmp_path):
     storage._path(r).write_bytes(b"broken data")
     with pytest.raises(storage.SnapshotCorrupt, match="损坏"):
         storage.latest(r, SETTINGS, DAY)
+
+
+def test_universe_separates_absence_suspension_future_listing_and_historical_scope(tmp_path, monkeypatch):
+    r = repo(tmp_path)
+    monkeypatch.setattr(screen, "cn_now", lambda: datetime(2025, 1, 7, 16, tzinfo=CN_TZ))
+    r.get_instruments_asset = lambda asset: pl.DataFrame({
+        "symbol": ["600000.SH", "000001.SZ", "000002.SZ", "000003.SZ"],
+        "listing_date": [DAY, DAY, date(2025, 1, 8), DAY]})
+    r.get_daily_nontrading_evidence_batch = lambda *args: {"000001.SZ": {NEXT: {"reason": "zero"}}}
+    assert screen._audit_universe(r, "stock", NEXT, ["600000.SH"]) == (
+        ["000003.SZ"], {"listed": 3, "nontrading": ["000001.SZ"]})
+    assert screen._audit_universe(r, "stock", DAY, ["600000.SH"]) == (
+        [], {"listed": None, "nontrading": []})
+    storage.publish(r, result(NEXT), validate=lambda: None)
+    monkeypatch.setattr(screen, "source_identity", lambda *args: "source")
+    assert screen.published(r, screen.TheoryScreenRequest(as_of=NEXT))["snapshot_state"] == "source_changed"
+
+
+def test_full_and_explicit_universe_never_share_a_publication_handle(tmp_path, monkeypatch):
+    r = repo(tmp_path)
+    keys = []
+    r.get_backtest_raw_daily = lambda *a, **k: pl.DataFrame({"symbol": ["600000.SH"]})
+    monkeypatch.setattr(screen, "source_identity", lambda *args: "source")
+    def capture(key, *args, **kwargs):
+        keys.append(key)
+        return SimpleNamespace(id=str(len(keys)))
+    monkeypatch.setattr(screen.strategy_run_queue.MANAGER, "get_or_submit", capture)
+    for symbols in (None, ["600000.SH"], None):
+        screen.submit(r, screen.TheoryScreenRequest(as_of=NEXT, symbols=symbols), None)
+    assert keys[0] == keys[2] != keys[1]
+
+
+def test_overview_replaces_and_validates_projection_without_full_payload(tmp_path, monkeypatch):
+    import sqlite3
+    r = repo(tmp_path)
+    for version in ("a", "b"):
+        data = result(version=version)
+        data["rows"][0].update(latest_bar=DAY.isoformat(), chan=1, chart_proof={"large": ["x"]*500})
+        storage.publish(r, data, validate=lambda: None)
+    monkeypatch.setattr(screen, "source_identity", lambda *a: "b")
+    req = screen.TheoryScreenRequest(as_of=DAY, symbols=["600000.SH"])
+    view = screen.published(r, req)
+    assert view["source_version"] == "b" and len(view["rows"]) == 1
+    assert view["rows"][0]["chan"] == 1 and "chart_proof" not in view["rows"][0]
+    with sqlite3.connect(storage._path(r)) as db:
+        assert db.execute("SELECT count(*) FROM screen_overview").fetchone()[0] == 1
+        db.execute("UPDATE screen_overview SET checksum='invalid'")
+    with pytest.raises(storage.SnapshotCorrupt):
+        screen.published(r, req)
+    assert storage.latest(r, SETTINGS, DAY)["rows"][0]["chart_proof"]

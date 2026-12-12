@@ -12,13 +12,14 @@ from tivelo_data.legacy.repository_files import date_partition_files
 from app.market_time import cn_now
 from app.repository import daily_dirname
 from app.services import daily_health, strategy_run_queue, theory_screen_snapshot
-from app.services.daily_trade_status import _path as status_path, status_pending
-from app.services.engine_jobs.theory_index import direction_value, strategy_evidence_grade
+from app.services.daily_trade_status import _path as status_path
+from app.services.daily_trade_status import status_pending
 from app.services.engine_jobs.storage import JobError
+from app.services.engine_jobs.theory_index import direction_value, strategy_evidence_grade
 from app.services.shared_work import WorkBusyError
 from app.services.theory_batch import CHUNK_SIZE, analyze_market
 from app.services.theory_forward_ledger import backfill as backfill_forward_ledger
-from app.services.theory_forward_ledger import extract_f1_points, needs_backfill
+from app.services.theory_forward_ledger import extract_f1_points, pending_versions
 from app.services.theory_structure_store import code_version
 from app.services.three_theories import theory_response_section
 from app.services.today_research import closed_through
@@ -39,6 +40,34 @@ class TheoryScreenRequest(BaseModel):
             any(not re.fullmatch(r"[0-9]{6}\.(SH|SZ|BJ)",s) for s in self.symbols)):
             raise ValueError("证券列表须为唯一、带交易所的六位代码")
         return self
+
+
+def _current_members(repo, asset, cutoff):
+    """The current directory cannot reconstruct a historical listing universe."""
+    from app.price_limits import parse_listing_date
+    from app.services.today_research import expected_day
+
+    if not hasattr(repo, "get_instruments_asset") or cutoff != expected_day(cn_now()):
+        return ()
+    instruments = repo.get_instruments_asset(asset)
+    return tuple(sorted({row["symbol"] for row in instruments.iter_rows(named=True)
+                         if row.get("symbol") and row.get("status") not in ("delisted", "退市")
+                         and (parse_listing_date(row.get("listing_date")) or cutoff) <= cutoff}))
+
+
+def _audit_universe(repo, asset, cutoff, observed):
+    members = _current_members(repo, asset, cutoff)
+    missing = sorted(set(members).difference(observed))
+    evidence = repo.get_daily_nontrading_evidence_batch(missing, cutoff, cutoff, asset) if missing else {}
+    suspended = [s for s in missing if cutoff in evidence.get(s, {})]
+    absent = sorted(set(missing).difference(suspended))
+    return absent, {"listed": len(members) or None, "nontrading": suspended}
+
+
+def _missing_from_close(repo, snapshot, cutoff):
+    absent, _ = _audit_universe(repo, snapshot["settings"]["asset_type"], cutoff,
+                                (row["symbol"] for row in snapshot["rows"]))
+    return bool(absent)
 
 
 def source_identity(repo,asset,cutoff,basis):
@@ -168,7 +197,8 @@ def _cutoff(request, now):
 
 def published(repo, request, *, now=None):
     cutoff = _cutoff(request, now or cn_now())
-    snapshot = theory_screen_snapshot.latest(repo, _settings(request), cutoff, exact=request.as_of is not None)
+    snapshot = theory_screen_snapshot.latest(repo, _settings(request), cutoff, exact=request.as_of is not None,
+                                             overview=request.symbols is not None)
     if snapshot is None:
         return None
     actual = date.fromisoformat(snapshot["as_of"])
@@ -178,6 +208,11 @@ def published(repo, request, *, now=None):
         state = "source_changed"
     else:
         state = "current" if actual == cutoff else "previous"
+        if state == "current" and _missing_from_close(repo, snapshot, actual):
+            state = "source_changed"
+    if request.symbols is not None:
+        allowed = set(request.symbols)
+        snapshot = {**snapshot, "rows": [r for r in snapshot["rows"] if r["symbol"] in allowed]}
     return {**snapshot, "snapshot_state": state, "requested_as_of": cutoff.isoformat()}
 
 
@@ -193,15 +228,16 @@ def submit(repo,request,on_submit, *, bypass_snapshot=False, diagnostics=None):
         if cutoff != cn_now().date():
             return
         try:
-            if needs_backfill(repo, settings, algorithm):
-                backfill_forward_ledger(repo, cutoff, settings=settings, algorithm=algorithm)
+            for version_id in pending_versions(repo, settings):
+                backfill_forward_ledger(repo, cutoff, settings=settings, algorithm=version_id)
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error, TiveloError) as exc:
             # The atomic publication already marked the pending retry in SQLite.
             logging.getLogger(__name__).warning("前向账本回填待重试: %s", exc)
 
     if request.symbols is None and not bypass_snapshot:
         snapshot=theory_screen_snapshot.latest(repo,settings,cutoff,exact=True)
-        if snapshot and snapshot["source_version"]==version:
+        if (snapshot and snapshot["source_version"] == version
+                and not _missing_from_close(repo, snapshot, cutoff)):
             backfill_if_pending()
             return {k:snapshot[k] for k in ("task_id","as_of","total")}
     # Historical universe is taken from the actual cutoff partition, never
@@ -209,16 +245,18 @@ def submit(repo,request,on_submit, *, bypass_snapshot=False, diagnostics=None):
     frame=repo.get_backtest_raw_daily([],cutoff,cutoff,asset_type=asset,include_volume=True)
     observed=sorted(set(frame["symbol"].to_list()))
     if request.symbols is not None:
+        universe = None
         allowed=set(observed)
         observed=[symbol for symbol in request.symbols if symbol in allowed]
         absent=sorted(set(request.symbols)-allowed)
     else:
-        absent=[]
+        absent, universe = _audit_universe(repo, asset, cutoff, observed)
     if not observed:
         raise ValueError("所选收盘日没有可分析证券")
     # Separate family key avoids accidentally exposing a regular strategy task.
     key=("theory-screen",root,asset,cutoff.isoformat(),request.period,request.price_basis,
-         request.bi_standard,tuple(observed),tuple(absent),version)
+         request.bi_standard,request.symbols is None,tuple(observed),tuple(absent),version,
+         (universe["listed"], tuple(universe["nontrading"])) if universe else None)
     chunks=[observed[i:i+CHUNK_SIZE] for i in range(0,len(observed),CHUNK_SIZE)]
     ids=[str(i) for i in range(len(chunks))]
     def job(handle):
@@ -233,7 +271,7 @@ def submit(repo,request,on_submit, *, bypass_snapshot=False, diagnostics=None):
         membership = {symbol: sid for sid, symbols in zip(ids, chunks, strict=True) for symbol in symbols}
         staged = {sid: {"as_of": cutoff.isoformat(), "total": total, "rows": [], "errors": {},
                         "absent": absent if sid == "0" else [], "source_version": version,
-                        "settings": settings} for sid in ids}
+                        "settings": settings, "universe": universe} for sid in ids}
         handle.set_progress(len(absent), total)
 
         def admit(symbol):
@@ -250,6 +288,7 @@ def submit(repo,request,on_submit, *, bypass_snapshot=False, diagnostics=None):
         for symbol, period, payload in analyze_market(
                 repo, observed, (request.period,), now, cutoff, price_basis=request.price_basis,
                 bi_standard=request.bi_standard, on_error=record_error, screen_only=True,
+                between_panels=strategy_run_queue.MANAGER.serve_waiting_strategy,
                 cancelled=handle.cancel_requested, **({"diagnostics": diagnostics} if diagnostics is not None else {})):
             if handle.cancel_requested():
                 break
@@ -275,12 +314,14 @@ def submit(repo,request,on_submit, *, bypass_snapshot=False, diagnostics=None):
         if len(processed) != len(observed):
             raise WorkBusyError("扫描有未产出且无失败记录的证券，请重新扫描")
         def verify_source():
+            if request.symbols is None and (absent, universe) != _audit_universe(repo, asset, cutoff, observed):
+                raise WorkBusyError("扫描期间证券清单发生更新，请重新扫描")
             if source_identity(repo,asset,cutoff,request.price_basis)!=version:
                 raise WorkBusyError("扫描期间行情、复权或停牌凭证发生更新，请重新扫描")
 
         def persist():
             theory_screen_snapshot.publish(repo, {
-                "settings": settings, "as_of": cutoff.isoformat(), "source_version": version,
+                "settings": settings, "as_of": cutoff.isoformat(), "source_version": version, "universe": universe,
                 "rows": [row for chunk in staged.values() for row in chunk["rows"]],
                 "errors": {symbol: error for chunk in staged.values() for symbol, error in chunk["errors"].items()},
                 "total": total, "processed": total, "absent": [], "done": True, "complete": True, "error": None,
@@ -288,7 +329,7 @@ def submit(repo,request,on_submit, *, bypass_snapshot=False, diagnostics=None):
                 observed_on=cn_now().date(), algorithm=algorithm)
         has_errors = any(chunk["errors"] for chunk in staged.values())
         has_rows = any(chunk["rows"] for chunk in staged.values())
-        if request.symbols is None and not has_errors:
+        if request.symbols is None and not has_errors and not absent:
             handle.publish_verified(staged, persist=persist)
             backfill_if_pending()
         else:
@@ -322,6 +363,7 @@ def result(repo,task_id):
             "processed":progress.get("processed",0),
             "source_version":chunks[0]["source_version"] if chunks else None,
             "settings":chunks[0].get("settings") if chunks else None,
+            "universe":chunks[0].get("universe") if chunks else None,
             "rows":[row for chunk in chunks for row in chunk["rows"]],
             "errors":errors, "absent":absent,
             "complete":complete,

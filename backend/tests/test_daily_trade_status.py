@@ -306,3 +306,39 @@ def test_pending_evidence_only_masks_affected_keys_for_detail_reads(tmp_path):
 
     daily_trade_status._pending_path(tmp_path, "stock").write_bytes(b"unreadable")
     assert read_daily_status_many(tmp_path, "stock", [a, b], DAY, next_day) == {a: {}, b: {}}
+
+
+def test_failed_marker_survives_restart_and_partial_retry(tmp_path, monkeypatch):
+    from app.services import fs_utils
+    status = daily_trade_status
+    def fail(*args, **kwargs):
+        raise OSError("write failed")
+    a, b = "600000.SH", "600001.SH"
+    with monkeypatch.context() as patch:
+        patch.setattr(status, "observe_daily_status", fail)
+        patch.setattr(fs_utils, "atomic_write_parquet", fail)
+        status.record_daily_status(tmp_path, "stock", pl.DataFrame([zero_row(a), zero_row(b)]), "test")
+    status._PENDING_UNDURABLE.clear()
+    assert status.status_pending(tmp_path, "stock")
+    status.record_daily_status(tmp_path, "stock", pl.DataFrame([traded_row(a)]), "test")
+    assert status._pending_keys(tmp_path, "stock", [a, b], DAY, DAY) == {(b, DAY)}
+    status.record_daily_status(tmp_path, "stock", pl.DataFrame([zero_row(b)]), "test")
+    assert not status.status_pending(tmp_path, "stock")
+    assert DAY in read_daily_status(tmp_path, "stock", b, DAY, DAY)
+
+
+def test_memory_pending_recovers_after_all_writes_fail(tmp_path, monkeypatch):
+    from app.services import fs_utils
+    status = daily_trade_status
+    def fail(*args, **kwargs):
+        raise OSError("disk unavailable")
+    with monkeypatch.context() as patch:
+        patch.setattr(status, "observe_daily_status", fail)
+        patch.setattr(fs_utils, "atomic_write_parquet", fail)
+        patch.setattr(fs_utils, "atomic_write_text", fail)
+        status.record_daily_status(tmp_path, "stock", pl.DataFrame([zero_row("600000.SH")]), "test")
+    assert status.status_pending(tmp_path, "stock")
+    status.record_daily_status(tmp_path, "stock", pl.DataFrame([traded_row("000001.SZ")]), "test")
+    assert status.status_pending(tmp_path, "stock")
+    status.record_daily_status(tmp_path, "stock", pl.DataFrame([traded_row("600000.SH")]), "test")
+    assert not status.status_pending(tmp_path, "stock")

@@ -336,7 +336,7 @@ def _read_panel_size(chunk_size, days):
 
 def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw", bi_standard="81",
                    chunk_size=None, cancelled=None, on_error=None, on_error_record=None,
-                   screen_only=False, wave_observations=False, workers=None, diagnostics=None):
+                   screen_only=False, wave_observations=False, workers=None, diagnostics=None, between_panels=None):
     """Bounded matrix batches with independent, ordered process shards.
 
     A memory-bounded read panel supplies several compute chunks from one
@@ -361,13 +361,17 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
     chunk_size = CHUNK_SIZE if default_panel else chunk_size
     if not 1 <= chunk_size <= 128:
         raise ValueError("批量大小须为1至128")
-    end = as_of or svc.closed_through(now)
+    end = svc.analysis_day(now, as_of)
     if end > svc.closed_through(now):
         raise ValueError("分析日期必须已收盘")
     start = (end - timedelta(days=9000)).replace(day=1)
     read_size = _read_panel_size(chunk_size, (end - start).days + 1) if default_panel else chunk_size
     calendar_now = min(now, datetime.combine(end, svc.CLOSE_READY, tzinfo=now.tzinfo)) if as_of else now
     count = _worker_count(len(symbols), workers)
+    # Map a bounded read panel once. Small worker shards balance dense trees
+    # without forcing all workers to wait at each serial chunk boundary.
+    if screen_only and count > 1 and default_panel:
+        chunk_size = read_size
     sample_stride = max(1, ((len(symbols)+chunk_size-1)//chunk_size + _MAX_PROFILE_SAMPLES-1)//_MAX_PROFILE_SAMPLES)
     if diagnostics is not None:
         diagnostics.update(worker_count=count, panel_rows=read_size, archive_panel_read_ms=0.0,
@@ -378,6 +382,8 @@ def analyze_market(repo, symbols, periods, now, as_of=None, *, price_basis="raw"
         for offset in range(0, len(symbols), read_size):
             if cancelled and cancelled():
                 return
+            if offset and between_panels is not None:
+                between_panels()
             panel_members = symbols[offset:offset + read_size]
             start_read = perf_counter() if diagnostics is not None else 0
             try:

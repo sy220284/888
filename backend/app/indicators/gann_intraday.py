@@ -3,7 +3,7 @@ from collections import defaultdict
 from math import isclose
 
 from app.services.minute_adjust import MinutePriceBasisError
-from app.services.theory_minute import local_stamp, session_minutes
+from app.services.theory_minute import local_stamp, session_minutes, session_status
 
 
 def extreme_order(day, minutes, *, allow_closing_auction=False):
@@ -11,11 +11,14 @@ def extreme_order(day, minutes, *, allow_closing_auction=False):
     if not minutes:
         return result
     minutes = session_minutes(minutes, allow_closing_auction=allow_closing_auction)
-    if minutes is None:
-        return result
-    equal = lambda a,b: isclose(a,b,rel_tol=1e-10,abs_tol=1e-8)
-    if not equal(max(row["high"] for row in minutes),day["high"]) or not equal(min(row["low"] for row in minutes),day["low"]):
-        return {**result,"status":"price_coordinates_mismatch"}
+    status = session_status(day, minutes)
+    if status != "complete":
+        if status == "incomplete_session":
+            return result
+        return {**result, "status": "price_coordinates_mismatch" if status == "daily_price_mismatch" else status}
+
+    def equal(a, b):
+        return isclose(a, b, rel_tol=1e-10, abs_tol=1e-8)
     high = [row["datetime"] for row in minutes if equal(row["high"],day["high"])]
     low = [row["datetime"] for row in minutes if equal(row["low"],day["low"])]
     if not high or not low:

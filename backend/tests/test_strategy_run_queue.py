@@ -247,3 +247,18 @@ def test_strategy_execution_allows_repository_cold_cache_refresh():
     with manager.execution(), shared_heavy_job_limiter.slot("exclusive", timeout=0):
         assert shared_heavy_job_limiter.in_use == shared_heavy_job_limiter.capacity
     assert shared_heavy_job_limiter.in_use == 0
+
+
+def test_screen_hands_one_drained_panel_to_waiting_strategy():
+    mgr = q.StrategyRunManager()
+    events = []
+    def scan(handle):
+        events.append("panel")
+        mgr.get_or_submit(("theory-screen", 2), ["x"], lambda h: events.append("next"))
+        other = mgr.get_or_submit(("stock",), ["s"], lambda h: events.append("interactive"))
+        mgr.serve_waiting_strategy()
+        assert other.snapshot()["done"]
+        events.append("resume")
+    first = mgr.get_or_submit(("theory-screen", 1), ["x"], scan)
+    _wait_done(first)
+    assert events[:3] == ["panel", "interactive", "resume"]

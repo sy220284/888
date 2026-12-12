@@ -4,12 +4,13 @@ Absence from a provider response is never evidence of suspension. Keep the
 original daily observation's reason before the normalizer removes it.
 Current archive reconstruction, not historical vendor publication timestamps.
 """
+import json
 import logging
 import sqlite3
-from threading import RLock
 from contextlib import closing
 from datetime import date
 from pathlib import Path
+from threading import RLock
 
 import polars as pl
 
@@ -19,7 +20,7 @@ from app.services.today_research import closed_through
 DB = "daily_trade_status.sqlite3"
 _PENDING_LOCK = RLock()
 # Fail closed in-process if the durable marker itself could not be written.
-_PENDING_UNDURABLE = set()
+_PENDING_UNDURABLE: dict[Path, set[tuple[str, date]]] = {}
 logger = logging.getLogger(__name__)
 
 
@@ -33,7 +34,29 @@ def _pending_path(root, asset):
 
 def status_pending(root, asset):
     marker = _pending_path(root, asset)
-    return marker in _PENDING_UNDURABLE or marker.exists()
+    return marker in _PENDING_UNDURABLE or marker.exists() or marker.with_suffix(".json").exists()
+
+
+def _read_pending(marker):
+    keys = set(_PENDING_UNDURABLE.get(marker, ()))
+    journal = marker.with_suffix(".json")
+    if journal.exists():
+        entries = json.loads(journal.read_text(encoding="utf-8"))
+        if not isinstance(entries, list):
+            raise ValueError("补录日志格式无效")
+        for entry in entries:
+            if not isinstance(entry, list) or len(entry) != 2:
+                raise ValueError("补录日志字段无效")
+            symbol, day = entry
+            if not isinstance(symbol, str) or not symbol:
+                raise ValueError("补录证券代码无效")
+            keys.add((symbol, date.fromisoformat(day)))
+    if marker.exists():
+        frame = pl.read_parquet(marker, columns=["symbol", "date"], glob=False)
+        if frame.schema != {"symbol": pl.String, "date": pl.Date} or frame.drop_nulls().height != frame.height:
+            raise ValueError("补录清单格式无效")
+        keys.update(frame.iter_rows())
+    return keys
 
 
 def record_daily_status(root, asset, frame, source):
@@ -44,30 +67,50 @@ def record_daily_status(root, asset, frame, source):
     """
     if asset not in ("stock", "etf") or frame.is_empty() or not {"date", "symbol"} <= set(frame.columns):
         return
-    from app.services.fs_utils import atomic_write_parquet
+    if not {"open", "high"} <= set(frame.columns):
+        return
+    from app.services.fs_utils import atomic_write_parquet, atomic_write_text
 
     marker = _pending_path(root, asset)
+    journal = marker.with_suffix(".json")
     with _PENDING_LOCK:
+        cutoff = closed_through(cn_now())
         try:
-            cutoff = closed_through(cn_now())
             observe_daily_status(root, asset, frame, source, cutoff=cutoff)
-            if marker.exists():
-                keys = frame.filter(pl.col("date") <= cutoff).select("symbol", "date").drop_nulls().unique()
-                pending = pl.read_parquet(marker).join(keys, on=["symbol", "date"], how="anti")
-                if pending.is_empty():
-                    marker.unlink()
-                else:
-                    atomic_write_parquet(pending, marker)
         except Exception:  # The primary data has already committed.
             logger.warning("非交易凭证记录失败 (asset=%s, source=%s)", asset, source, exc_info=True)
+            succeeded = False
+        else:
+            if not status_pending(root, asset):
+                return
+            succeeded = True
+        keys = set(frame.filter(pl.col("date") <= cutoff).select("symbol", "date").drop_nulls().iter_rows())
+        if not succeeded:
+            _PENDING_UNDURABLE.setdefault(marker, set()).update(keys)
+        try:
+            pending = _read_pending(marker)
+        except (OSError, ValueError, TypeError, pl.exceptions.PolarsError):
+            logger.exception("无法核对待补录范围，保留原清单 (asset=%s)", asset)
+            return
+        if succeeded:
+            pending.difference_update(keys)
+        try:
+            if pending:
+                rows = pl.DataFrame(sorted(pending), schema=["symbol", "date"], orient="row")
+                atomic_write_parquet(rows, marker)
+            else:
+                marker.unlink(missing_ok=True)
+            journal.unlink(missing_ok=True)
+        except (OSError, pl.exceptions.PolarsError):
+            logger.exception("补录清单写入失败，改用独立日志 (asset=%s)", asset)
+            _PENDING_UNDURABLE[marker] = pending
             try:
-                keys = frame.filter(pl.col("date") <= closed_through(cn_now())).select("symbol", "date").drop_nulls()
-                if marker.exists():
-                    keys = pl.concat([pl.read_parquet(marker), keys], how="vertical_relaxed")
-                atomic_write_parquet(keys.unique(), marker)
-            except Exception:
-                _PENDING_UNDURABLE.add(marker)
-                logger.exception("无法登记停牌凭证待补录范围 (asset=%s)", asset)
+                atomic_write_text(journal, json.dumps(sorted(pending), default=str), durable=True)
+                marker.unlink(missing_ok=True)
+            except OSError:
+                logger.exception("补录日志写入失败，保留内存记录 (asset=%s)", asset)
+                return
+        _PENDING_UNDURABLE.pop(marker, None)
 
 
 def observe_daily_status(root, asset_type, frame, source, *, cutoff=None):
@@ -132,18 +175,12 @@ def read_daily_status(root, asset_type, symbol, start, end):
 def _pending_keys(root, asset_type, symbols, start, end):
     """None means the affected scope cannot be proved; fail closed."""
     marker = _pending_path(root, asset_type)
-    if marker in _PENDING_UNDURABLE:
-        return None
     try:
-        if not marker.exists():
-            return set()
-        keys = pl.read_parquet(marker, columns=["symbol", "date"], glob=False)
-        if (keys.schema != {"symbol": pl.String, "date": pl.Date}
-                or keys.drop_nulls().height != keys.height):
-            return None
-        return set(keys.filter(pl.col("symbol").is_in(symbols)
-                               & pl.col("date").is_between(start, end)).iter_rows())
-    except (OSError, pl.exceptions.PolarsError):
+        allowed = set(symbols)
+        with _PENDING_LOCK:
+            return {(symbol, day) for symbol, day in _read_pending(marker)
+                    if symbol in allowed and start <= day <= end}
+    except (OSError, ValueError, TypeError, pl.exceptions.PolarsError):
         return None
 
 

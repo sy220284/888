@@ -7,6 +7,8 @@ from contextlib import closing, contextmanager
 from hashlib import sha256
 from pathlib import Path
 
+from pydantic_core import from_json
+
 _PREFIX = "theory-snapshot-"
 _VERSION = 2
 _KEEP_DATES = 32
@@ -51,8 +53,10 @@ def _decode(row):
         raw = zlib.decompress(packed)
         if sha256(raw).hexdigest() != checksum:
             raise SnapshotCorrupt("收盘快照校验失败")
-        payload = json.loads(raw)
-    except (zlib.error, UnicodeError, json.JSONDecodeError) as exc:
+        payload = from_json(raw, cache_strings="keys")
+    except SnapshotCorrupt:
+        raise
+    except (zlib.error, UnicodeError, ValueError) as exc:
         raise SnapshotCorrupt("收盘快照无法读取") from exc
     if not isinstance(payload, dict) or not {"rows", "errors", "settings", "as_of", "source_version"}.issubset(payload):
         raise SnapshotCorrupt("收盘快照结构不完整")
@@ -75,11 +79,23 @@ def read_id(repo, task_id):
         ).fetchone()) if db else None
 
 
-def latest(repo, settings, cutoff, *, exact=False):
+def latest(repo, settings, cutoff, *, exact=False, overview=False):
     with _reader(repo) as db:
         if db is None:
             return None
         comparison = "=" if exact else "<="
+        # A compact projection keeps the full membership for source validation
+        # without reading thousands of chart proofs and signal dictionaries.
+        if overview and db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='screen_overview'").fetchone():
+            row = db.execute(
+                f"""SELECT s.task_id, o.checksum, o.packed FROM snapshots s
+                    LEFT JOIN screen_overview o ON o.task_id=s.task_id AND o.source_checksum=s.checksum
+                    WHERE s.profile=? AND s.deadline{comparison}? ORDER BY s.deadline DESC LIMIT 1""",
+                (_profile(settings), cutoff.isoformat()),
+            ).fetchone()
+            if row and row[1] is not None:
+                return _decode(row)
         rows = db.execute(
             f"""SELECT task_id, checksum, packed FROM snapshots
                 WHERE profile=? AND deadline{comparison}? ORDER BY deadline DESC""",
@@ -104,6 +120,10 @@ def publish(repo, payload, *, validate, ledger_observations=None, observed_on=No
     payload = {**payload, "snapshot_schema": _VERSION, "task_id": task_id}
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, allow_nan=False).encode()
     checksum, packed = sha256(raw).hexdigest(), zlib.compress(raw)
+    fields = ("symbol", "latest_bar", "chan", "elliott", "gann")
+    overview = {**payload, "rows": [{k: row.get(k) for k in fields} for row in payload["rows"]]}
+    compact = json.dumps(overview, separators=(",", ":"), allow_nan=False).encode()
+    projection = (task_id, checksum, sha256(compact).hexdigest(), zlib.compress(compact, level=1))
     file = _path(repo)
     file.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(file, timeout=15)) as db, db:
@@ -112,6 +132,9 @@ def publish(repo, payload, *, validate, ledger_observations=None, observed_on=No
             profile TEXT NOT NULL, deadline TEXT NOT NULL, task_id TEXT NOT NULL UNIQUE,
             checksum TEXT NOT NULL, packed BLOB NOT NULL, PRIMARY KEY(profile, deadline)
         )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS screen_overview (
+            task_id TEXT PRIMARY KEY, source_checksum TEXT NOT NULL,
+            checksum TEXT NOT NULL, packed BLOB NOT NULL)""")
         validate()
         if ledger_observations is not None:
             from datetime import date
@@ -128,4 +151,6 @@ def publish(repo, payload, *, validate, ledger_observations=None, observed_on=No
                        SELECT deadline FROM snapshots WHERE profile=?
                        ORDER BY deadline DESC LIMIT -1 OFFSET ?)""",
                    (profile, profile, _KEEP_DATES))
+        db.execute("INSERT OR REPLACE INTO screen_overview VALUES (?,?,?,?)", projection)
+        db.execute("DELETE FROM screen_overview WHERE task_id NOT IN (SELECT task_id FROM snapshots)")
     return payload

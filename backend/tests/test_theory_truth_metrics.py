@@ -482,3 +482,17 @@ def test_early_observations_have_separate_causal_matched_denominators():
     payload["chan"]["early_warning"]["observed_at"] = bars[20]["date"].isoformat()
     with pytest.raises(ValueError, match="未来"):
         evaluate_early_observations(payload, bars, truth_counters(), set(), [])
+
+
+def test_published_wave_keeps_abstentions_and_short_unresolved_paths_separate():
+    from app.services.theory_truth_metrics import evaluate_published_wave
+    metrics = truth_counters()
+    selected = {"direction": "up", "targets": [12], "invalidation": 8,
+                "observed_at": START.isoformat(), "evidence_known_at": START.isoformat()}
+    forecast = {"selected": {"elliott": selected}}
+    evaluate_published_wave({}, START, [], metrics)
+    evaluate_published_wave(forecast, START, [{"high": 11, "low": 9}], metrics)
+    evaluate_published_wave(forecast, START, [{"high": 12, "low": 8}], metrics)
+    bucket = metrics["elliott_published"]
+    assert (bucket["observations"], bucket["selected"], bucket["abstained"]) == (3, 2, 1)
+    assert (bucket["eligible"], bucket["same_bar_unknown"], bucket["outcome_unavailable"]) == (1, 1, 1)

@@ -25,11 +25,11 @@ import argparse
 import json
 import os
 import sys
-from hashlib import sha256
 import time
 from bisect import bisect_left
 from datetime import date, datetime, timedelta
 from datetime import time as dtime
+from hashlib import sha256
 from pathlib import Path
 from random import Random
 from zoneinfo import ZoneInfo
@@ -37,17 +37,17 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.indicators import elliott_governance
-from app.indicators.elliott import wave_scenarios
 from app.services.theory_archive import Archive, ReplayRepo, archive_symbol
 from app.services.theory_market_benchmark import sample_symbols
-from app.services.theory_price_basis import project_prices
 from app.services.theory_paired_evidence import evidence_pairs, summarize_evidence_pairs
+from app.services.theory_price_basis import project_prices
 from app.services.theory_truth_metrics import (
     HORIZONS,
     evaluate_chan_points,
     evaluate_early_observations,
     evaluate_elliott_ranks,
     evaluate_gann_time_windows,
+    evaluate_published_wave,
     forward_excursion,
     main_table_fdr,
     sample_medians,
@@ -222,8 +222,9 @@ def main():
             repo = ReplayRepo(symbol, rows, events, cutoff)
             now = datetime.combine(cutoff, dtime(16, 0), TZ)
             try:
+                scenarios = {}
                 payload = analyze_three_theories(repo, symbol, "day", now, cutoff,
-                                                 price_basis="qfq")
+                                                 price_basis="qfq", capture_wave=scenarios)
                 if payload["cutoff"] != cutoff.isoformat() or \
                         any(b["date"][:10] > cutoff.isoformat() for b in payload["bars"]):
                     raise ValueError("future input leakage")
@@ -250,7 +251,6 @@ def main():
                                  samples[segment], after=args.split if segment == "holdout" else None)
             evaluate_early_observations(payload, all_bars, metrics[segment], seen, samples[segment],
                                         after=args.split if segment == "holdout" else None)
-            scenarios = wave_scenarios([{**b} for b in payload["bars"]], period="day")
             evaluate_elliott_ranks(scenarios, future, metrics[segment], seen)
             records, personalities = {}, {}
             for record in [*scenarios["recognition"], *scenarios["active"]]:
@@ -271,6 +271,7 @@ def main():
                 finally:
                     elliott_governance.PROPORTION_PROXY_TOLERANCE = DEFAULT_TOLERANCE
             forecast = payload.get("forecast") or {}
+            evaluate_published_wave(forecast, cutoff, future, metrics[segment])
             if pairs is not None:
                 pairs.extend({**row, "symbol":symbol, "segment":segment}
                              for row in evidence_pairs(forecast, future, cutoff, session_axis, seen))

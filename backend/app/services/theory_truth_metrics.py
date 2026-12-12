@@ -284,6 +284,29 @@ def _identity_key(identity):
     return identity["pattern"], tuple(identity["points"])
 
 
+def evaluate_published_wave(forecast, cutoff, future_bars, metrics):
+    """One observation per close, including abstentions. Rank cohorts are separate."""
+    bucket = metrics["elliott_published"]
+    bucket["observations"] += 1
+    item = (forecast.get("selected") or {}).get("elliott")
+    if not item:
+        bucket["abstained"] += 1
+        return
+    stamp = cutoff.isoformat()
+    if (item.get("observed_at") != stamp or not item.get("evidence_known_at")
+            or item["evidence_known_at"][:10] > stamp or item.get("direction") not in ("up", "down")
+            or item.get("invalidation") is None or not item.get("targets")):
+        raise ValueError("发布主选缺少可核验的当日方向证据")
+    bucket["selected"] += 1
+    path = future_bars[:60]
+    outcome = Counter()
+    evaluate_wave_invalidation(item, path, outcome)
+    if not path or (len(path) < 60 and outcome["neither"]):
+        bucket["outcome_unavailable"] += 1
+    else:
+        bucket.update(outcome)
+
+
 def evaluate_elliott_ranks(scenarios, future_bars, metrics, seen):
     """Outcome accounting per governance rank (primary / co-leader / alternate).
 

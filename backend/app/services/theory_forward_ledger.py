@@ -119,6 +119,11 @@ def register_in_transaction(db, observations, cutoff, *, observed_on, settings=N
     db.execute("""INSERT INTO forward_status_v2 VALUES (?,?,?,NULL)
         ON CONFLICT(profile,algorithm) DO UPDATE SET pending_on=excluded.pending_on,error=NULL""",
                (profile, algorithm, cutoff.isoformat()))
+    # A new close advances open horizons from earlier calculation versions too.
+    db.execute("""UPDATE forward_status_v2 SET pending_on=? WHERE profile=? AND algorithm IN (
+        SELECT algorithm FROM forward_entries_v2 WHERE profile=? AND algorithm<>?
+        AND (h5_json IS NULL OR h10_json IS NULL OR h20_json IS NULL))""",
+               (cutoff.isoformat(), profile, profile, algorithm))
     return cursor.rowcount
 
 
@@ -142,7 +147,7 @@ def _daily_bars(repo, symbol, start, end, profile):
         raise ValueError("账本证券资产口径不一致")
     prepared = _prepare_history(repo, symbol, start, end,
                                 datetime.combine(end, time(23, 59), CN_TZ), basis)
-    sessions, nontrading, _, _, history, *_ = prepared.source
+    sessions, nontrading, history = prepared.sessions, prepared.nontrading, prepared.history
     if start not in sessions:
         raise ValueError("首次观察日缺少交易日历证据")
     by_day = {bar["date"]: bar for bar in history}
@@ -217,14 +222,13 @@ def backfill(repo, as_of, *, settings=None, algorithm=None, load_bars=None):
     return {"examined": len(pending), "resolved": resolved, "errors": errors}
 
 
-def needs_backfill(repo, settings, algorithm=None):
-    profile, algorithm = _scope(settings, algorithm)
+def pending_versions(repo, settings):
+    profile, _ = _scope(settings, "")
     if not _path(repo).exists():
-        return False
+        return []
     with closing(_connect(repo)) as db:
-        row = db.execute("SELECT pending_on FROM forward_status_v2 WHERE profile=? AND algorithm=?",
-                         (profile, algorithm)).fetchone()
-    return bool(row and row[0])
+        return [row[0] for row in db.execute(
+            "SELECT algorithm FROM forward_status_v2 WHERE profile=? AND pending_on IS NOT NULL", (profile,))]
 
 
 def summary(repo, *, settings=None, algorithm=None):
@@ -239,6 +243,13 @@ def summary(repo, *, settings=None, algorithm=None):
                           (profile, algorithm)).fetchall()
         status = db.execute("SELECT pending_on,error FROM forward_status_v2 WHERE profile=? AND algorithm=?",
                             (profile, algorithm)).fetchone()
+        previous = db.execute("""SELECT algorithm, count(*),
+            sum(h5_json IS NULL OR h10_json IS NULL OR h20_json IS NULL)
+            FROM forward_entries_v2 WHERE profile=? AND algorithm<>? GROUP BY algorithm""",
+                              (profile, algorithm)).fetchall()
+    if previous:
+        out["previous_versions"] = [{"algorithm": v, "registered": n, "pending": pending}
+                                    for v, n, pending in previous]
     out["registered"] = len(rows)
     out["backfill_pending"] = bool(status and status[0])
     for row in rows:

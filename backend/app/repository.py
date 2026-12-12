@@ -1829,7 +1829,8 @@ class KlineRepository:
 
         path = _path(self.store.data_dir)
         asset = self.resolve_asset_type(symbol)
-        pin_auxiliary(path, path.with_name(path.name + "-wal"), _pending_path(self.store.data_dir, asset))
+        marker = _pending_path(self.store.data_dir, asset)
+        pin_auxiliary(path, path.with_name(path.name + "-wal"), marker, marker.with_suffix(".json"))
         return read_daily_status(self.store.data_dir, asset, symbol, start, end)
 
     def get_daily_nontrading_evidence_batch(self, symbols, start, end, asset_type):
@@ -1837,7 +1838,8 @@ class KlineRepository:
         from app.services.market_raw_snapshot import pin_auxiliary
 
         path = _path(self.store.data_dir)
-        pin_auxiliary(path, path.with_name(path.name + "-wal"), _pending_path(self.store.data_dir, asset_type))
+        marker = _pending_path(self.store.data_dir, asset_type)
+        pin_auxiliary(path, path.with_name(path.name + "-wal"), marker, marker.with_suffix(".json"))
         return read_daily_status_many(self.store.data_dir, asset_type, symbols, start, end)
 
     def get_theory_factor_events(self, symbol: str, end: date, asset_type: str) -> pl.DataFrame:

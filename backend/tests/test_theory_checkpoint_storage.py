@@ -1,12 +1,12 @@
 """Durable shared theory states: roundtrip, capacity and exact resume."""
-from datetime import date, timedelta
-from math import sin
-from types import SimpleNamespace
-from contextlib import closing
-from hashlib import sha256
 import json
 import sqlite3
 import zlib
+from contextlib import closing
+from datetime import date, timedelta
+from hashlib import sha256
+from math import sin
+from types import SimpleNamespace
 
 import pytest
 
@@ -150,3 +150,25 @@ def test_market_working_set_fits_checkpoint_budget(tmp_path):
         assert conn.execute("SELECT count(*) FROM checkpoints").fetchone() == (len(rows),)
         assert conn.execute("SELECT entries,bytes FROM theory_cache_budget WHERE name='checkpoints'").fetchone() == (
             len(rows), len(rows) * size)
+
+
+def test_panel_waits_for_concurrent_writer_without_losing_batch(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    entered = Event()
+    def write():
+        with store.cache_write_batch(SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))):
+            store._write_checkpoint(tmp_path, "contended", {"ok": True})
+            entered.set()
+
+    with ThreadPoolExecutor(max_workers=1) as pool, closing(store._open(tmp_path)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        future = pool.submit(write)
+        assert entered.wait(5)
+        # Previously the batch was discarded after the 500 ms reader timeout.
+        from time import sleep
+        sleep(0.65)
+        other.commit()
+        future.result(timeout=5)
+    assert store._read_checkpoint(tmp_path, "contended") == {"ok": True}

@@ -18,7 +18,10 @@ from app.indicators.chan_f1 import analyze_f1
 from app.indicators.chan_strokes import BiStandard, analyze_chan_profile, chan_pen_tail
 from app.indicators.elliott import confirmed_pivots, wave_geometry_seed, wave_scenarios
 from app.indicators.elliott_coarse import (
-    coarse_wave_interval, coarse_wave_stability, rank_wave_history, wave_history_identity,
+    coarse_wave_interval,
+    coarse_wave_stability,
+    rank_wave_history,
+    wave_history_identity,
 )
 from app.indicators.elliott_cross_period import reconcile_candidates, reconcile_month_through_weeks
 from app.indicators.elliott_grammar import parse_wave_grammar
@@ -41,8 +44,8 @@ from app.indicators.theory_forecasts import build_forecast
 from app.indicators.theory_search_budget import SearchLedger
 from app.polars_guard import guarded_collect
 from app.repository import RawDailyUnavailable
-from app.services.shared_work import SharedWork
 from app.services.market_raw_snapshot import read_scope
+from app.services.shared_work import SharedWork
 from app.services.theory_checkpoints import (
     cached_gann_swing,
     daily_f1_checkpoint,
@@ -53,7 +56,13 @@ from app.services.theory_minute import read_minutes
 from app.services.theory_price_basis import TheoryInputError, project_prices, project_prices_batch
 from app.services.theory_rulebook import rulebook_provenance
 from app.services.theory_structure_store import cached_structure, code_version, read_structure
-from app.services.today_research import CLOSE_READY, VENUES, calendar_days, closed_through
+from app.services.today_research import (
+    CLOSE_READY,
+    VENUES,
+    calendar_days,
+    closed_through,
+    expected_day,
+)
 from chan import (
     alignment_series,
     boll_state,
@@ -655,6 +664,14 @@ def _project_histories(repo, histories, end, price_basis):
     return result, errors
 
 
+def analysis_day(now, as_of):
+    if as_of is not None:
+        return as_of
+    # Only a published calendar can justify skipping a non-session. With
+    # unknown coverage retain the unverified cutoff and withhold forecasts.
+    return expected_day(now) or closed_through(now)
+
+
 def _analyze_three_theories(
     repo, symbol: str, period: Period, now: datetime, as_of: date | None = None,
     anchor: date | None = None, side: str | None = None, unit: float | None = None,
@@ -662,14 +679,14 @@ def _analyze_three_theories(
     price_basis: Literal["raw", "qfq", "hfq"] = "raw",
     verify_intraday: bool = False,
     minutes: int = 5, session_count: int = 10, *, prepared=None, screen_only=False, theory: TheoryName | None = None,
-    cache_only: bool = False,
+    cache_only: bool = False, capture_wave=None,
 ) -> dict:
     cutoff = closed_through(now)
     if as_of is not None and as_of > cutoff:
         raise ValueError("分析日期必须在已收盘日期范围内")
     if cache_only and not screen_only:
         raise ValueError("cache_only 只允许与 screen_only 投影路径组合使用")
-    end = as_of or cutoff
+    end = analysis_day(now, as_of)
     if period == "minute" and anchor is not None:
         raise ValueError("分钟周期使用已确认拐点自动选锚")
     start = _period_start(end, period)
@@ -761,13 +778,13 @@ def _analyze_three_theories(
         value = _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit,
                                    bi_standard, price_basis, verify_intraday, raw_history,
                                    history, sessions, nontrading, rows, bars, daily_coverage, payload, prepared,
-                                   screen_only=screen_only, theory=theory)
+                                   screen_only=screen_only, theory=theory, capture_wave=capture_wave)
         return _screen_projection(value) if screen_only else value
 
     # Intraday verification reads additional source minutes; its evidence
     # cannot be keyed by daily input alone. Other analysis inputs have all
     # been frozen and hashed before admitting shared computation.
-    if verify_intraday:
+    if verify_intraday or capture_wave is not None:
         if cache_only:
             raise TheoryEvidenceUnavailable("盘中核验结果不进入存证投影")
         return deepcopy(calculate())
@@ -947,7 +964,7 @@ def _calculate_gann(payload, repo, symbol, period, now, anchor, side, unit, pric
 
 def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_standard,
                         price_basis, verify_intraday, raw_history, history, sessions,
-                        nontrading, rows, bars, daily_coverage, payload, prepared, *, screen_only=False, theory=None):
+                        nontrading, rows, bars, daily_coverage, payload, prepared, *, screen_only=False, theory=None, capture_wave=None):
     bind_axis(bars, symbol, (symbol, period, price_basis) if period != 'minute' else None)
     want_chan = theory in (None, "chan")
     want_elliott = theory in (None, "elliott")
@@ -1024,6 +1041,8 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
                     selection_only=screen_only, chart_digest=chart_digest)
                 period_counts[target], active_counts[target] = scenarios["recognition"], scenarios["active"]
                 if target == period:
+                    if capture_wave is not None:
+                        capture_wave.update(deepcopy(scenarios))
                     payload["elliott_projection_coverage"] = scenarios.get("projection_coverage")
                     if not screen_only:
                         payload["elliott_governance"] = scenarios["governance"]
@@ -1086,11 +1105,11 @@ def analyze_three_theories(
     price_basis: Literal["raw", "qfq", "hfq"] = "raw",
     verify_intraday: bool = False,
     minutes: int = 5, session_count: int = 10,
-    *, theory: TheoryName | None = None,
+    *, theory: TheoryName | None = None, capture_wave=None,
 ) -> dict:
     with theory_scope():
         return _analyze_three_theories(repo, symbol, period, now, as_of, anchor, side, unit,
-                                      bi_standard, price_basis, verify_intraday, minutes, session_count, theory=theory)
+                                      bi_standard, price_basis, verify_intraday, minutes, session_count, theory=theory, capture_wave=capture_wave)
 
 
 def cached_screen_projection(repo, symbol: str, period: Period, now: datetime, as_of: date | None = None,
@@ -1114,7 +1133,7 @@ def analyze_theory_periods(repo, symbol, periods, now, as_of=None, *,
     if not periods or len(set(periods)) != len(periods) or set(periods)-{"day","week","month"}:
         raise ValueError("批量分析只接受唯一日周月周期")
     cutoff = closed_through(now)
-    end = as_of or cutoff
+    end = analysis_day(now, as_of)
     if end > cutoff:
         raise ValueError("分析日期必须在已收盘日期范围内")
     calendar_now = min(now, datetime.combine(end, CLOSE_READY, tzinfo=now.tzinfo)) if as_of else now

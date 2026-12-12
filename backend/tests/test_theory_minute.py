@@ -97,7 +97,7 @@ def test_daily_service_feeds_verified_minute_order_to_gann_swing():
     repo.days.insert(0, DAY - timedelta(days=2))
     for day, high, low in zip(repo.days, [10., 11., 12.], [9., 10., 8.], strict=True):
         center = (high + low) / 2
-        session = [{**row, "high": center, "low": center} for row in minute_rows(day)]
+        session = [{**row, "high": center, "low": center, "open": center, "close": center} for row in minute_rows(day)]
         session[10]["high"] = high
         session[200]["low"] = low
         if day == DAY:

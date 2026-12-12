@@ -4,7 +4,7 @@ import { ChanCenterTransitions } from './ChanCenterTransitions'
 import { CenterEvolutionTimeline, ChanF1Timeline } from './ChanF1Timeline'
 import { GrammarTreeGraph, ThrowOverTimeline } from './ElliottGraphics'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { SeriesMarker, Time, UTCTimestamp } from 'lightweight-charts'
 import { AnalysisKChart, type LevelType, type PriceLevel } from './AnalysisKChart'
 import type { KlineRow, LevelSeries, WaveIntervalRequest } from '@/lib/api'
@@ -65,16 +65,19 @@ function ForecastRow({row}: {row:TheoryForecastCandidate}) {
 }
 function ForecastPanel({forecast,tab,joint}:{forecast:TheoryForecast;tab:Tab;joint:boolean}) {
   if(forecast.status==='unavailable') return <p role="status" className="text-xs text-muted">观察日或连续行情缺失，暂不生成预测。</p>
+  const featured=forecast.selected[tab] ?? (tab==='elliott' && forecast.elliott[0]?.scope==='structure_watch' ? forecast.elliott[0] : null)
+  const featuredKey=featured ? hashKey([featured]) : null
+  const featuredIndex=featuredKey ? forecast[tab].findIndex(row=>hashKey([row])===featuredKey) : -1
+  const alternatives=forecast[tab].filter((_,index)=>index!==featuredIndex)
   const status:Record<string,string>={unanimous:'三方方向一致（未校准）',partial_agreement:'部分方向一致',conflict:'方向有冲突',insufficient:'共同证据不足'}
   return <section className="space-y-2 rounded-md border border-border/60 p-3 text-xs" aria-label="当前走势条件研判">
     <header className="flex flex-wrap items-center justify-between gap-1"><h3 className="font-medium text-sm">当前走势条件研判</h3>{joint && <span className="text-muted">{status[forecast.agreement.status]??'待证'}</span>}</header>
     <p className="text-muted">观察 {forecast.origin_date} · 截面价 {formatPrice(forecast.origin_close)} · 历史形态与当前候选独立；规则得分未经概率校准。</p>
     {tab === 'elliott' && forecast.elliott_selection_status && <p>波浪主选 {elliottSelectionStatusName(forecast.elliott_selection_status)}{forecast.elliott_selection_status === 'tied' ? '：同区间多组主选证据打平，系统主动弃权，未指定主选情景。' : forecast.elliott_selection_status === 'unavailable' ? '：当前证据不足以指定主选。' : forecast.elliott_selection_status === 'watch_only' ? '：结构仍在形成，只展示观察情景，暂不投方向票。' : forecast.elliott_selection_status === 'no_valid_projection' ? '：主选的目标或失效条件未通过当前价格检查，不以备选替代。' : '。'}</p>}
     {joint && <dl className="grid grid-cols-3 gap-2">{(Object.keys(tabs) as Tab[]).map(key=><div key={key}><dt className="text-muted">{tabs[key]}</dt><dd>{forecast.selected[key]?forecast.selected[key]!.direction==='up'?'向上':'向下':'证据不足'}</dd></div>)}</dl>}
-    {forecast.selected[tab] ? <ForecastRow row={forecast.selected[tab]!}/>
-      : tab==='elliott'&&forecast.elliott[0]?.scope==='structure_watch' ? <ForecastRow row={forecast.elliott[0]}/>
+    {featured ? <ForecastRow row={featured}/>
       : <p className="text-muted">{tab === 'elliott' && forecast.elliott_selection_status === 'tied' ? '平票弃权：同区间多组主选证据打平，系统主动弃权，未指定主选情景。' : '当前周期无符合条件的预测候选。'}</p>}
-    {forecast[tab].length>1 && <details className="space-y-2"><summary>备选证据（{forecast[tab].length-1}）</summary>{forecast[tab].slice(1).map((row,i)=><ForecastRow key={row.method+row.anchor_date+i} row={row}/>)}</details>}
+    {alternatives.length>0 && <details className="space-y-2"><summary>备选证据（{alternatives.length}）</summary>{alternatives.map((row,i)=><ForecastRow key={row.method+row.anchor_date+i} row={row}/>)}</details>}
     {tab==='elliott' && !!forecast.stock_wave_projections?.length && <details className="space-y-2"><summary>个股历史同尺度浪型投射（{forecast.stock_wave_projections.length}）</summary>
       {forecast.stock_wave_projections.map((row,i)=><div key={row.method+row.anchor_date+row.radius+i} className="rounded-md border border-border/60 p-2 space-y-1"><p>{methodName(row.method)} · 锚点 {row.anchor_date} · 同尺度样本 {row.sample_count}/{row.eligible_count}</p><p>历史条件目标区间 {row.target_range.map(formatPrice).join(" / ")}</p><p>{row.median_target==null?"中位目标已触及或超出硬规则":`可观察中位目标 ${formatPrice(row.median_target)}`}{row.remaining_bars&&` · 剩余 ${row.remaining_bars[0]}–${row.remaining_bars[1]} 根`}</p><p className="text-muted">历史几何候选样本 · 独立留后评价</p></div>)}
     </details>}
@@ -510,7 +513,8 @@ export function ThreeTheories({ symbol, screenPreview, market, active = true }: 
   // 检查器「研究」页签：研究层与规则层物理分区，研究数字不进入结论条。
   const researchPane = <div className="space-y-3 text-xs">
     <p className="flex items-center gap-2 text-muted"><ResearchBadge />研究层证据仅供人工核查，不进入结论条与规则层判断。</p>
-    {ledger.data ? <p>股票日线前复权 81 笔：{forwardLedgerLabel(ledger.data.registered, ledger.data.resolved)}{ledger.data.backfill_pending && " · 回填待重试"}</p>
+    {ledger.data ? <p>股票日线前复权 81 笔：{forwardLedgerLabel(ledger.data.registered, ledger.data.resolved)}{ledger.data.backfill_pending && " · 回填待重试"}
+      {ledger.data.previous_versions?.map(v=><span className="block" key={v.algorithm}>历史版本 {v.algorithm.slice(0,8)} · 登记 {v.registered} · 待核验 {v.pending}</span>)}</p>
       : ledger.isError ? <p className="text-muted">前向账本暂不可用。</p> : null}
     {data?.research?.gann_wide_reversal && <p>江恩宽幅两日反转（研究）：{data.research.gann_wide_reversal.direction ?? "未确认"}，不参与方向确认。</p>}
     {!!data?.elliott_grammar?.review_candidates?.length && <details className="space-y-2">

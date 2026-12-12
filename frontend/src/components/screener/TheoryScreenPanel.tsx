@@ -1,5 +1,5 @@
-import { useMemo, useState, type ReactNode } from 'react'
-import { useMutation,useQuery } from '@tanstack/react-query'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useMutation,useQuery,useQueryClient } from '@tanstack/react-query'
 import { Modal } from '@/components/Modal'
 import { api } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
@@ -44,7 +44,7 @@ export function TheoryScreenPanel({asset,asOf,maxDate,active}: {
   const task=submitted?.key===lookupKey?submitted:null
   const [preview,setPreview]=useState<(TheoryScreenPreview & { symbol:string; key:string })|null>(null)
   const published=useQuery({
-    queryKey:['theory-screen-published',lookupKey],
+    queryKey:QK.theoryScreenPublished(lookupKey),
     queryFn:()=>api.theoryScreenPublished({asset_type:asset,as_of:day||undefined,period,price_basis:basis,bi_standard:standard}),
     enabled:active&&!pool.trim(),
     refetchOnWindowFocus:true,
@@ -56,10 +56,17 @@ export function TheoryScreenPanel({asset,asOf,maxDate,active}: {
   const query=useQuery({queryKey:QK.theoryScreen(task?.task_id ?? ''),queryFn:()=>api.theoryScreenResult(task!.task_id),enabled:!!task && active,refetchInterval:q=>q.state.data?.done||q.state.error?false:1500})
   const cancel=useMutation({mutationFn:()=>api.cancelTheoryScreen(task!.task_id)})
   const taskResult=query.data?.done?query.data:null
+  const client=useQueryClient()
+  const completedId=taskResult?.task_id
+  useEffect(()=>{
+    if (!completedId || pool.trim()) return
+    for (const queryKey of [QK.theoryScreenPublished(lookupKey), QK.todayResearch, QK.forwardLedger]) {
+      void client.invalidateQueries({queryKey})
+    }
+  },[client,completedId,lookupKey,pool])
   const saved=pool.trim()?null:published.data
   const showsTask=!!taskResult && (!saved || (!!taskResult.rows.length &&
-    (taskResult.as_of ?? '') >= (saved.as_of ?? '') &&
-    (taskResult.task_id !== saved.task_id || saved.snapshot_state !== 'source_changed')))
+    (taskResult.as_of ?? '') > (saved.as_of ?? '')))
   const shownSnapshot=showsTask?null:saved
   const data=showsTask?taskResult:saved
   const running=launch.isPending||!!task&&!query.data?.done&&!query.error
@@ -131,13 +138,26 @@ export function TheoryScreenPanel({asset,asOf,maxDate,active}: {
       <button disabled={running} onClick={()=>launch.mutate()} className="px-3 py-2 bg-accent text-white rounded-btn text-sm disabled:opacity-50">{running?'计算中':'开始筛选'}</button>
       {task&&running&&<button disabled={cancel.isPending||cancel.isSuccess} onClick={()=>cancel.mutate()} className="ml-2 px-3 py-2 rounded-btn border border-border text-sm">{cancel.isSuccess?'取消请求已提交':'取消扫描'}</button>}
       {task&&<div className="text-sm space-y-1"><p>{task.as_of} · 已处理 {done}/{task.total} · {query.data?.complete?'完成':query.data?.done?query.data.error?'失败':'部分完成':done===task.total?'核验行情版本':'计算中'}</p><progress className="w-full" max={task.total} value={done}/></div>}
+      {shownSnapshot && taskResult?.complete && taskResult.as_of===shownSnapshot.as_of &&
+        taskResult.source_version!==shownSnapshot.source_version &&
+        <p role="status" className="text-xs text-warning">本次任务与发布快照的来源版本不同，以下显示发布快照。</p>}
       {shownSnapshot&&<p role="status" className="text-xs text-muted">
         已核验快照：{shownSnapshot.as_of}{shownSnapshot.snapshot_state==='previous'?'（新收盘结果尚未发布）':
           shownSnapshot.snapshot_state==='source_changed'?'（源数据已更新，等待重新核验）':''}
       </p>}
+      {data?.universe && <div className="text-xs text-muted">
+        {data.universe.listed == null ? '覆盖当日有行情的证券，缺少该日独立证券清单，无法核对整只缺档。'
+          : <>已核对证券清单 {data.universe.listed} 项，确认无交易 {data.universe.nontrading.length} 项。</>}
+        {!!data.universe.nontrading.length && <details><summary>查看已确认无交易的证券</summary>{data.universe.nontrading.join('、')}</details>}
+      </div>}
       {published.error&&<p role="alert" className="text-xs text-warning">收盘快照读取失败：{String(published.error)}</p>}
       {(launch.error||query.error||cancel.error||query.data?.error)&&<p role="alert" className="text-sm text-red-500">{String(launch.error||query.error||cancel.error||query.data?.error)}</p>}
-      {taskResult?.error && !showsTask && Object.keys(taskResult.errors).length>0 &&
+      {taskResult && !showsTask && !taskResult.complete && <details className="text-xs">
+        <summary>本次未发布，仍显示已核验快照（成功 {taskResult.rows.length} 项，缺行情 {taskResult.absent.length} 项）</summary>
+        <p>成功证券：{taskResult.rows.map(row=>row.symbol).join('、')}</p>
+        {!!taskResult.absent.length && <p>无当日行情：{taskResult.absent.join('、')}</p>}
+      </details>}
+      {taskResult && !showsTask && Object.keys(taskResult.errors).length>0 &&
         <details className="text-xs"><summary>本次失败证券</summary>{Object.entries(taskResult.errors).map(([symbol,error])=>
           <p key={symbol}>{symbol}：{error}</p>)}</details>}
       {data&&(data.rows.length>0||Object.keys(data.errors).length>0||data.absent.length>0)&&<>

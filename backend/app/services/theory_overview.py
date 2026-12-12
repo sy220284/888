@@ -35,7 +35,7 @@ def overview_batch(repo, symbols, now, *, as_of=None):
             if asset not in sources:
                 try:
                     snapshot = screen.published(repo, screen.TheoryScreenRequest(
-                        asset_type=asset, as_of=as_of), now=now)
+                        asset_type=asset, as_of=as_of, symbols=list(dict.fromkeys(symbols))), now=now)
                     if snapshot is None or snapshot["snapshot_state"] != "current":
                         sources[asset] = (None, {}, None)
                     else:

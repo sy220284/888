@@ -59,6 +59,23 @@ def aggregate_minutes(rows, size, ratio=1.0):
     return result
 
 
+def session_status(d, rows):
+    status = "complete"
+    if d is None:
+        status = "missing_daily_bar"
+    elif not rows or rows[0]["datetime"].date().isoformat() != str(d["date"]):
+        status = "incomplete_session"
+    elif any(any(r.get(k) is None or not isfinite(r[k]) or r[k]<=0 for k in OHLC)
+             or not r["low"]<=min(r["open"],r["close"])<=max(r["open"],r["close"])<=r["high"]
+             or (r.get("volume") is not None and (not isfinite(r["volume"]) or r["volume"]<0)) for r in rows):
+        status = "invalid_ohlcv"
+    elif any(not isclose(a,b,rel_tol=1e-8,abs_tol=1e-8) for a,b in (
+        (rows[0]["open"],d["open"]),(rows[-1]["close"],d["close"]),
+        (max(r["high"] for r in rows),d["high"]),(min(r["low"] for r in rows),d["low"]))):
+        status = "daily_price_mismatch"
+    return status
+
+
 def read_minutes(repo, symbol, raw_history, history, size, session_count, expected_days):
     asset = repo.resolve_asset_type(symbol)
     if asset not in ("stock","etf"):
@@ -88,19 +105,7 @@ def read_minutes(repo, symbol, raw_history, history, size, session_count, expect
     for day in expected_days:
         d = daily.get(day)
         rows = session_minutes(groups[day], allow_closing_auction=symbol.endswith((".SH", ".SZ")))
-        status = "complete"
-        if d is None:
-            status = "missing_daily_bar"
-        elif rows is None:
-            status = "incomplete_session"
-        elif any(any(r.get(k) is None or not isfinite(r[k]) or r[k]<=0 for k in OHLC)
-                 or not r["low"]<=min(r["open"],r["close"])<=max(r["open"],r["close"])<=r["high"]
-                 or (r.get("volume") is not None and (not isfinite(r["volume"]) or r["volume"]<0)) for r in rows):
-            status = "invalid_ohlcv"
-        elif any(not isclose(a,b,rel_tol=1e-8,abs_tol=1e-8) for a,b in (
-            (rows[0]["open"],d["open"]),(rows[-1]["close"],d["close"]),
-            (max(r["high"] for r in rows),d["high"]),(min(r["low"] for r in rows),d["low"]))):
-            status = "daily_price_mismatch"
+        status = session_status(d, rows)
         coverage["rows"].append({
             "date": day.isoformat(), "status": status, "source_minutes": len(groups[day]),
             "closing_auction_folded": status == "complete" and bool(rows[-1].get("closing_auction")),

@@ -522,6 +522,7 @@ export interface ForwardLedgerSummary {
   registered: number
   pending: number
   backfill_pending?: boolean
+  previous_versions?: {algorithm:string; registered:number; pending:number}[]
   resolved: { h5: number; h10: number; h20: number }
   hits: { h5: number; h10: number; h20: number }
 }
@@ -3381,6 +3382,7 @@ interface TodayResearch {
 }
 
 type TheoryScreenResult = {
+    universe?: {listed:number|null; nontrading:string[]} | null
     task_id:string; as_of:string|null; total:number|null; processed?:number; source_version?:string|null; done:boolean; complete:boolean; error:string|null;
     rows:{symbol:string;period:string;latest_bar:string|null;coverage:string;calendar_prefix_unverified:boolean;quarantined_closed_day_count?:number;f1_count:number;elliott_count:number;cross_status:string|null;chan:number|null;elliott:number|null;gann:number|null;
       signal_evidence?: Partial<Record<'chan'|'elliott'|'gann',{

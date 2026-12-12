@@ -463,3 +463,22 @@ def test_cold_screen_uses_same_directions_without_gann_report_calculations(monke
     with svc.theory_scope():
         screen = svc._analyze_three_theories(repo, "600000.SH", "day", NOW, screen_only=True)
     assert screen == svc._screen_projection(full)
+
+
+def test_weekend_uses_last_closed_session_unless_replay_explicit():
+    saturday = NOW + timedelta(days=1)
+    for stamp in (saturday, NOW.replace(hour=9) + timedelta(days=3)):
+        current = analyze_three_theories(Repo(), "600000.SH", "day", stamp, theory="chan")
+        assert current["cutoff"] == NOW.date().isoformat()
+    replay = analyze_three_theories(Repo(), "600000.SH", "day", saturday, saturday.date(), theory="chan")
+    assert replay["cutoff"] == saturday.date().isoformat()
+
+
+def test_evaluation_captures_actual_wave_governance_without_public_payload_changes():
+    repo = Repo()
+    scenarios = {}
+    cutoff = NOW.date() - timedelta(days=30)
+    payload = analyze_three_theories(repo, "600000.SH", "day", NOW, cutoff, capture_wave=scenarios)
+    assert scenarios["governance"] == payload["elliott_governance"]
+    assert scenarios["recognition"] == payload["elliott"]
+    assert payload == analyze_three_theories(repo, "600000.SH", "day", NOW, cutoff)

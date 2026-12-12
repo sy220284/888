@@ -32,18 +32,9 @@ from .theory_index import read_index, strategy_evidence_grade
 from .theory_scan_models import STRATEGY_EVIDENCE_VERSION, TheoryScanArchive
 
 
-def next_trading_day(day: date, symbol: str = "600000.SH") -> date | None:
-    """Return only the next session published by the observation cutoff."""
-    from app.services.today_research import next_session
-    return next_session(day, symbol, datetime.combine(day, THEORY_FIELD_READY, CN_TZ))
-
-
-def field_valid_until(cutoff: date, symbol: str = "600000.SH") -> datetime:
-    """Keep the field valid through the next verified trading session."""
-    following = next_trading_day(cutoff, symbol)
-    if following is None:
-        raise JobError("DATA_COVERAGE_INSUFFICIENT", "交易日历未覆盖截面后的下一交易日，无法确定字段有效期")
-    return datetime.combine(following + timedelta(days=1), time.min, CN_TZ)
+def field_valid_until(cutoff: date) -> datetime:
+    """Only the observation session can originate a new decision."""
+    return datetime.combine(cutoff + timedelta(days=1), time.min, CN_TZ)
 
 
 class TheoryFieldRequest(Contract):
@@ -85,7 +76,7 @@ def publish_theory_field(store, job_id, node_id, request):
         asset_class={"stock":"equity","etf":"fund","index":"index"}[request.asset],
         instrument_ids=tuple(sorted(i.instrument_id for i in instruments)),extension_field=field,
         start=datetime.combine(spec.cutoffs[0],time.min,CN_TZ),
-        end=datetime.combine(spec.cutoffs[-1]+timedelta(days=1),time.min,CN_TZ))
+        end=field_valid_until(spec.cutoffs[-1]))
     state=store.get(job_id)
     finished=datetime.fromisoformat(state["nodes"][node_id+".execute"]["attempts"][-1]["finished_at"])
     records=[]
@@ -107,7 +98,7 @@ def publish_theory_field(store, job_id, node_id, request):
             held_observations+=1
             value=None
         observed=datetime.combine(cutoff,THEORY_FIELD_READY,CN_TZ)
-        expires=datetime.combine(cutoff+timedelta(days=1),time.min,CN_TZ)
+        expires=field_valid_until(cutoff)
         nonnull+=int(value is not None)
         records.append(ExtensionValue(field_sha256=digest,instrument_id=instrument_id,
             effective_at=observed,available_at=observed,valid_until=expires,

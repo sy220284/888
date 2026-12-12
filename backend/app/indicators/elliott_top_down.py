@@ -46,6 +46,7 @@ def derive_context(candidate: dict, period: str) -> dict | None:
     # The parent leg is only knowable at its confirmation date, not at the
     # pivot bar itself; a finer candidate confirmed earlier cannot be its child.
     begin = date.fromisoformat(last.get("confirmed_at") or last["date"])
+    confirmed_at = begin.isoformat()
     if period == "month":
         begin = begin.replace(day=1)
     elif period == "week":
@@ -54,7 +55,7 @@ def derive_context(candidate: dict, period: str) -> dict | None:
         "parent_leg": leg, "direction": "up" if destination > last["price"] else "down",
         "expected_class": "corrective" if leg in ("2", "4") else "motive",
         "window_low": min(bounds), "window_high": max(bounds),
-        "earliest_start": begin.isoformat(),
+        "earliest_start": begin.isoformat(), "confirmed_at": confirmed_at,
     }
 
 
@@ -69,8 +70,8 @@ def constrain_candidates(context: dict, candidates: list[dict]) -> tuple[list[di
         points = candidate["points"]
         if len(points) < 2 or points[-1]["date"] < context["earliest_start"]:
             continue
-        confirmed = points[-1].get("confirmed_at")
-        if confirmed is not None and confirmed < context["earliest_start"]:
+        confirmed = points[-1].get("confirmed_at") or points[-1]["date"]
+        if confirmed < context.get("confirmed_at", context["earliest_start"]):
             continue
         start, end = points[0]["price"], points[-1]["price"]
         direction = candidate.get("forecast_direction") or ("up" if end > start else "down" if end < start else None)

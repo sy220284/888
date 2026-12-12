@@ -426,3 +426,18 @@ def test_strategy_index_rejects_previously_materialized_direction_with_unknown_g
     assert direction_value(payload, "chan", cutoff) is None
     payload["daily_coverage"]["status"] = "checked"
     assert direction_value(payload, "chan", cutoff) == 1
+
+
+def test_observation_downgrade_keeps_two_column_writes_and_existing_timestamp(tmp_path):
+    from contextlib import closing
+    from app.services import today_research as research
+
+    with closing(research._connect(tmp_path)) as db, db:
+        db.execute("ALTER TABLE observations ADD COLUMN created_at TEXT")
+        db.execute("INSERT INTO observations VALUES ('old','{}','2026-01-02')")
+    research.save(tmp_path, {"note": "new"})
+    with closing(research._connect(tmp_path)) as db, db:
+        db.execute("INSERT INTO observations VALUES ('rollback',?)", ('{"note":"manual"}',))
+    items = research.list_items(tmp_path)
+    assert items[0]["note"] == "manual"
+    assert items[-1]["created_at"] == "2026-01-02"

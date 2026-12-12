@@ -25,13 +25,14 @@ def test_cutoff_adjustment_uses_only_effective_events_and_preserves_volume():
 def test_minute_extreme_order_needs_separate_unique_order_and_complete_session():
     first = datetime(2025,1,2,9,30)
     second = datetime(2025,1,2,13)
-    minutes = [{"datetime":start+timedelta(minutes=i),"high":105,"low":103}
+    minutes = [{"datetime":start+timedelta(minutes=i),"high":105,"low":103,"open":104,"close":104}
                for start in (first,second) for i in range(120)]
     minutes[10]["high"] = 110
     minutes[200]["low"] = 100
-    day = {"date":"2025-01-02","high":110,"low":100}
+    day = {"date":"2025-01-02","high":110,"low":100,"open":104,"close":104}
     assert extreme_order(day,minutes)["order"] == "high_then_low"
     assert extreme_order(day,minutes[1:])["order"] is None
+    assert extreme_order({**day, "open": 103}, minutes)["order"] is None
     minutes[200]["high"] = 110
     assert extreme_order(day,minutes)["status"] == "intrabar_order_unknown"
 

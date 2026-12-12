@@ -5,8 +5,8 @@ import json
 import math
 import sqlite3
 import uuid
-from contextlib import closing
 from collections.abc import Callable
+from contextlib import closing
 from datetime import date, datetime, time, timedelta
 from functools import lru_cache
 from hashlib import sha256
@@ -138,23 +138,36 @@ def _connect(root: Path):
     return conn
 
 
-def _created_column(conn):
-    with conn:
-        conn.execute("BEGIN IMMEDIATE")
-        if not any(row[1] == "created_at" for row in conn.execute("PRAGMA table_info(observations)")):
-            conn.execute("ALTER TABLE observations ADD COLUMN created_at TEXT")
+def _observation_metadata(conn):
+    # Old clients insert exactly two values. Move timestamps from the draft
+    # schema under the same write transaction, preserving IDs and verification.
+    conn.execute("""CREATE TABLE IF NOT EXISTS observation_times (
+        observation_id TEXT PRIMARY KEY REFERENCES observations(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL)""")
+    if any(row[1] == "created_at" for row in conn.execute("PRAGMA table_info(observations)")):
+        conn.execute("""INSERT INTO observation_times SELECT id,created_at FROM observations
+                        WHERE created_at IS NOT NULL
+                        ON CONFLICT(observation_id) DO UPDATE SET created_at=excluded.created_at""")
+        conn.execute("ALTER TABLE observations DROP COLUMN created_at")
 
 
 def list_items(root: Path) -> list[dict]:
     if not (root / "user_data" / "today_research.sqlite3").exists():
         return []
     with closing(_connect(root)) as conn:
+        conn.execute("BEGIN")
+        has_times = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='observation_times'"
+        ).fetchone()
         has_created = any(row[1] == "created_at" for row in conn.execute("PRAGMA table_info(observations)"))
-        created_field = "created_at" if has_created else "NULL"
+        stamp_expr = "o.created_at" if has_created else "NULL"
+        join = ""
+        if has_times:
+            stamp_expr = f"COALESCE({stamp_expr}, t.created_at)"
+            join = "LEFT JOIN observation_times t ON t.observation_id=o.id"
+        rows = conn.execute(f"SELECT o.id,o.payload,{stamp_expr} FROM observations o {join} ORDER BY o.rowid DESC")
         return [{**json.loads(payload), "id": key, **({"created_at": stamp} if stamp else {})}
-                for key, payload, stamp in conn.execute(
-                    f"SELECT id, payload, {created_field} FROM observations ORDER BY rowid DESC"
-                )]
+                for key, payload, stamp in rows]
 
 
 def save(
@@ -166,9 +179,10 @@ def save(
         raise ValueError("观察截止时间和校验时钟必须同时提供")
     payload = json.dumps(item, sort_keys=True, ensure_ascii=False, allow_nan=False)
     with closing(_connect(root)) as conn, conn:
-        _created_column(conn)
         conn.execute("BEGIN IMMEDIATE")
-        existing = conn.execute("SELECT id,created_at FROM observations WHERE payload = ?", (payload,)).fetchone()
+        _observation_metadata(conn)
+        existing = conn.execute("""SELECT o.id,t.created_at FROM observations o
+            LEFT JOIN observation_times t ON t.observation_id=o.id WHERE o.payload=?""", (payload,)).fetchone()
         if existing:
             return {"id": existing[0], **item, **({"created_at": existing[1]} if existing[1] else {})}
         if conn.execute("SELECT count(*) FROM observations").fetchone()[0] >= MAX_ITEMS:
@@ -179,7 +193,9 @@ def save(
             if created_at >= admission_deadline:
                 raise ValueError("验证交易日已进入竞价，当前候选不能登记为盘前观察")
         stamp = created_at.isoformat() if created_at is not None else None
-        conn.execute("INSERT INTO observations (id,payload,created_at) VALUES (?,?,?)", (key, payload, stamp))
+        conn.execute("INSERT INTO observations (id,payload) VALUES (?,?)", (key, payload))
+        if stamp:
+            conn.execute("INSERT INTO observation_times (observation_id,created_at) VALUES (?,?)", (key, stamp))
         return {"id": key, **item, **({"created_at": stamp} if stamp else {})}
 
 

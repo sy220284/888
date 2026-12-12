@@ -86,7 +86,8 @@ def observe_wave_lifecycle(payload, previous=None, *, observation_bars=None):
                        "role": row["role"]})
     archived = list(previous.get("invalidated", ())) if previous else []
     target_history = list(previous.get("targets_observed", ())) if previous else []
-    recorded_targets = {(row["scenario_id"], row["target"]) for row in target_history}
+    recorded_targets = {(row["scenario_id"], row["target"]) for row in target_history
+                        if row["known_at"] >= seen.get(row["scenario_id"], "")}
     target_events = []
     event_index = {event["scenario_id"]: i for i, event in enumerate(events)}
     for key, old in before.items():
@@ -96,9 +97,19 @@ def observe_wave_lifecycle(payload, previous=None, *, observation_bars=None):
                            "previous_role": old["role"], "role": None})
             event_index[key] = len(events) - 1
     for key, old in list(tracked.items()):
-        if not comparable:
+        if not comparable or old.get("coverage_unverified"):
             # A gap or changed price scale breaks proof of the first crossing.
-            if key not in current:
+            if key in current:
+                # Keep the old interval unresolved. Subsequent crossings only
+                # belong to the newly observed price basis.
+                current[key]["first_observed"] = seen[key] = cutoff
+                events[event_index[key]] = {
+                    "scenario_id": key, "status": "invalidation_coverage_unverified",
+                    "previous_role": old["role"], "role": current[key]["role"],
+                    "previous_first_observed": old["first_observed"], "tracking_from": cutoff,
+                }
+                recorded_targets = {pair for pair in recorded_targets if pair[0] != key}
+            else:
                 tracked[key] = {**old, "coverage_unverified": True}
                 notice = {"scenario_id": key, "status": "invalidation_coverage_unverified",
                           "previous_role": old["role"], "role": None}
@@ -107,8 +118,6 @@ def observe_wave_lifecycle(payload, previous=None, *, observation_bars=None):
                         events[event_index[key]] = notice
                     elif not old.get("coverage_unverified"):
                         events.append(notice)
-            continue
-        if old.get("coverage_unverified"):
             continue
         limit = old["invalidation"]
         hit = next((row for row in subsequent

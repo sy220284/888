@@ -130,3 +130,26 @@ it('keeps a verified previous close visible when the new market scan fails', asy
     host.remove()
   }
 })
+
+it('refreshes the sealed source after completion and keeps same-day revisions visible',async()=>{
+  const base={done:true,complete:true,as_of:'2025-01-06',total:1,processed:1,errors:{},absent:[],
+    settings:{asset_type:'stock',period:'day',price_basis:'qfq',bi_standard:'81'}}
+  const row={symbol:'600000.SH',chan:1,elliott:1,gann:1,coverage:'checked'}
+  published.mockReset().mockResolvedValueOnce(null).mockResolvedValue({...base,task_id:'sealed',source_version:'new',
+    snapshot_state:'source_changed',universe:{listed:null,nontrading:[]},rows:[{...row,symbol:'000001.SZ'}]})
+  start.mockResolvedValue({...base,task_id:'old'})
+  result.mockResolvedValue({...base,task_id:'old',source_version:'old',rows:[row]})
+  const client=new QueryClient()
+  const host=document.body.appendChild(document.createElement('div'))
+  const root=createRoot(host)
+  try {
+    await act(async()=>root.render(<QueryClientProvider client={client}>
+      <TheoryScreenPanel asset="stock" asOf="2025-01-06" active/>
+    </QueryClientProvider>))
+    await act(async()=>host.querySelector<HTMLButtonElement>('button.bg-accent')!.click())
+    await vi.waitFor(async()=>{await act(async()=>{});expect(host.textContent).toContain('源数据已更新')})
+    expect(host.textContent).toContain('缺少该日独立证券清单')
+    expect(host.textContent).not.toContain('600000.SH')
+    expect(host.querySelector<HTMLButtonElement>('[aria-label="000001.SZ"]')?.disabled).toBe(true)
+  } finally {await act(async()=>root.unmount());client.clear();host.remove()}
+})

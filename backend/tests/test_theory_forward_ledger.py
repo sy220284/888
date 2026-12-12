@@ -179,8 +179,8 @@ def test_daily_bars_stops_on_unexplained_gap_but_skips_confirmed_suspension(tmp_
     repo.resolve_asset_type = lambda symbol: "stock"
     sessions = [START + timedelta(days=i) for i in range(8)]
     bars = [bar for i, bar in enumerate(_bars([100.0] * 8)) if i not in (2, 4)]
-    monkeypatch.setattr(three_theories, "_prepare_history", lambda *a: SimpleNamespace(
-        source=(sessions, {sessions[2]}, None, None, bars)))
+    monkeypatch.setattr(three_theories, "_prepare_history", lambda *a: three_theories.PreparedTheoryHistory(
+        *a[1:], sessions, {sessions[2]: {}}, bars, [], bars, {}, "qfq", ()))
     profile = json.dumps([DEFAULT_PROFILE[k] for k in ("asset_type", "period", "price_basis", "bi_standard")])
     rows, basis = _daily_bars(repo, SYMBOL, START, sessions[-1], profile)
     assert basis == "qfq"
@@ -202,3 +202,20 @@ def test_missing_daily_sessions_are_not_registered_as_confirmed_f1(tmp_path):
     assert summary(repo)["registered"] == 0
     assert register_points(repo, SYMBOL, {**full, "daily_coverage": {"status": "checked"}},
                            cutoff, observed_on=cutoff) == 2
+
+
+def test_new_release_advances_old_horizons_without_mixing_versions(tmp_path):
+    from app.services.theory_forward_ledger import DEFAULT_PROFILE, pending_versions
+    repo = _repo(tmp_path)
+    cutoff = START + timedelta(days=10)
+    register_points(repo, SYMBOL, _payload(), cutoff, observed_on=cutoff, algorithm="old")
+    def loader(*args):
+        return _bars([100.0]*21, start=cutoff), "qfq"
+    backfill(repo, cutoff, algorithm="old", load_bars=lambda *a: (_bars([100.0], start=cutoff), "qfq"))
+    later = cutoff + timedelta(days=20)
+    register_points(repo, SYMBOL, _payload(), later, observed_on=later, algorithm="new")
+    assert set(pending_versions(repo, DEFAULT_PROFILE)) == {"old", "new"}
+    backfill(repo, later, algorithm="old", load_bars=loader)
+    now = summary(repo, algorithm="new")
+    assert now["pending"] == 2
+    assert now["previous_versions"] == [{"algorithm": "old", "registered": 2, "pending": 0}]

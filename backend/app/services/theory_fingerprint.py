@@ -58,7 +58,9 @@ def algorithm_digest() -> str:
 
     from tivelo_market_cn.presets import installed_calendar_presets
 
-    rows = [("source:" + name, value) for name, value in inputs["sources"].items()]
+    rows = [("source:" + name, value) for name, value in inputs["sources"].items()
+            if not name.startswith(("app/frontend_static.py", "app/tsp_cli/", "app/watchdog.py",
+                                    "app/startup_diagnostics.py", "app/logfile.py"))]
     rows.extend(("calendar:" + p.contents.preset_version, p.version_id) for p in installed_calendar_presets())
     rows.extend(("distribution:" + name, value) for name, value in inputs["distributions"].items())
     digest = sha256()

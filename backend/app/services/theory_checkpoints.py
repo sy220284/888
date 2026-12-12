@@ -140,6 +140,9 @@ _BATCH_MAX_ROWS = 64
 
 def _persist_cache_rows(root, pending, limits, touches):
     with closing(_open(root)) as connection:
+        # Multiple panel workers may finish together. Queue the entire bounded
+        # batch at SQLite's writer lock without extending interactive read waits.
+        connection.execute("PRAGMA busy_timeout=2500")
         if "structures" in limits:
             _ensure_structure_table(connection)
         with connection:
