@@ -108,3 +108,40 @@ def test_certified_chart_grammar_reused_across_process_cache_and_invalidated(tmp
         assert result == grammar.parse_wave_grammar(axis, budget=budget)
     assert calls == [(100, 700), (99, 700), (99, 47)]
     service._CHART_WORK.clear()
+
+
+def test_sliding_grammar_relocates_nodes_but_rechecks_revised_prices(tmp_path):
+    from types import SimpleNamespace
+    from app.services import three_theories as service
+
+    repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    bars = _bars(71)
+    shifted = bars[1:]
+    revised = [dict(bar) for bar in shifted]
+    revised[-9]["high"] += .03
+    calls = []
+
+    def compute():
+        calls.append(len(axis))
+        return grammar.parse_wave_grammar(axis, budget=1800)
+
+    for axis in (bars, shifted, revised):
+        service._CHART_WORK.clear()
+        report = service._shared_wave_grammar(repo, axis, service._content_digest(axis), 1800, compute)
+        assert report == grammar.parse_wave_grammar(axis, budget=1800)
+    assert calls == [100, 99]
+    service._CHART_WORK.clear()
+
+
+def test_active_discovery_and_full_discovery_agree_even_with_tight_budgets():
+    for seed in range(10):
+        bars = _bars(seed)
+        with theory_scope():
+            full = elliott.wave_geometry_seed(bars)
+            live = elliott.wave_geometry_seed(bars, active_only=True)
+            assert list(live[2]) == [(k, v) for k, v in full[2] if v["developing"]]
+            for budget in (0, 60_000):
+                def active(geometry_seed):
+                    return elliott.wave_scenarios(bars, period="day", selection_only=True,
+                        geometry_seed=geometry_seed, subdivision_budget=budget)["active"]
+                assert active(live) == active(full)

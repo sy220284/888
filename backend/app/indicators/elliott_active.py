@@ -7,7 +7,7 @@ scores distinct. No invented probabilities or automatic target escalation.
 """
 from math import ceil, isfinite
 
-from app.indicators.elliott_grammar import projected_wave5_respects_wave3
+from app.indicators.elliott_grammar import geometry, projected_wave5_respects_wave3
 
 
 def projection_axis(bars, post_bars=()):
@@ -81,6 +81,18 @@ def active_projection(record, bars, post_bars=(), *, observed_axis=None):
     targets.sort(key=lambda row:abs(row["price"]-close))
     if not targets:
         return None
+    status = "active_conditional"
+    if leg == "C":
+        # The confirmed A/B envelope was checked at discovery. Test each
+        # remaining destination against the same terminal rules as a completed
+        # ABC. A running flat or short C alone is review evidence only.
+        family = {"平台 C 浪候选": "F", "锯齿 C 浪候选": "Z"}[record["pattern"]]
+        actionable = [row for row in targets
+                      if geometry(family, [*prices, row["price"]])["status"] == "geometry_pass"]
+        if actionable:
+            targets = actionable
+        else:
+            status = "structure_watch"
     comparable=positions[1]-positions[0] if leg in ("3","5","C") else positions[2]-positions[1]
     # Elapsed time runs from when the last pivot became knowable, not from
     # the pivot bar itself; the confirmation lag is not projection time.
@@ -93,7 +105,7 @@ def active_projection(record, bars, post_bars=(), *, observed_axis=None):
     return {**record,"known_from":bars[known_from]["date"],
             "forecast_direction":"up" if direction==1 else "down",
             "targets":targets,"invalidation":invalid,"structural_boundary":prices[1] if leg=="4" else None,
-            "observed_close":close,"duration_reference":duration,"forecast_status":"active_conditional",
+            "observed_close":close,"duration_reference":duration,"forecast_status":status,
             "forecast_scope":"confirmed_pivot_active_leg_not_probability"}
 
 

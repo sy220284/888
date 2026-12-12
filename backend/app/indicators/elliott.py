@@ -694,7 +694,7 @@ def _coarsened_completed_paths(pivots, end, count, axis):
             yield (*window[:i], *window[i + 2:])
 
 
-def wave_geometry_seed(bars):
+def wave_geometry_seed(bars: Sequence[dict], *, active_only=False):
     """Only closed-axis geometry; reusable when the later suffix changes."""
     scenarios = []
     lattice = swing_lattice(bars)
@@ -702,8 +702,12 @@ def wave_geometry_seed(bars):
     fine_by_radius = {radius: lattice.swings(radius) for radius in (1, 2, 4, 8, 16)}
     for radius in (2, 4, 8, 16):
         pivots = fine_by_radius[radius]
-        for end in range(max(3, len(pivots) - 10), len(pivots) + 1):
-            for count in (3, 4, 5, 6, 8, 10, 12, 14):
+        # Developing candidates exist only at the final confirmed endpoint.
+        # Historical and coarsened paths can only contribute completed forms.
+        first = len(pivots) if active_only else max(3, len(pivots) - 10)
+        counts = (3, 4, 5) if active_only else (3, 4, 5, 6, 8, 10, 12, 14)
+        for end in range(first, len(pivots) + 1):
+            for count in counts:
                 if end < count:
                     continue
                 points = pivots[end - count:end]
@@ -711,14 +715,14 @@ def wave_geometry_seed(bars):
                 shapes = (_shape(points, bars, include_review=True) if count <= 6
                           else [_correction_chain(points, bars)])
                 for shape in shapes:
-                    if shape is None or (shape.developing and end != len(pivots)):
+                    if shape is None or (shape.developing and end != len(pivots)) or (active_only and not shape.developing):
                         continue
                     record = _record(points, shape, bars, radius)
                     if record:
                         scenarios.append(record)
             # Limit the alternate discovery lane to the latest three
             # confirmed endpoints; full recursive proof has its own budget.
-            if end > len(pivots) - 3:
+            if not active_only and end > len(pivots) - 3:
                 for count in (4, 6):
                     for alternate in _coarsened_completed_paths(pivots, end, count, lattice.axis):
                         for shape in _shape(alternate, bars, include_review=True):
@@ -820,7 +824,11 @@ def wave_scenarios(bars: Sequence[dict], *, intraday: bool = False, post_bars: S
     subdivision_memo = {}
     direct_factory = subdivision_graph_factory or proof_graph_factory
     subdivision_graph = direct_factory() if direct_factory and candidates else None
-    for record in candidates:
+    # Give live projections the same budget and order in scans and reports.
+    # Historical display limits must never decide a live extension target.
+    evaluation_keys = dict.fromkeys((*active_records, *candidate_keys))
+    for key in evaluation_keys:
+        record = unique[key]
         points = [Pivot(indexes[p["date"]], p["price"], p["price"] > record["points"][i - 1]["price"]
                         if i else record["direction"] == "下行", indexes[p["confirmed_at"]])
                   for i, p in enumerate(record["points"])]

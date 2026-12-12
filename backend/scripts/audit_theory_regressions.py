@@ -62,6 +62,35 @@ def build_regression_blind_pack(review, archive, archive_sha):
             "price_basis": "qfq", "cases": cases, "charts": charts}
 
 
+def wave_vote_errors(forecast, cutoff):
+    """Independent checks on the published daily vote, without assigning labels."""
+    vote = (forecast.get("selected") or {}).get("elliott")
+    direction = (forecast.get("agreement") or {}).get("directions", {}).get("elliott")
+    if not vote:
+        return ["unselected_vote"] if direction is not None else []
+    errors = []
+    if vote["scope"] == "structure_watch" or direction != vote["direction"]:
+        errors.append("ineligible_vote")
+    known = vote["evidence_known_at"]
+    points = vote["points"]
+    if not vote["anchor_date"] <= known <= cutoff.isoformat() or any(
+            not point["date"] <= point["confirmed_at"] <= known for point in points):
+        errors.append("confirmation_order")
+    sign = 1 if vote["direction"] == "up" else -1
+    close = vote["origin_close"]
+    if sign * (close - vote["invalidation"]) <= 0:
+        errors.append("invalidated")
+    if not vote["targets"] or any(sign * (price - close) <= 0 for price in vote["targets"]):
+        errors.append("target_direction")
+    if vote["method"] == "active_C":
+        start, a, b = (p["price"] for p in points)
+        if sign * (a - start) <= 0 or sign * (a - b) <= 0:
+            errors.append("ab_direction")
+        if any(sign * (price - a) <= 0 for price in vote["targets"]):
+            errors.append("review_only_c")
+    return errors
+
+
 def replay(folder, archive, output, *, blind_output=None, archive_sha=None):
     reports = {}
     for name in ("baseline", "current"):
@@ -93,6 +122,7 @@ def replay(folder, archive, output, *, blind_output=None, archive_sha=None):
             "replays_current_artifact": actual == expected,
             "replay_differences": list(_field_differences(expected, actual)),
             "actual": actual,
+            "wave_vote_errors": wave_vote_errors(forecast, cutoff),
             "wave_selection_status": forecast.get("elliott_selection_status"),
             "wave_candidates": forecast.get("elliott", []),
             "wave_context": forecast.get("wave_context"),
@@ -108,7 +138,7 @@ def replay(folder, archive, output, *, blind_output=None, archive_sha=None):
         pack = build_regression_blind_pack(result, archive, archive_sha)
         blind_output.write_text(json.dumps(pack, ensure_ascii=False, sort_keys=True, allow_nan=False))
     print(f"复现 {result['replayed']}/{len(cases)}，待独立标注 {len(cases)}")
-    if result["replayed"] != len(cases):
+    if result["replayed"] != len(cases) or any(c["wave_vote_errors"] for c in cases):
         raise SystemExit(1)
 
 

@@ -202,6 +202,16 @@ def geometry_prepared(kind, prepared):
     return dict(_geometry_cached(kind, *prepared))
 
 
+def _compound_geometry(kind, n, sign, start, end):
+    # Compound corrections depend on net direction after alternation.
+    # Their component families validate their own interval extrema.
+    if sign * (end - start) <= 0:
+        return {"status": "invalid", "reason": f"{EW.R07}:net_correction"}
+    return {"status": "review_only" if kind == "CMB" and n == 5 else "geometry_pass",
+            "subtype": "double" if n == 3 else "triple",
+            "direction": "up" if sign > 0 else "down", "running_triangle": False}
+
+
 def geometry(kind, prices, times=None, extrema=None):
     return geometry_prepared(kind, geometry_inputs(prices, times, extrema))
 
@@ -308,11 +318,7 @@ def _geometry_cached(kind, prices, times=None, extrema=None):
         else:
             return invalid(f"{EW.R06}:triangle_variant")
     elif kind in ("MZ","CMB"):
-        if q[-1]<=q[0]:
-            return invalid(f"{EW.R07}:net_correction")
-        subtype="double" if n==3 else "triple"
-        if kind=="CMB" and n==5:
-            status="review_only"
+        return _compound_geometry(kind, n, sign, p[0], p[-1])
     return {"status":status,"subtype":subtype,"direction":"up" if sign>0 else "down",
             "running_triangle":kind=="T" and q[2]<q[0]}
 
@@ -555,7 +561,30 @@ class WaveProofGraph:
         return {"nodes": nodes, "cells": cells,
                 "subdivision_cells": list(self.subdivision_cells.items())}
 
-def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, families=FAMILIES, final=True, beam_width=4,
+DEFAULT_PIVOT_LIMIT = 45
+
+
+def grammar_window(bars, pivots):
+    """All price/time evidence read by the default, non-endpoint parser."""
+    selected = pivots[-DEFAULT_PIVOT_LIMIT:]
+    origin = selected[0].index if selected else 0
+    lattice = [(p.index - origin, p.price, p.high, p.confirmed_at - origin,
+                bars[p.confirmed_at]["date"]) for p in selected]
+    # A revision between pivots can invalidate an enclosing interval even
+    # when every pivot survives. Unconfirmed trailing prices cannot do so.
+    prices = [(b["date"], b["low"], b["high"])
+              for b in bars[origin:selected[-1].index + 1]] if selected else []
+    return origin, (len(pivots) > DEFAULT_PIVOT_LIMIT, lattice, prices)
+
+
+def relocate_grammar(report, shift):
+    if not shift:
+        return report
+    return {**report, **{key: list(_shift_nodes(report[key], shift))
+                         for key in ("candidates", "review_candidates")}}
+
+
+def parse_wave_grammar(bars, pivot_limit=DEFAULT_PIVOT_LIMIT, budget=18000, endpoint_query=None, families=FAMILIES, final=True, beam_width=4,
                        confirmed_lattice=None, confirmed_events=None, event_coordinates=None, event_indices=None,
                        interior_events=None, lattice_radius=1, max_depth=None, proof_graph=None,
                        sparse_partitions=False, prune_infeasible_partitions=False):
@@ -712,8 +741,17 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         return (tuple(bar_indices[i] - start for i in indices),
                 tuple(interval(a, b) for a, b in pairwise(indices)))
 
+    positive_axis = all(price > 0 for price in prices)
+
     def check_geometry(kind, indices):
         points = partition_prices(indices)
+        # Prefix expansion already proved every alternating edge except
+        # the terminal one. Keep its logical cost even on early rejection.
+        sign = 1 if points[1] > points[0] else -1
+        if sign * (points[-1] - points[-2]) <= 0:
+            return None
+        if positive_axis and kind in ("MZ", "CMB"):
+            return _compound_geometry(kind, len(points)-1, sign, points[0], points[-1])
         if not _partition_endpoint_possible(kind, points):
             return None
         times, extrema = partition_coordinates(indices)
@@ -746,7 +784,7 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             return overlap(*indices)
         return overlap(*indices[1:]) and overlap(*indices[2:], end)
 
-    def partitions(kind,a,b,n,min_leg,prefix=(),templates=()):
+    def partitions(kind,a,b,n,min_leg,dead,prefix=(),templates=()):
         # Branch-and-bound on the partial assignment. A rejected subtree
         # contributes its exact combinatorial size to the existing logical
         # search ledger, so finite-budget coverage and tie ordering stay
@@ -790,7 +828,15 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                     pruned_branches += 1
                     skipped_logical_partitions += count
                     continue
-            yield from partitions(kind,mid,b,n-1,min_leg,prefix,next_templates)
+            yield from partitions(kind,mid,b,n-1,min_leg,dead,prefix,next_templates)
+            # A completed child search can rule out every remaining split
+            # below this prefix. Charge the exact size of the untouched tail
+            # (the next first leg must be at least two edges longer).
+            if dead and prefix in dead:
+                remaining = partition_count(b-mid-2+min_leg, n, min_leg)
+                if remaining:
+                    yield None, remaining
+                return
             if sparse_partitions and exhausted:
                 return
 
@@ -925,6 +971,9 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
         if exhausted or b-a<3 or (b-a)%2==0:
             return ()
         best=[]
+        # Many partitions share the same child interval. Resolve an option
+        # set once per parent so its dependency edges and budget stay local.
+        resolved = {}
         def kept():
             return tuple(c for _,c in best)
         for count in (3,5):
@@ -938,7 +987,8 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
             min_leg=1 if b-a==count else 3
             if not partition_count(b-a, count, min_leg):
                 continue
-            for indices,logical_count in partitions(kind,a,b,count,min_leg,templates=templates if prune_infeasible_partitions else ()):
+            dead = set()
+            for indices,logical_count in partitions(kind,a,b,count,min_leg,dead,templates=templates if prune_infeasible_partitions else ()):
                 remaining=budget-examined-combinations
                 if logical_count>remaining:
                     examined+=remaining
@@ -959,10 +1009,17 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                     if frames:
                         frames[-1]["limited"] = True
                     continue
+                failed_by = 0
                 for template in templates:
                     choices=[]
                     for j,((x,y),options) in enumerate(zip(pairwise(indices),template,strict=True)):
                         child_final=final and (kind not in ("MZ","CMB") or j==count-1)
+                        slot = (x, y, options, child_final)
+                        if slot in resolved:
+                            if not resolved[slot]:
+                                break
+                            choices.append(resolved[slot])
+                            continue
                         options=tuple(k for k in options if k!="E" or child_final)
                         found=[]
                         for k in options:
@@ -974,11 +1031,14 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                                 found.append(eligible[0])
                             if exhausted:
                                 return kept()
+                        resolved[slot] = found
                         if not found:
                             break
                         choices.append(found)
                     if len(choices)!=count:
+                        failed_by = max(failed_by, len(choices) + 1)
                         continue
+                    failed_by = count
                     for children in product(*choices):
                         if examined+combinations>=budget:
                             exhausted=True
@@ -992,6 +1052,10 @@ def parse_wave_grammar(bars, pivot_limit=45, budget=18000, endpoint_query=None, 
                             continue
                         retain(best,kind,indices,{**result,"status":
                             "review_only" if result["status"]=="review_only" else "recursive_pass"},list(children))
+                # Only prune after every template actually failed. Explicit
+                # endpoint audits meter individual visits, so preserve those.
+                if not sparse_partitions and 0 < failed_by < count - 1:
+                    dead.add(indices[:failed_by + 1])
         return kept()
 
     candidates = []

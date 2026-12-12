@@ -230,3 +230,24 @@ def test_overview_replaces_and_validates_projection_without_full_payload(tmp_pat
     with pytest.raises(storage.SnapshotCorrupt):
         screen.published(r, req)
     assert storage.latest(r, SETTINGS, DAY)["rows"][0]["chart_proof"]
+
+
+def test_published_cache_verifies_real_bytes_and_keeps_nested_evidence_immutable(tmp_path):
+    import sqlite3
+
+    r = repo(tmp_path)
+    data = result()
+    data["rows"][0]["target"] = {"prices": [1., 2.]}
+    storage.publish(r, data, validate=lambda: None)
+    view = storage.latest(r, SETTINGS, DAY)
+    with pytest.raises(TypeError):
+        view["rows"][0]["target"]["prices"].append(3.)
+    data["rows"][0]["target"]["prices"] = [4.]
+    storage.publish(r, data, validate=lambda: None)
+    revised = storage.latest(r, SETTINGS, DAY)
+    assert revised["task_id"] == view["task_id"]
+    assert revised["rows"][0]["target"]["prices"] == [4.]
+    with sqlite3.connect(storage._path(r)) as db:
+        db.execute("UPDATE snapshots SET packed = ?", (b"broken",))
+    with pytest.raises(storage.SnapshotCorrupt):
+        storage.latest(r, SETTINGS, DAY)

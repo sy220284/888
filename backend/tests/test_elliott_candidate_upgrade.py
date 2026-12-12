@@ -212,3 +212,39 @@ def test_completed_coarse_parent_in_automatic_history_without_affecting_selectio
     assert top_down_analysis(counts)["counts"][-1]["candidate_index"] is None
     invalid = [{**bar, "low": 109.} if i == 30 else bar for i, bar in enumerate(bars)]
     assert find(wave_scenarios(invalid, period="day", parent_history=True)["recognition"]) is None
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize("b,watch", [(77, True), (89, False)])
+def test_flat_projection_needs_a_destination_beyond_a_to_vote(sign, b, watch):
+    from app.indicators.elliott_top_down import derive_context
+    from app.indicators.theory_forecasts import build_forecast
+
+    bars = _connected_bars([200 + sign * (v - 100) for v in (110, 100, 120, b, b + 4)])
+    dates = [bars[i]["date"] for i in (5, 10, 15)]
+    record, = [row for row in wave_scenarios(bars, period="day")["active"]
+               if row["pattern"] == "平台 C 浪候选" and [p["date"] for p in row["points"]] == dates]
+    assert (derive_context(record, "day") is None) == watch
+    assert all((sign * (target["price"] - record["points"][1]["price"]) <= 0) == watch
+               for target in record["targets"])
+    forecast = build_forecast({"bars": bars, "period": "day", "cutoff": bars[-1]["date"]},
+                              {"day": [record]}, None, [], include_gann=False)
+    assert (forecast["selected"]["elliott"] is None) == watch
+    assert ("elliott" not in forecast["agreement"]["directions"]) == watch
+    assert forecast["elliott"][0]["scope"] == ("structure_watch" if watch else "active_conditional")
+
+
+def test_watch_leader_neither_promotes_an_alternate_nor_constrains_children():
+    from app.indicators.elliott_top_down import top_down_analysis
+
+    def projection(b, prefix):
+        bars = _connected_bars([*prefix, 110, 100, 120, b, b + 4])
+        return next(row for row in wave_scenarios(bars, period="week")["active"]
+                    if row["pattern"] == "平台 C 浪候选")
+
+    leader, alternative = projection(77, []), projection(89, [115])
+    result = top_down_analysis({"month": [], "week": [leader, alternative], "day": [alternative]})
+    assert result["counts"][1]["candidate_index"] == 0
+    assert result["counts"][1]["imposed_context"] is None
+    assert result["links"] == []
+    assert result["counts"][2]["imposed_context"] is not None

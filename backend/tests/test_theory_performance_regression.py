@@ -123,3 +123,21 @@ def test_regression_blind_pack_is_prefix_only_and_can_use_existing_review_gate(m
                 "reviews": [{"case_id": case["case_id"], "labels": ["test"], "evidence": "synthetic"}
                             for case in pack["cases"]]}
     assert len(freeze_labels(pack, digest, submission("test-1"), submission("test-2"))) == 1
+
+
+def test_replay_flags_review_only_c_and_future_evidence_independently():
+    from datetime import date
+    from scripts.audit_theory_regressions import wave_vote_errors
+
+    cutoff = date(2026, 12, 2)
+    vote = {"method": "active_C", "scope": "active_conditional", "direction": "down",
+            "origin_close": 103, "invalidation": 105, "targets": [91],
+            "anchor_date": "2026-11-30", "evidence_known_at": cutoff.isoformat(),
+            "points": [{"date": f"2026-11-{i}", "confirmed_at": "2026-12-01", "price": p}
+                       for i, p in zip((10, 20, 30), (100, 88, 105), strict=True)]}
+    forecast = {"selected": {"elliott": vote}, "agreement": {"directions": {"elliott": "down"}}}
+    assert wave_vote_errors(forecast, cutoff) == ["review_only_c"]
+    vote["targets"] = [86]
+    assert wave_vote_errors(forecast, cutoff) == []
+    vote["points"][-1]["confirmed_at"] = "2026-12-03"
+    assert wave_vote_errors(forecast, cutoff) == ["confirmation_order"]

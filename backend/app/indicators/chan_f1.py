@@ -388,7 +388,6 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
 
     def batches():
         nonlocal finished
-        previous = segment_replay.get("signatures")
         segments = []
         encoded = None
         if resumed:
@@ -405,17 +404,19 @@ def analyze_f1(inputs, bi_standard="81", final_segments=None, *, checkpoint=None
                 raw, bi_standard, changed_only=True, first=count, checkpoint=stroke_state,
                 save_at=len(raw)-int(final_segments is not None) if stroke_state is not None else None,
             ):
-                visible = strokes[:-1]
-                signature = tuple((b.direction, b.start_index, b.end_index, b.start_dt, b.end_dt,
-                                   b.start_value, b.end_value, b.low, b.high) for b in visible)
-                if i == len(inputs) - 1 and final_segments is not None:
+                # The stroke stream already emits changes plus the last bar.
+                # find_xds reuses the very same objects for certified segments.
+                # Only a new or replaced proof can change a frozen movement.
+                terminal = i == len(inputs) - 1
+                if terminal and final_segments is not None:
                     segments = final_segments
-                elif signature != previous:
-                    segments = [segment for segment in find_xds(visible, replay_state=segment_replay)
-                                if segment.complete]
-                elif i != len(inputs) - 1:
-                    continue
-                previous = signature
+                else:
+                    find_xds(strokes[:-1], replay_state=segment_replay)
+                    completed = segment_replay["segments"]
+                    if not terminal and len(completed) == len(segments) and all(
+                            a is b for a, b in zip(completed, segments, strict=True)):
+                        continue
+                    segments = completed
                 if checkpoint is not None and not (final_segments is not None and i == len(inputs)-1):
                     records = [_encode_xd(segment, index) for segment in segments]
                     if records != encoded:

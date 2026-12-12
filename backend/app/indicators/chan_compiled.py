@@ -225,15 +225,20 @@ def compiled_prefixes(raw, standard, *, changed_only=False, first=0, checkpoint=
         a, b = fractal(start), fractal(end)
         return BI("up" if b.kind == "top" else "down", a, b, a.bar_index, b.bar_index)
 
-    def visible_signature():
+    def visible_tail(offset):
         return tuple((b.start_index, b.end_index, b.start_dt, b.end_dt, b.start_value, b.end_value)
-                     for b in strokes[:-1])
+                     for b in strokes[offset:-1])
 
     strokes = [stroke(start, end) for start, end in seed]
-    signature = visible_signature()
     for i, row in enumerate(delta, first):
         offset, count = row[:2]
         previous_visible = max(0, len(strokes) - 1)
+        # The delta replaces at most three strokes. Compare just that tail
+        # when its visible length is unchanged, never the entire prefix.
+        changed = offset >= 0 and max(0, count - 1) != previous_visible
+        compare = changed_only and not changed and 0 <= offset < previous_visible
+        if compare:
+            before = visible_tail(offset)
         if offset >= 0:
             del strokes[offset:]
             for k in range(count-offset):
@@ -241,9 +246,5 @@ def compiled_prefixes(raw, standard, *, changed_only=False, first=0, checkpoint=
         if not changed_only:
             yield list(strokes)
             continue
-        visible = signature
-        if offset >= 0 and (offset < previous_visible or max(0, count - 1) != previous_visible):
-            visible = visible_signature()
-        if visible != signature or i == len(raw)-1:
-            signature = visible
+        if changed or (compare and visible_tail(offset) != before) or i == len(raw)-1:
             yield i,list(strokes)

@@ -32,6 +32,8 @@ def derive_context(candidate: dict, period: str) -> dict | None:
     points = candidate["points"]
     targets = [item["price"] for item in candidate["targets"] if item["price"] > 0]
     leg = candidate.get("active_leg")
+    if candidate.get("forecast_status") == "structure_watch":
+        return None
     if not targets or not points or leg not in ("2", "3", "4", "5", "C"):
         return None
     last = points[-1]
@@ -123,9 +125,11 @@ def top_down_analysis(period_counts: dict[str, list[dict]]) -> dict:
                           "context": parent, "survivors": len(ranked)})
             index = ranked[0]["index"] if ranked else fallback
         else:
-            # Completed counts have no forward target in 888. Prefer the
-            # highest-ranked developing count that supplies a real context.
-            index = next((i for i in eligible if derive_context(candidates[i], period) is not None), fallback)
+            # Preserve a watch-only leader without promoting an alternate.
+            # It supplies no directional constraint to the finer period.
+            index = next((i for i in eligible
+                          if candidates[i].get("forecast_status") == "structure_watch"
+                          or derive_context(candidates[i], period) is not None), fallback)
         selection_status = None
         if index is not None and candidates[index].get("forecast_direction"):
             ordered = [row["index"] for row in ranked] if ranked else eligible

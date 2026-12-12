@@ -4,10 +4,13 @@ import re
 import sqlite3
 import zlib
 from contextlib import closing, contextmanager
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 
 from pydantic_core import from_json
+
+from app.services.theory_immutable import freeze
 
 _PREFIX = "theory-snapshot-"
 _VERSION = 2
@@ -79,6 +82,13 @@ def read_id(repo, task_id):
         ).fetchone()) if db else None
 
 
+@lru_cache(maxsize=1)
+def _verified_publication(row):
+    # The key includes the actual compressed bytes from this SQLite read.
+    # Same-id replacements or corruption must never hit the previous entry.
+    return freeze(_decode(row))
+
+
 def latest(repo, settings, cutoff, *, exact=False, overview=False):
     with _reader(repo) as db:
         if db is None:
@@ -102,7 +112,7 @@ def latest(repo, settings, cutoff, *, exact=False, overview=False):
             (_profile(settings), cutoff.isoformat()),
         )
         for row in rows:
-            payload = _decode(row)
+            payload = _verified_publication(row)
             if payload is not None:
                 return payload
         return None
@@ -124,6 +134,9 @@ def publish(repo, payload, *, validate, ledger_observations=None, observed_on=No
     overview = {**payload, "rows": [{k: row.get(k) for k in fields} for row in payload["rows"]]}
     compact = json.dumps(overview, separators=(",", ":"), allow_nan=False).encode()
     projection = (task_id, checksum, sha256(compact).hexdigest(), zlib.compress(compact, level=1))
+    # Build the immutable read model outside the write transaction. Readers
+    # still verify database membership and current market sources on every call.
+    _verified_publication((task_id, checksum, packed))
     file = _path(repo)
     file.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(file, timeout=15)) as db, db:

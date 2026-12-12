@@ -24,7 +24,7 @@ from app.indicators.elliott_coarse import (
     wave_history_identity,
 )
 from app.indicators.elliott_cross_period import reconcile_candidates, reconcile_month_through_weeks
-from app.indicators.elliott_grammar import parse_wave_grammar
+from app.indicators.elliott_grammar import grammar_window, parse_wave_grammar, relocate_grammar
 from app.indicators.elliott_top_down import top_down_analysis
 from app.indicators.gann import (
     calibrate_swing_speed,
@@ -55,6 +55,7 @@ from app.services.theory_forward_ledger import extract_f1_points
 from app.services.theory_minute import read_minutes
 from app.services.theory_price_basis import TheoryInputError, project_prices, project_prices_batch
 from app.services.theory_rulebook import rulebook_provenance
+from app.services.theory_immutable import freeze, freeze_rows
 from app.services.theory_structure_store import cached_structure, code_version, read_structure
 from app.services.today_research import (
     CLOSE_READY,
@@ -122,15 +123,16 @@ def _shared_chart(bars, kind, calculate, *options, selection_only=False, chart_d
 
 
 def _shared_wave_grammar(repo, bars, chart_digest, budget, calculate, *, durable=True):
-    """A scan and detail view share the exact same certified chart structure.
+    """Reuse a proof across sliding charts only on identical parser inputs."""
+    def report():
+        if not durable:
+            return calculate()
+        origin, evidence = grammar_window(bars, confirmed_pivots(bars, 1))
+        key = _content_digest(("wave-grammar-window-v2", evidence, budget))
+        saved = cached_structure(repo, key, lambda: {"origin": origin, "report": calculate()})
+        return relocate_grammar(saved["report"], origin - saved["origin"])
 
-    The input digest includes the complete closed chart, while cached_structure
-    adds the transitive rule version. An appended/revised chart must use the
-    interval proof checkpoint instead of reusing an obsolete report.
-    """
-    key = _content_digest(("wave-grammar-report-v1", chart_digest, budget))
-    return _shared_chart(bars, "grammar", lambda: cached_structure(repo, key, calculate)
-                         if durable else calculate(), budget, chart_digest=chart_digest)
+    return _shared_chart(bars, "grammar", report, budget, chart_digest=chart_digest)
 
 
 def _cached_daily_f1(inputs, standard, repo=None, symbol=None, price_basis=None):
@@ -478,47 +480,6 @@ def _axis_digest(bars):
     return sha256(json.dumps(bars, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
-class _FrozenRecord(dict):
-    """JSON-compatible immutable input record; response copies are ordinary dicts."""
-
-    def _immutable(self, *args, **kwargs):
-        raise TypeError("已冻结三理论行情不可修改")
-
-    __setitem__ = __delitem__ = clear = pop = popitem = setdefault = update = __ior__ = _immutable
-
-    def __deepcopy__(self, memo):
-        return {deepcopy(k, memo): deepcopy(v, memo) for k, v in self.items()}
-
-
-class _FrozenRows(list):
-    """Retain list wire semantics while preventing shared chart mutation."""
-
-    def _immutable(self, *args, **kwargs):
-        raise TypeError("已冻结三理论行情不可修改")
-
-    __setitem__ = __delitem__ = append = clear = extend = insert = pop = remove = reverse = sort = __iadd__ = __imul__ = _immutable
-
-    def __deepcopy__(self, memo):
-        return [deepcopy(value, memo) for value in self]
-
-
-def _freeze(value):
-    if isinstance(value, (_FrozenRecord, _FrozenRows)):
-        return value
-    if isinstance(value, dict):
-        return _FrozenRecord((k, _freeze(v)) for k, v in value.items())
-    if isinstance(value, list):
-        return _FrozenRows(_freeze(v) for v in value)
-    return value
-
-
-def _freeze_rows(rows):
-    # The admitted OHLC and factor record schemas contain scalar values only.
-    if isinstance(rows, _FrozenRows):
-        return rows
-    return _FrozenRows(row if isinstance(row, _FrozenRecord) else _FrozenRecord(row) for row in rows)
-
-
 @dataclass(frozen=True)
 class PreparedChart:
     """One sealed chart shared by all calculations and copied at response boundary."""
@@ -529,8 +490,8 @@ class PreparedChart:
 
     def __post_init__(self):
         for name in ("rows", "bars"):
-            object.__setattr__(self, name, _freeze_rows(getattr(self, name)))
-        object.__setattr__(self, "coverage", _freeze(self.coverage))
+            object.__setattr__(self, name, freeze_rows(getattr(self, name)))
+        object.__setattr__(self, "coverage", freeze(self.coverage))
 
     @cached_property
     def digest(self):
@@ -560,10 +521,10 @@ class PreparedTheoryHistory:
         # Unadjusted bars and the raw prefix are the same object; freeze once.
         same_history = self.history is self.raw_history
         for name in ("sessions", "nontrading", "basis_meta"):
-            object.__setattr__(self, name, _freeze(getattr(self, name)))
+            object.__setattr__(self, name, freeze(getattr(self, name)))
         for name in ("raw_history", "factors"):
-            object.__setattr__(self, name, _freeze_rows(getattr(self, name)))
-        object.__setattr__(self, "history", self.raw_history if same_history else _freeze_rows(self.history))
+            object.__setattr__(self, name, freeze_rows(getattr(self, name)))
+        object.__setattr__(self, "history", self.raw_history if same_history else freeze_rows(self.history))
 
     def require(self, symbol, start, end, calendar_now, price_basis):
         if (symbol, start, end, calendar_now, price_basis) != (
@@ -1028,8 +989,10 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
 
                 def scenarios_for_observation(chart=chart, chart_digest=chart_digest, intraday=intraday,
                                               suffix=suffix, lane=lane, target=target):
-                    seed = _shared_chart(chart, "wave_geometry_seed", lambda: wave_geometry_seed(chart),
-                                         chart_digest=chart_digest)
+                    active_only = screen_only and capture_wave is None
+                    seed = _shared_chart(chart, "wave_geometry_seed",
+                                         lambda: wave_geometry_seed(chart, active_only=active_only),
+                                         active_only, chart_digest=chart_digest)
                     return wave_scenarios(chart, intraday=intraday, post_bars=suffix,
                                           subdivision_budget=lane.limit, period=target,
                                           selection_only=screen_only, geometry_seed=seed, parent_history=target == period,
@@ -1037,6 +1000,7 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
                                           subdivision_graph_factory=lambda: chart_graph(target, chart, direct_only=True))
 
                 scenarios = _shared_chart(chart, "wave_scenarios", scenarios_for_observation,
+                    screen_only and capture_wave is not None,
                     intraday, _content_digest(suffix), lane.limit, target, target == period,
                     selection_only=screen_only, chart_digest=chart_digest)
                 period_counts[target], active_counts[target] = scenarios["recognition"], scenarios["active"]

@@ -615,9 +615,14 @@ def find_xds(bis: List[BI], origin_premise=None, *, replay_state=None) -> List[X
     """
     if not isinstance(bis, (list, tuple)):
         raise TypeError("bis须为list或tuple")
+    # VENDORED-LOCAL-CHANGE: native prices avoid repeated Real ABC lookups.
+    # Preserve the numeric contract for third-party scalars and reject bool.
+    def finite_price(value):
+        return (type(value) is float or type(value) is int or
+                (isinstance(value, Real) and not isinstance(value, bool))) and math.isfinite(value)
+
     for i, bi in enumerate(bis):
-        if not all(isinstance(v, Real) and not isinstance(v, bool) and math.isfinite(v)
-                   for v in (bi.start_value, bi.end_value)):
+        if not finite_price(bi.start_value) or not finite_price(bi.end_value):
             raise ValueError("笔端点价须为有限数值")
         if bi.direction not in ("up", "down") or not bi.start_index < bi.end_index:
             raise ValueError("笔须有有效方向和递增端点索引")

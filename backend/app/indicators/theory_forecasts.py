@@ -130,10 +130,9 @@ def build_forecast(payload,active_counts,context,post_bars,*,gap=False,sessions=
         if candidate and candidate["targets"]:
             wave={**candidate,"pattern":item["pattern"],"radius":item["radius"],
                           "points":item["points"],"structural_boundary":item["structural_boundary"]}
-            if item["pattern"] == "推动浪进行中":
-                # Archive replay showed an adverse target-vs-invalidation
-                # balance in both annual time splits. Keep its geometry
-                # visible, but withhold the automatic directional vote.
+            if item.get("forecast_status") == "structure_watch" or item["pattern"] == "推动浪进行中":
+                # Keep review-only destinations and historically uncalibrated
+                # impulse projections visible without a directional vote.
                 wave.update(scope="structure_watch", decision_status="observation_only")
             if item.get("extension_targets"):
                 wave["extension_targets"]=item["extension_targets"]
