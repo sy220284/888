@@ -172,3 +172,32 @@ def test_panel_waits_for_concurrent_writer_without_losing_batch(tmp_path):
         other.commit()
         future.result(timeout=5)
     assert store._read_checkpoint(tmp_path, "contended") == {"ok": True}
+
+
+@pytest.mark.parametrize("screen_only", [True, False])
+def test_single_chart_groups_its_writes_and_only_detail_persists_search_cells(tmp_path, monkeypatch, screen_only):
+    from app.services import three_theories as service
+    from tests.test_three_theories import NOW, Repo
+
+    repo = Repo()
+    repo.store = SimpleNamespace(data_dir=tmp_path)
+    writes = []
+    persist = store._persist_cache_rows
+
+    def counted(root, pending, *args, **kwargs):
+        writes.append(list(pending))
+        return persist(root, pending, *args, **kwargs)
+
+    monkeypatch.setattr(store, "_persist_cache_rows", counted)
+    service._ANALYSIS_WORK.clear()
+    service._CHART_WORK.clear()
+    service._F1_WORK.clear()
+    try:
+        service._analyze_three_theories(repo, "600000.SH", "day", NOW, screen_only=screen_only)
+        assert len(writes) == 1
+        assert {name for name, key in writes[0]} == {"structures", "checkpoints"}
+        assert any("elliott-proof-v1" in key for name, key in writes[0]) == (not screen_only)
+    finally:
+        service._ANALYSIS_WORK.clear()
+        service._CHART_WORK.clear()
+        service._F1_WORK.clear()

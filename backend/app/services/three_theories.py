@@ -47,15 +47,16 @@ from app.repository import RawDailyUnavailable
 from app.services.market_raw_snapshot import read_scope
 from app.services.shared_work import SharedWork
 from app.services.theory_checkpoints import (
+    cache_write_batch,
     cached_gann_swing,
     daily_f1_checkpoint,
     wave_proof_checkpoint,
 )
 from app.services.theory_forward_ledger import extract_f1_points
+from app.services.theory_immutable import freeze, freeze_rows
 from app.services.theory_minute import read_minutes
 from app.services.theory_price_basis import TheoryInputError, project_prices, project_prices_batch
 from app.services.theory_rulebook import rulebook_provenance
-from app.services.theory_immutable import freeze, freeze_rows
 from app.services.theory_structure_store import cached_structure, code_version, read_structure
 from app.services.today_research import (
     CLOSE_READY,
@@ -779,9 +780,18 @@ def _analyze_three_theories(
             raise TheoryEvidenceUnavailable("没有可用的三理论存证投影")
     elif theory is not None:
         key = _content_digest((full_key, "detail-v1", theory))
-    return deepcopy(_ANALYSIS_WORK.run(key, lambda: cached_structure(repo, key, calculate,
-        full_digest=full_key if screen_only else None,
-        projection=_screen_projection if screen_only else None) if period != "minute" else calculate(), ttl_s=300))
+
+    def compute_once():
+        if period == "minute":
+            return calculate()
+        # A standalone chart also emits multiple checkpoints. Share the
+        # market worker's bounded transaction, nesting into it when present.
+        with cache_write_batch(repo):
+            return cached_structure(repo, key, calculate,
+                full_digest=full_key if screen_only else None,
+                projection=_screen_projection if screen_only else None)
+
+    return deepcopy(_ANALYSIS_WORK.run(key, compute_once, ttl_s=300))
 
 
 def point_readiness(f1):
@@ -1019,7 +1029,11 @@ def _calculate_prepared(repo, symbol, period, now, end, anchor, side, unit, bi_s
             payload["elliott"] = period_counts[period]
             lane = ledger.reserve("grammar", 18_000)
             def grammar_for_observation():
-                return parse_wave_grammar(bars, budget=lane.limit, proof_graph=chart_graph(period, bars))
+                # A scan already persists the complete window report. Keep
+                # per-cell proofs for detail/endpoint queries, where they can
+                # be reused without serializing the search tree per symbol.
+                graph = None if screen_only else chart_graph(period, bars)
+                return parse_wave_grammar(bars, budget=lane.limit, proof_graph=graph)
 
             grammar = _shared_wave_grammar(repo, bars, chart_identity(period), lane.limit,
                                            grammar_for_observation, durable=period != "minute")
