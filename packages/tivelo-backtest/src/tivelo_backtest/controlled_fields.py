@@ -3,10 +3,11 @@
 import math
 from collections import defaultdict
 from datetime import date
+from zoneinfo import ZoneInfo
 
 import polars as pl
 from tivelo_contracts.errors import ErrorCode, TiveloError
-from tivelo_contracts.extension_fields import ExtensionQuery, ExtensionValue, FormulaField
+from tivelo_contracts.extension_fields import ExtensionQuery, ExtensionValue, FormulaField, theory_field_policy
 
 
 def extension_observations(reader, research, now):
@@ -14,6 +15,9 @@ def extension_observations(reader, research, now):
     for reference, dataset, subjects in research:
         requested_ids = set(subjects)
         field = dataset.contents.scope.extension_field
+        policy = theory_field_policy(field)
+        timezone = ZoneInfo(policy["timezone"]) if policy and policy["same_session_only"] else None
+        decision_day = now.astimezone(timezone).date() if timezone is not None else None
         query = ExtensionQuery(
             dataset_id=reference.dataset_id,
             field_sha256=reference.field_sha256,
@@ -38,6 +42,10 @@ def extension_observations(reader, research, now):
                     "Reader returned a conflicting or unavailable extension value",
                 )
             seen.add(row.instrument_id)
+            # A carried order and a new decision are different things. Never
+            # substitute a prior session for a missing current theory field.
+            if timezone is not None and row.effective_at.astimezone(timezone).date() != decision_day:
+                continue
             observations.append(row)
     return tuple(observations)
 

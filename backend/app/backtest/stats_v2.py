@@ -64,6 +64,91 @@ def normal_two_sided_p(t_stat: float) -> float:
     return math.erfc(abs(t_stat) / math.sqrt(2.0))
 
 
+def normal_one_sided_p(z_stat: float) -> float:
+    """标准正态单侧 p 值 P(Z >= z)。"""
+    return 0.5 * math.erfc(z_stat / math.sqrt(2.0))
+
+
+def _betacf(a: float, b: float, x: float) -> float:
+    """正则化不完全 Beta 的连分式 (Numerical Recipes betacf)。"""
+    max_iter, eps, tiny = 200, 3e-14, 1e-300
+    qab, qap, qam = a + b, a + 1.0, a - 1.0
+    c = 1.0
+    d = 1.0 - qab * x / qap
+    if abs(d) < tiny:
+        d = tiny
+    d = 1.0 / d
+    h = d
+    for m in range(1, max_iter + 1):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        if abs(d) < tiny:
+            d = tiny
+        c = 1.0 + aa / c
+        if abs(c) < tiny:
+            c = tiny
+        d = 1.0 / d
+        h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa * d
+        if abs(d) < tiny:
+            d = tiny
+        c = 1.0 + aa / c
+        if abs(c) < tiny:
+            c = tiny
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < eps:
+            break
+    return h
+
+
+def _regularized_beta(x: float, a: float, b: float) -> float:
+    """正则化不完全 Beta I_x(a, b), 零依赖替代 scipy.special.betainc。"""
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    log_bt = (math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b)
+              + a * math.log(x) + b * math.log(1.0 - x))
+    bt = math.exp(log_bt)
+    if x < (a + 1.0) / (a + b + 2.0):
+        return bt * _betacf(a, b, x) / a
+    return 1.0 - bt * _betacf(b, a, 1.0 - x) / b
+
+
+def binomial_sf(k: int, n: int, p0: float) -> float | None:
+    """精确单侧二项生存函数 P(X >= k), X ~ Bin(n, p0)。
+
+    用正则化不完全 Beta 恒等式 P(X >= k) = I_{p0}(k, n-k+1) 计算,
+    大 n (如江恩 3 万窗) 也不溢出; 小 n 与直接求和一致。
+    退化输入返回 None (不可检验)。
+    """
+    if n < 1 or k < 0 or k > n or not (0.0 < p0 < 1.0):
+        return None
+    if k == 0:
+        return 1.0
+    return _regularized_beta(p0, float(k), float(n - k + 1))
+
+
+def two_proportion_one_sided_p(k1: int, n1: int, k2: int, n2: int) -> float | None:
+    """合并方差的两比例 z 检验单侧 p 值 (p1 > p2 方向)。
+
+    用于波浪治理主选 vs 并列主选的目标先达率对照。退化情形
+    (任一分母为零、合并方差为零) 返回 None。
+    """
+    if n1 < 1 or n2 < 1 or k1 < 0 or k1 > n1 or k2 < 0 or k2 > n2:
+        return None
+    p1, p2 = k1 / n1, k2 / n2
+    pooled = (k1 + k2) / (n1 + n2)
+    variance = pooled * (1.0 - pooled) * (1.0 / n1 + 1.0 / n2)
+    if variance <= 0.0:
+        return None
+    return normal_one_sided_p((p1 - p2) / math.sqrt(variance))
+
+
 def bh_fdr_qvalues(pvalues: list[float | None]) -> list[float | None]:
     """Benjamini-Hochberg 步进法 q 值 (与输入等长, None 透传)。
 

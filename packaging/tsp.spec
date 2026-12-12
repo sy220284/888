@@ -108,6 +108,24 @@ hiddenimports += [
 datas += [(str(ROOT / "backend" / "app" / "custom"), "app/custom")]
 hiddenimports += collect_submodules("app.custom")
 
+# ── vendored 缠论引擎 (backend/chan, chan-lun-core 1.2.6) ───────────
+# chan 已 vendoring 进仓库顶层包 backend/chan, 由 three_theories 等静态
+# 导入, PyInstaller 静态分析大概率可自动收录; 此处显式声明作为保险
+# (同 issue #459 的显式声明先例): 避免冻结包静默漏收子模块, 导致桌面版
+# 缠论功能只在运行时才暴露缺失。
+hiddenimports += collect_submodules("chan")
+datas += [(str(ROOT / "backend" / "chan" / "LICENSE"), "chan")]
+
+# PYZ 中的源码不可遍历。冻结包保留构建清单，运行时按挂载引擎补齐指纹。
+theory_manifest = Path(CONF["workpath"]) / "theory-algorithm.json"
+theory_manifest.parent.mkdir(parents=True, exist_ok=True)
+theory_manifest.write_bytes(subprocess.check_output(
+    [sys.executable, "-c", "import json; from app.services.theory_fingerprint import algorithm_inputs; "
+     "print(json.dumps(algorithm_inputs(), sort_keys=True))"],
+    cwd=ROOT / "backend",
+))
+datas += [(str(theory_manifest), ".")]
+
 # ── pywebview 平台后端 (动态导入, PyInstaller 默认抓不到) ────────────
 hiddenimports += collect_submodules("webview")
 hiddenimports += collect_submodules("webview.platforms")

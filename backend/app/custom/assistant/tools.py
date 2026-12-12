@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import math
 import re
 import uuid
@@ -411,6 +412,158 @@ def _daily_kline_chart_payload(symbol: str, name: str, rows: list[dict[str, Any]
     if len(points) < 2:
         return None
     return {"kind": "daily_kline", "symbol": symbol, "name": name, "points": points[-120:]}
+
+
+def _get_stock_theories(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    from app.market_time import cn_now
+    from app.services.three_theories import add_coarse_wave_observation, analyze_three_theories
+
+    symbol = _validate_symbol(args.get("symbol"))
+    period = args.get("period", "day")
+    if period not in ("day", "week", "month", "minute"):
+        raise ValueError("周期须为 day、week、month、minute")
+    as_of = date.fromisoformat(args["as_of"]) if args.get("as_of") else None
+    price_basis = args.get("price_basis", "raw")
+    if price_basis not in ("raw", "qfq", "hfq"):
+        raise ValueError("价格口径须为 raw、qfq、hfq")
+    bi_standard = args.get("bi_standard", "81")
+    if bi_standard not in ("81", "106", "2007-09-18"):
+        raise ValueError("成笔标准须为 81、106 或 2007-09-18")
+    result = analyze_three_theories(_require_repo(ctx), symbol, period, cn_now(), as_of=as_of,
+                                    bi_standard=bi_standard, price_basis=price_basis, verify_intraday=args.get("verify_intraday", False) is True,
+                                    minutes=args.get("minutes",5), session_count=args.get("session_count",10))
+    return _summarize_theories(add_coarse_wave_observation(result))
+
+
+THEORY_RESULT_BYTES = 8_000
+
+
+def _summarize_theories(result: dict[str, Any]) -> dict[str, Any]:
+    """Return the model-facing evidence, with counts and no recursive subtrees."""
+    def fields(row, *names):
+        return {name: row[name] for name in names if name in row}
+
+    def recent(rows, limit, *names):
+        return [fields(row, *names) for row in rows[-limit:]]
+
+    def serialized_size(value):
+        return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+    summary = fields(result, "symbol", "period", "cutoff", "latest_bar", "price_basis")
+    summary["scope"] = "摘要。列表只展示部分证据，counts 为完整结果总数。"
+    summary["omitted_sections"] = []
+    coverage = result.get("minute_coverage")
+    if coverage:
+        summary["minute_coverage"] = fields(coverage, "requested", "used", "effective_date", "status", "reason")
+    daily = result.get("daily_coverage")
+    if daily:
+        summary["daily_coverage"] = fields(daily, "status", "missing_count", "calendar_start", "quarantined_closed_day_count")
+
+    chan = result.get("chan")
+    if chan:
+        structure = fields(chan, "bi_standard", "signal_mode", "tail_state")
+        structure["counts"] = {key: len(chan[key]) for key in (
+            "bis", "xds", "bi_zss", "xd_zss", "trend_bc", "pan_bc", "buy_points", "sell_points",
+        )}
+        structure["bis"] = recent(chan["bis"], 3, "direction", "start_dt", "end_dt", "start", "end")
+        for source, target in (("start_coordinate", "actual_start"), ("end_coordinate", "actual_end")):
+            for out, raw in zip(structure["bis"], chan["bis"][-3:], strict=True):
+                coordinate = raw.get(source)
+                if coordinate:
+                    out[target] = coordinate["date"]
+        structure["f1"] = fields(chan["f1"], "status", "origin", "confirmation_basis", "observed_bars", "first_observed_at", "last_observed_at", "origin_limit")
+        structure["f1"]["levels"] = [
+            {"level": row["level"], "movements": len(row["movements"]),
+             **({"latest_center_exit": fields(row["next_level_exit_evidence"]["events"][-1],
+                                               "status", "zg", "zd", "pull_extreme", "resolved_at", "third_point_kind")}
+                if (row.get("next_level_exit_evidence") or {}).get("events") else {})}
+            for row in chan["f1"]["levels"]
+        ]
+        for key in ("buy_points", "sell_points"):
+            structure[key] = recent(chan[key], 2, "type", "dt", "price", "basis")
+        summary["chan"] = structure
+    else:
+        summary["chan"] = None
+
+    elliott = result["elliott"]
+    summary["elliott_count"] = len(elliott)
+    summary["elliott"] = [
+        {**fields(row, "pattern", "direction", "status", "as_of", "invalidation", "active_leg", "targets"),
+         "points": recent(row["points"], 3, "date", "price", "label", "confirmed_at"),
+         "connectors": row.get("connector_evidence", []),
+         "classic_channels": recent(row.get("classic_channels", []), 2, "kind", "status", "known_at")}
+        for row in elliott[:2]
+    ]
+    if coarse := result.get("elliott_coarse"):
+        summary["elliott_coarse_observations"] = [
+            {**fields(row, "pattern", "direction", "status", "as_of", "recognition_scope"),
+             "points": recent(row["points"], 6, "date", "price", "label", "confirmed_at")}
+            for row in coarse[:1]
+        ]
+    grammar = result.get("elliott_grammar")
+    if grammar:
+        summary["elliott_grammar"] = {
+            **fields(grammar, "profile", "search_bounded", "budget_exhausted", "candidate_count", "root_role"),
+            "request_search": fields(result.get("elliott_search_budget") or {}, "budget", "spent", "exhausted"),
+            "primary": None if grammar["primary"] is None else fields(grammar["primary"], "family", "status"),
+            "candidates": [
+                {**fields(row, "family", "structure_id", "child_roles", "direction", "subtype", "status", "score", "confirmed_at"),
+                 "start": row["endpoints"][0]["date"], "end": row["endpoints"][-1]["date"],
+                 "child_count": len(row["children"])}
+                for row in grammar["candidates"][:3]
+            ],
+        }
+
+    gann = result.get("gann")
+    if gann:
+        summary["gann"] = {
+            **fields(gann, "anchor", "scale", "scale_mode", "range_divisions"),
+            "time_windows": gann["time_windows"][:3],
+            "original_squares": [
+                {**fields(row, "kind", "anchor_date", "known_at", "breached_at"), "windows": row["windows"][:2]}
+                for row in gann["original_squares"]
+            ],
+        }
+    trend = result.get("gann_trend_indicators")
+    cross = result.get("elliott_cross_period") or {}
+    extras = {
+        "rulebook_version": (result.get("provenance",{}).get("rulebook") or {}).get("version"),
+        "elliott_subdivision_search": (result.get("elliott_subdivision_search") or {}).get(result["period"]),
+        "gann_fan_calibration": (result.get("gann") or {}).get("fan_calibration"),
+        "gann_trend_indicators": {
+            key: {**fields(row, "direction", "structural_break_direction", "active_extreme", "rule_profile", "structural_break_scope"),
+                  "ambiguous_count": len(row["ambiguous_dates"])}
+            for key, row in (trend or {}).items()
+        },
+        "elliott_cross_period": fields(cross, "family", "status", "reason", "bounded"),
+        "elliott_adjacent_period": fields(cross.get("adjacent_period") or {}, "status", "reason", "verified_legs", "confirmed_at", "bounded"),
+        "gann_calendar_replay": {
+            axis: fields(row, "samples", "hits", "baseline_hits", "eligible_rate", "hit_rate_delta")
+            for axis, row in (result.get("gann_calendar_replay") or {}).items()
+        },
+    }
+    for name, value in extras.items():
+        if value:
+            summary[name] = value
+    forecast = result.get("forecast")
+    if forecast:
+        summary["forecast"] = {
+            **fields(forecast,"status","observed_at","origin_date","origin_close","agreement","scope","reason"),
+            "selected": {key: (fields(row,"method","direction","anchor_date","evidence_known_at","targets","invalidation","scope","duration_reference","pattern") if row else None)
+                         for key,row in forecast["selected"].items()},
+            "alternative_wave_count": len(forecast["elliott"]),
+            "geometry_count": len(forecast["gann_geometry"]),
+            "next_time_windows": forecast["gann_time"][:3],
+        }
+    # Keep the compact evidence even if dates and nested windows are unusually
+    # verbose; remove whole optional sections, never truncate JSON or numbers.
+    for name in (*reversed(extras), "gann", "elliott_grammar", "elliott", "chan", "minute_coverage", "forecast"):
+        if serialized_size(summary) <= THEORY_RESULT_BYTES:
+            break
+        if name in summary:
+            summary.pop(name)
+            summary["omitted_sections"].append(name)
+    return summary
 
 
 def _get_stock_daily(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
@@ -1361,6 +1514,7 @@ async def _sync_data(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
 _LOCAL_TOOLS: dict[str, Callable[[dict[str, Any], ToolContext], Any]] = {
     "get_stock_quote": _get_stock_quote,
     "get_stock_daily": _get_stock_daily,
+    "get_stock_theories": _get_stock_theories,
     "get_stock_analysis": _get_stock_analysis,
     "get_financials": _get_financials,
     "get_watchlist": _get_watchlist,
@@ -1422,6 +1576,21 @@ def _local_tool_schemas() -> list[dict[str, Any]]:
             {
                 "symbol": {"type": "string", "description": "证券代码, 如 600519.SH"},
                 "days": {"type": "integer", "description": "返回最近 N 个交易日 (10-500, 默认 60)"},
+            },
+            ["symbol"],
+        ),
+        _schema(
+            "get_stock_theories",
+            "读取已收盘分钟、日、周、月线的三理论证据。分钟采用最近连续完整段，最多420根；只返回精简证据，列表有总数，详情见个股页。",
+            {
+                "symbol": {"type": "string", "description": "证券代码"},
+                "period": {"type": "string", "enum": ["day", "week", "month", "minute"]},
+                "as_of": {"type": "string", "description": "可选历史观察日期 YYYY-MM-DD"},
+                "price_basis": {"type":"string","enum":["raw","qfq","hfq"]},
+                "bi_standard": {"type": "string", "enum": ["81", "106", "2007-09-18"]},
+                "verify_intraday": {"type":"boolean"},
+                "minutes": {"type":"integer","enum":[1,5,15,30,60]},
+                "session_count": {"type":"integer","minimum":1,"maximum":20},
             },
             ["symbol"],
         ),

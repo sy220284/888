@@ -1,0 +1,40 @@
+name: 三理论全市场单机真实验收
+on:
+  push:
+    branches: [feat/three-theory-analysis]
+    paths:
+      - backend/app/indicators/**
+      - backend/app/services/three_theories.py
+      - backend/app/services/theory_*
+      - backend/app/services/market_raw_snapshot.py
+      - backend/app/services/resident_compute_pool.py
+      - backend/app/repository*
+      - backend/chan/**
+      - packages/tivelo-data/**
+      - backend/scripts/benchmark_theory_full_market.py
+      - .github/workflows/three-theory-full-market-perf.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: theory-full-market-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  full-market:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: ./.github/actions/pinned-theory-market
+      - name: 完整行情建库、次日更新与独立重算
+        working-directory: backend
+        run: |
+          uv sync --extra dev --frozen
+          mkdir -p "$RUNNER_TEMP/theory-full-market"
+          PYTHONPATH="$PWD" uv run --frozen python scripts/benchmark_theory_full_market.py --data "$(cat /tmp/market-root)" --output "$RUNNER_TEMP/full-market.json" --workdir "$RUNNER_TEMP/theory-full-market"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: full-market-acceptance
+          path: ${{ runner.temp }}/full-market.json

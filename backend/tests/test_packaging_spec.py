@@ -27,6 +27,11 @@ def test_spec_declares_custom_extensions():
     assert '"app/custom"' in SPEC_CODE
 
 
+def test_spec_declares_vendored_chan_engine():
+    """backend/chan (vendored chan-lun-core 1.2.6) 显式声明, 防冻结包静默漏收子模块。"""
+    assert 'collect_submodules("chan")' in SPEC_CODE
+
+
 def test_spec_carries_strategy_prompts_as_files():
     assert '(str(ROOT / "backend" / "app" / "strategy" / "prompts"), "app/strategy/prompts")' in SPEC_CODE
 

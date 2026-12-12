@@ -44,6 +44,11 @@ from app.startup_diagnostics import startup_phase
 
 logger = logging.getLogger(__name__)
 
+
+class RawDailyUnavailable(ValueError):
+    """The requested raw daily range has no local rows."""
+
+
 # GH #480: 后台 warmup 因世代漂移被丢弃时的有界重建上限。compute 窗口长达
 # 数十秒, 启动期与 quote 实时刷新的 commit 撞车后若不重建, 历史缓存长期
 # 为空, K 线接口逐请求现算指标。仅 warmup 线程用, 同步/懒加载路径单次。
@@ -167,6 +172,8 @@ class DataStore:
             (self.data_dir / "financials" / sub).mkdir(parents=True, exist_ok=True)
 
         self._db_lock = threading.Lock()
+        from app.services.resident_compute_pool import ResidentComputePool
+        self.theory_compute_pool = ResidentComputePool()
         self._db = None if defer_database else self._open_database()
 
     def _open_database(self) -> duckdb.DuckDBPyConnection:
@@ -190,6 +197,7 @@ class DataStore:
         return self._db
 
     def close(self) -> None:
+        self.theory_compute_pool.close()
         with self._db_lock:
             if self._db is not None:
                 self._db.close()
@@ -349,6 +357,8 @@ class KlineRepository:
         # 自选/详情定向补齐的最新行。只供展示回退，不能混入全市场当日策略快照。
         self._prepared_daily_lock = threading.Lock()
         self._prepared_daily: OrderedDict = OrderedDict()
+        self._theory_daily_lock = threading.Lock()
+        self._theory_daily_windows: OrderedDict = OrderedDict()
 
         # ---- Polars 缓存 ----
         self._enriched_cache: pl.DataFrame | None = None       # 最新一天 (~5500行)
@@ -1716,36 +1726,145 @@ class KlineRepository:
                 df = pl.concat([df.filter(~covered), latest], how="diagonal_relaxed")
         return df if df.is_empty() else df.sort(["symbol", "date"])
 
-    def get_backtest_raw_daily(self, symbols, start: date, end: date) -> pl.DataFrame:
-        """Read original OHLC from the date partitions, never from enriched prices."""
-        from tivelo_contracts.errors import TiveloError
-        from tivelo_data.legacy.repository_files import date_partition_files
+    def get_backtest_raw_daily(self, symbols, start: date, end: date, *,
+                               asset_type: str = "stock", include_volume: bool = False) -> pl.DataFrame:
+        """Read original prices from the date partitions, never from enriched prices."""
+        return self._read_raw_daily_window(symbols, start, end, asset_type, include_volume)
 
-        table = self.store.data_dir / daily_dirname("stock")
+    def get_theory_raw_daily(self, symbols, start: date, end: date, *,
+                             asset_type: str = "stock", include_volume: bool = True) -> pl.DataFrame:
+        """Reuse unchanged date partitions across closed-theory observation windows."""
+        return self._read_raw_daily_window(symbols, start, end, asset_type, include_volume, reuse=True)
+
+    def prepare_raw_market_snapshot(self, asset_type: str, *, cancelled=None):
+        """Materialize the shared raw-price read model after verified ingestion."""
+        from app.services.market_raw_snapshot import prepare
+
+        return prepare(self.store.data_dir / daily_dirname(asset_type),
+                       self._scan_raw_daily_files, cancelled=cancelled)
+
+    @staticmethod
+    def _scan_raw_daily_files(files, symbols, fields):
+        query = pl.scan_parquet(
+            sorted(files), glob=False, hive_partitioning=True, extra_columns="ignore",
+            schema={"symbol": pl.String, "date": pl.Date, **dict.fromkeys(fields, pl.Float64)},
+            cast_options=pl.ScanCastOptions(float_cast="upcast", integer_cast="allow-float"),
+        )
+        if symbols:
+            query = query.filter(pl.col("symbol").is_in(symbols))
+        return guarded_collect(query.select("symbol", pl.col("date").cast(pl.Date),
+            *(pl.col(name).cast(pl.Float64).alias(f"raw_{name}") for name in fields)))
+
+    def _read_raw_daily_window(self, symbols, start, end, asset_type, include_volume, *, reuse=False):
+        from tivelo_contracts.errors import TiveloError
+        from app.services.market_raw_snapshot import read as read_snapshot, select_files, verify_files
+
+        table = self.store.data_dir / daily_dirname(asset_type)
+        fields = ("open", "high", "low", "close") + (("volume",) if include_volume else ())
+        cache_key = (table, tuple(sorted(symbols)), fields) if reuse else None
         try:
-            files = date_partition_files(table, start, end)
+            files = select_files(table, start, end)
             if not files:
-                raise ValueError("回测区间没有本地原始日 K，请先同步行情")
-            query = pl.scan_parquet(
-                sorted(files), glob=False, hive_partitioning=True, extra_columns="ignore",
-                schema={"symbol": pl.String, "date": pl.Date,
-                        **dict.fromkeys(("open", "high", "low", "close"), pl.Float64)},
-                cast_options=pl.ScanCastOptions(float_cast="upcast", integer_cast="allow-float"),
-            )
-            if symbols:
-                query = query.filter(pl.col("symbol").is_in(symbols))
-            prices = guarded_collect(query.select(
-                "symbol", pl.col("date").cast(pl.Date),
-                *(pl.col(name).cast(pl.Float64).alias(f"raw_{name}")
-                  for name in ("open", "high", "low", "close")),
-            ))
-            if files != date_partition_files(table, start, end):
-                raise ValueError("回测期间原始日 K 已更新，请重新运行")
+                raise RawDailyUnavailable("回测区间没有本地原始日 K，请先同步行情")
+            prior = None
+            exact_prior = None
+            if reuse:
+                with self._theory_daily_lock:
+                    exact_prior = prior = self._theory_daily_windows.get(cache_key)
+                    if prior is not None:
+                        self._theory_daily_windows.move_to_end(cache_key)
+                    elif symbols:
+                        # A verified batch window can also supply its subsets.
+                        requested=set(symbols)
+                        shared=next((key for key in reversed(self._theory_daily_windows)
+                                     if key[0]==table and key[2]==fields
+                                     and (not key[1] or requested.issubset(key[1]))),None)
+                        if shared is not None:
+                            prior=self._theory_daily_windows[shared]
+                            self._theory_daily_windows.move_to_end(shared)
+                if prior is not None and exact_prior is None:
+                    manifest,frame,size=prior
+                    prior=manifest,frame.filter(pl.col("symbol").is_in(symbols)),size
+            if prior is None:
+                prices = read_snapshot(table, files, symbols, fields, self._scan_raw_daily_files)
+            else:
+                existing, previous, _ = prior
+                if existing == files:
+                    if previous.is_empty():
+                        raise RawDailyUnavailable("所选标的没有本地原始日 K，请先同步行情")
+                    verify_files(table, start, end, files)
+                    return previous.clone()
+                # An entire partition is the unit of replacement. Re-read all
+                # of its files when one part is revised, added or removed.
+                changed = {p.parent for p in existing.keys() | files.keys() if existing.get(p) != files.get(p)}
+                dates = [date.fromisoformat(p.name[5:]) for p in changed]
+                prices = previous.filter(~pl.col("date").is_in(dates))
+                changed_files = [path for path in files if path.parent in changed]
+                if changed_files:
+                    replacement = read_snapshot(table, {path: files[path] for path in changed_files},
+                                                symbols, fields, self._scan_raw_daily_files)
+                    prices = pl.concat([prices, replacement])
+            verify_files(table, start, end, files)
         except (TiveloError, OSError, pl.exceptions.PolarsError) as exc:
             raise ValueError("无法读取完整的原始日 K，请检查行情同步状态") from exc
         if prices.is_empty():
-            raise ValueError("所选标的没有本地原始日 K，请先同步行情")
+            raise RawDailyUnavailable("所选标的没有本地原始日 K，请先同步行情")
+        if reuse:
+            size = prices.estimated_size() + 256 * len(files)
+            budget = 64 * 1024**2
+            if size <= budget:
+                with self._theory_daily_lock:
+                    if self._theory_daily_windows.get(cache_key) is exact_prior:
+                        self._theory_daily_windows[cache_key] = files, prices.clone(), size
+                        self._theory_daily_windows.move_to_end(cache_key)
+                        total = sum(entry[2] for entry in self._theory_daily_windows.values())
+                        while total > budget:
+                            _, evicted = self._theory_daily_windows.popitem(last=False)
+                            total -= evicted[2]
         return prices
+
+    def get_daily_nontrading_evidence(self, symbol: str, start: date, end: date):
+        from app.services.daily_trade_status import _path, _pending_path, read_daily_status
+        from app.services.market_raw_snapshot import pin_auxiliary
+
+        path = _path(self.store.data_dir)
+        asset = self.resolve_asset_type(symbol)
+        marker = _pending_path(self.store.data_dir, asset)
+        pin_auxiliary(path, path.with_name(path.name + "-wal"), marker, marker.with_suffix(".json"))
+        return read_daily_status(self.store.data_dir, asset, symbol, start, end)
+
+    def get_daily_nontrading_evidence_batch(self, symbols, start, end, asset_type):
+        from app.services.daily_trade_status import _path, _pending_path, read_daily_status_many
+        from app.services.market_raw_snapshot import pin_auxiliary
+
+        path = _path(self.store.data_dir)
+        marker = _pending_path(self.store.data_dir, asset_type)
+        pin_auxiliary(path, path.with_name(path.name + "-wal"), marker, marker.with_suffix(".json"))
+        return read_daily_status_many(self.store.data_dir, asset_type, symbols, start, end)
+
+    def get_theory_factor_events(self, symbol: str, end: date, asset_type: str) -> pl.DataFrame:
+        return self.get_theory_factor_events_batch([symbol], end, asset_type)
+
+    def get_theory_factor_events_batch(self, symbols, end: date, asset_type: str) -> pl.DataFrame:
+        """One read of the verified factor archive per batch, not per symbol."""
+        if asset_type not in ("stock", "etf"):
+            raise ValueError("该资产没有复权因子")
+        path = self.store.data_dir / ("adj_factor_etf" if asset_type == "etf" else "adj_factor") / "all.parquet"
+        from app.services.market_raw_snapshot import pin_auxiliary
+        from tivelo_data.legacy.repository_files import identity
+
+        pin_auxiliary(path)
+        if not path.exists():
+            raise ValueError("本地复权因子档案缺失，请先同步")
+        before = path.stat()
+        rows = guarded_collect(pl.scan_parquet(path, glob=False)
+                               .filter(pl.col("symbol").is_in(symbols))
+                               .select("symbol", "trade_date", "ex_factor")
+                               .filter(pl.col("trade_date").is_null() | (pl.col("trade_date") <= end)))
+        after = path.stat()
+        if identity(before) != identity(after):
+            raise ValueError("复权因子档案在读取期间发生变更，请重新分析")
+        return rows
 
     def get_index_daily(
         self,
@@ -2525,11 +2644,25 @@ class KlineRepository:
     # 写入 (Pipeline / Sync)
     # ================================================================
 
+    def _record_nontrading_evidence(self, asset_type: str, df: pl.DataFrame, source: str) -> None:
+        """Record suspension evidence after the bars themselves are stored.
+
+        A missing record reads downstream as "unknown", never as a false
+        suspension, so an evidence-store failure degrades to a warning
+        instead of failing a sync whose data already persisted; recording
+        before the write would instead publish evidence for data that may
+        never land.
+        """
+        from app.services.daily_trade_status import record_daily_status
+
+        record_daily_status(self.store.data_dir, asset_type, df, source)
+
     def append_daily(self, df: pl.DataFrame) -> None:
         """按日分区写入日K数据 (merge-upsert)。"""
         if df.is_empty():
             return
         self._write_daily_partition(df, "kline_daily")
+        self._record_nontrading_evidence("stock", df, "raw_daily_partition")
 
     def append_enriched(self, df: pl.DataFrame) -> None:
         """按日分区写入 enriched 数据 (merge-upsert)。磁盘仅写入 14 列存储列。"""
@@ -2560,6 +2693,7 @@ class KlineRepository:
         if df.is_empty():
             return
         self._write_daily_partition(df, "kline_etf_daily")
+        self._record_nontrading_evidence("etf", df, "raw_daily_partition")
 
     def append_etf_enriched(self, df: pl.DataFrame) -> None:
         """按日分区写入 ETF enriched 数据。磁盘仅写入基础行情窄表。"""
@@ -2617,6 +2751,7 @@ class KlineRepository:
         ).sort(["symbol", "date"])
         if merged.is_empty():
             raise ValueError("清理后整日日K为空, 需要完整日K数据, 原数据保持不变")
+        evidence: list[pl.DataFrame] = []
         with self._write_lock:
             if {p: self._partition_fingerprint(p) for p in part.glob("*.parquet")} != fingerprints:
                 raise ValueError("日K在修补期间发生变化, 请重新自检")
@@ -2626,10 +2761,21 @@ class KlineRepository:
                 shutil.copy2(path, backup_dir / path.name)
             part.mkdir(parents=True, exist_ok=True)
             out = part / "part.parquet"
+            if asset_type in ("stock", "etf"):
+                # Evidence is collected here but recorded only after the
+                # repaired partition is durably written and the write lock
+                # released: the evidence store must neither publish records
+                # for a repair that failed nor run under the repository lock.
+                if removals and paths:
+                    original = pl.concat([pl.read_parquet(p, glob=False) for p in paths], how="diagonal_relaxed")
+                    evidence.append(original.filter(pl.col("symbol").is_in(sorted(removals))))
+                evidence.append(incoming)
             self._atomic_write_parquet(merged, out)
             for path in paths:
                 if path != out:
                     path.unlink()
+        for frame in evidence:
+            self._record_nontrading_evidence(asset_type, frame, "raw_daily_repair")
 
     def validate_daily_repair_target(self, asset_type: str, day: date) -> None:
         self._validate_repair_path(self.store.data_dir / daily_dirname(asset_type) / f"date={day}")
@@ -2905,13 +3051,27 @@ class KlineRepository:
             self._optimistic_upsert_partition(out, date_df, publication)
 
     @staticmethod
-    def _partition_fingerprint(path: Path) -> tuple[int, int] | None:
-        """分区文件的修改指纹 (mtime_ns, size); 不存在返回 None。"""
+    def _partition_fingerprint(path: Path) -> tuple[int, ...] | None:
+        from tivelo_data.legacy.repository_files import identity
+
         try:
-            st = path.stat()
+            return identity(path.stat())
         except FileNotFoundError:
             return None
-        return (st.st_mtime_ns, st.st_size)
+
+    @staticmethod
+    def _read_partition_base(path: Path) -> tuple[pl.DataFrame, tuple[int, ...] | None]:
+        """从同一文件句柄获取版本与内容，避免读取过程中路径被原子替换。"""
+        from tivelo_data.legacy.repository_files import identity
+
+        try:
+            with path.open("rb") as stream:
+                revision = identity(os.fstat(stream.fileno()))
+                raw = stream.read()
+        except FileNotFoundError:
+            return pl.DataFrame(), None
+        # Release the handle before Polars work and any Windows replacement.
+        return pl.read_parquet(raw), revision
 
     def _optimistic_upsert_partition(
         self,
@@ -2937,8 +3097,7 @@ class KlineRepository:
             ).sort(["symbol", "date"])
 
         for _ in range(retries):
-            existing = pl.read_parquet(out, glob=False) if out.exists() else pl.DataFrame()
-            base_fp = self._partition_fingerprint(out)
+            existing, base_fp = self._read_partition_base(out)
             merged = _merge(existing)
             with self._write_lock:
                 if self._partition_fingerprint(out) != base_fp:
@@ -2947,7 +3106,7 @@ class KlineRepository:
             return
         # 乐观重试耗尽 (罕见: 高频并发写同一分区): 退回锁内全量模式保证正确性
         with self._write_lock:
-            existing = pl.read_parquet(out, glob=False) if out.exists() else pl.DataFrame()
+            existing, _ = self._read_partition_base(out)
             self._write_partition_locked(out, _merge(existing), existing, publication)
 
     def _write_partition_locked(

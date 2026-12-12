@@ -101,3 +101,26 @@ def test_escaped_mount_path_and_host_pressure(cgroup, monkeypatch):
     write(moved / "parent/job", memory_max=4*GIB, memory_current=GIB)
     monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=32*GIB, available=GIB//2))
     assert memory_budget.memory_budget() == memory_budget.MemoryBudget(4*GIB, GIB//2)
+
+
+def test_cpu_quota_uses_ancestor_and_affinity(cgroup, monkeypatch):
+    _, mount = cgroup
+    monkeypatch.setattr(memory_budget.os, "sched_getaffinity", lambda _: set(range(8)), raising=False)
+    write(mount / "parent", cpu_max="250000 100000")
+    write(mount / "parent/job", cpu_max="max 100000")
+    assert memory_budget.effective_cpu_count() == 3
+    write(mount / "parent/job", cpu_max="50000 100000")
+    assert memory_budget.effective_cpu_count() == 1
+    write(mount / "parent/job", cpu_max="bad")
+    assert memory_budget.effective_cpu_count() == 3
+
+
+def test_cpu_v1_quota(cgroup, monkeypatch):
+    proc, mount = cgroup
+    monkeypatch.setattr(memory_budget.os, "sched_getaffinity", lambda _: set(range(8)), raising=False)
+    (proc / "cgroup").write_text("2:cpu,cpuacct:/parent/job\n")
+    (proc / "mountinfo").write_text(f"1 0 0:1 / {mount} rw - cgroup cgroup rw,cpu,cpuacct\n")
+    for group, quota in ((mount / "parent", 200000), (mount / "parent/job", -1)):
+        (group / "cpu.cfs_quota_us").write_text(str(quota))
+        (group / "cpu.cfs_period_us").write_text("100000")
+    assert memory_budget.effective_cpu_count() == 2

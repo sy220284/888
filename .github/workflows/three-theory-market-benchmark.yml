@@ -1,0 +1,279 @@
+name: 三理论真实行情实测
+on:
+  push:
+    branches: [main, feat/three-theory-analysis, feat/three-theory-market-benchmark]
+    paths:
+      - 'backend/app/indicators/**'
+      - 'backend/app/services/three_theories.py'
+      - 'backend/app/services/theory_*.py'
+      - 'backend/tests/test_theory_market_benchmark.py'
+      - '.github/workflows/three-theory-market-benchmark.yml'
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: 快速回归 / 36标的诊断 / 150标的前复权与江恩原价配对 / 全市场年度 / 全市场季度
+        type: choice
+        options: [quick, sample, sample150, annual, quarterly]
+        default: quick
+      start_year:
+        description: 观察起始年（2000—2026）
+        type: string
+        default: '2000'
+      end_year:
+        description: 观察结束年（2000—2026）
+        type: string
+        default: '2026'
+      min_manual_labels:
+        description: 正式形态验收每理论最低双标截面数，空值只跑行情诊断
+        type: string
+        default: ""
+      baseline_run_id:
+        description: 可选，同口径旧版 Actions 运行编号，用于报告差异
+        type: string
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: three-theory-market-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      profile: ${{ steps.plan.outputs.profile }}
+      shards: ${{ steps.plan.outputs.shards }}
+      start_year: ${{ steps.plan.outputs.start_year }}
+      end_year: ${{ steps.plan.outputs.end_year }}
+      baseline_run_id: ${{ steps.plan.outputs.baseline_run_id }}
+      paired_base: ${{ steps.plan.outputs.paired_base }}
+    steps:
+      - id: plan
+        env:
+          PROFILE: ${{ inputs.profile || (contains(github.event.head_commit.message, '[market-annual]') && 'annual' || contains(github.event.head_commit.message, '[market-quarterly]') && 'quarterly' || contains(github.event.head_commit.message, '[market-sample150]') && 'sample150' || (contains(github.event.head_commit.message, '[market-sample]') && 'sample' || 'quick')) }}
+          START_YEAR: ${{ inputs.start_year || '2000' }}
+          END_YEAR: ${{ inputs.end_year || '2026' }}
+          PAIRED_BASE: ${{ contains(github.event.head_commit.message, '[paired-audit-base]') && '38a6bb0876508f741ede0ad9e425000cf1225ca5' || '' }}
+          BASELINE_RUN_ID: ${{ inputs.baseline_run_id || (contains(github.event.head_commit.message, '[compare-150-baseline]') && '47084210999' || '') }}
+        run: |
+          set -euo pipefail
+          case "$PROFILE" in
+            quick) shards=1 ;;
+            sample) shards=12 ;;
+            sample150) shards=50 ;;
+            annual) shards=96 ;;
+            quarterly) shards=256 ;;
+            *) exit 1 ;;
+          esac
+          [[ "$START_YEAR" =~ ^20[0-9]{2}$ && "$END_YEAR" =~ ^20[0-9]{2}$ ]]
+          (( START_YEAR >= 2000 && START_YEAR <= END_YEAR && END_YEAR <= 2026 ))
+          echo "start_year=$START_YEAR" >> "$GITHUB_OUTPUT"
+          echo "end_year=$END_YEAR" >> "$GITHUB_OUTPUT"
+          if [[ -n "$BASELINE_RUN_ID" ]]; then [[ "$BASELINE_RUN_ID" =~ ^[0-9]+$ ]]; fi
+          echo "paired_base=$PAIRED_BASE" >> "$GITHUB_OUTPUT"
+          echo "baseline_run_id=$BASELINE_RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "profile=$PROFILE" >> "$GITHUB_OUTPUT"
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
+          echo "matrix=$(jq -nc --argjson n "$shards" '{shard:[range(0;$n)]}')" >> "$GITHUB_OUTPUT"
+  replay:
+    needs: plan
+    strategy:
+      fail-fast: false
+      max-parallel: 50
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    env:
+      PROFILE: ${{ needs.plan.outputs.profile }}
+      SHARDS: ${{ needs.plan.outputs.shards }}
+      SHARD: ${{ matrix.shard }}
+      START_YEAR: ${{ needs.plan.outputs.start_year }}
+      END_YEAR: ${{ needs.plan.outputs.end_year }}
+      ARCHIVE_SHA: c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v3
+      - name: 安装生产依赖并执行专项回归
+        working-directory: backend
+        run: |
+          uv sync --extra dev --frozen
+          if [[ "$SHARD" == 0 ]]; then
+            uv run --frozen pytest --noconftest tests/test_theory_market_benchmark.py -q
+          fi
+      - uses: ./.github/actions/pinned-theory-market
+      - name: 生成独立盲标题包（行情摘要绑定）
+        if: matrix.shard == 0 && needs.plan.outputs.profile == 'sample150'
+        working-directory: backend
+        run: |
+          uv run --frozen python -m app.services.theory_label_review build-pack --data "$(cat /tmp/market-root)" --archive-sha "$ARCHIVE_SHA" --output "$RUNNER_TEMP/blind-pack.json"
+      - uses: actions/upload-artifact@v4
+        if: matrix.shard == 0 && needs.plan.outputs.profile == 'sample150'
+        with:
+          name: independent-blind-label-pack
+          path: ${{ runner.temp }}/blind-pack.json
+          if-no-files-found: error
+      - name: 冻结观察日并运行真实行情分析
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/market-reports"
+          options=()
+          if [[ -f ../docs/three-theory-market-labels.jsonl ]]; then
+            options+=(--labels ../docs/three-theory-market-labels.jsonl)
+            if [[ -f ../docs/three-theory-market-labels.receipt.json ]]; then
+              options+=(--label-receipt ../docs/three-theory-market-labels.receipt.json)
+            fi
+          fi
+          uv run --frozen python -m app.services.theory_market_benchmark run \
+            --data "$(cat /tmp/market-root)" --profile "$PROFILE" \
+            --shards "$SHARDS" --shard "$SHARD" --archive-sha "$ARCHIVE_SHA" \
+            --start-year "$START_YEAR" --end-year "$END_YEAR" \
+            --commit "$GITHUB_SHA" --output "$RUNNER_TEMP/market-reports/shard-$SHARD.json" "${options[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: theory-market-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/market-reports/shard-*.json
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/checkout@v4
+        if: needs.plan.outputs.paired_base != ''
+        with:
+          ref: ${{ needs.plan.outputs.paired_base }}
+          path: paired-base
+          persist-credentials: false
+      - name: 同一固定档案和网格重跑整改前基线
+        if: needs.plan.outputs.paired_base != ''
+        working-directory: paired-base/backend
+        env:
+          PAIRED_BASE: ${{ needs.plan.outputs.paired_base }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/theory-baseline"
+          options=()
+          if [[ -f "$GITHUB_WORKSPACE/docs/three-theory-market-labels.jsonl" ]]; then
+            options+=(--labels "$GITHUB_WORKSPACE/docs/three-theory-market-labels.jsonl")
+          fi
+          uv sync --extra dev --frozen
+          uv run --frozen python -m app.services.theory_market_benchmark run \
+            --data "$(cat /tmp/market-root)" --profile "$PROFILE" \
+            --shards "$SHARDS" --shard "$SHARD" --archive-sha "$ARCHIVE_SHA" \
+            --start-year "$START_YEAR" --end-year "$END_YEAR" \
+            --commit "$PAIRED_BASE" --output "$RUNNER_TEMP/theory-baseline/shard-$SHARD.json" "${options[@]}"
+      - uses: actions/upload-artifact@v4
+        if: needs.plan.outputs.paired_base != ''
+        with:
+          name: theory-baseline-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/theory-baseline/shard-*.json
+          if-no-files-found: error
+          retention-days: 30
+  report:
+    if: always() && needs.plan.result == 'success'
+    needs: [plan, replay]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v3
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: theory-market-shard-*
+          path: reports
+      - name: 汇总并验证所有分片
+        working-directory: backend
+        env:
+          MIN_MANUAL_LABELS: ${{ inputs.min_manual_labels }}
+        run: |
+          uv sync --extra dev --frozen
+          options=()
+          if [[ -n "$MIN_MANUAL_LABELS" ]]; then
+            options+=(--require-label-receipt --min-manual-labels "$MIN_MANUAL_LABELS")
+          fi
+          uv run --frozen python -m app.services.theory_market_benchmark merge --reports ../reports --output ../benchmark-summary.json "${options[@]}"
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.paired_base != ''
+        with:
+          pattern: theory-baseline-shard-*
+          path: baseline-reports
+      - name: 核对同一行情档案的精确观察网格
+        if: needs.plan.outputs.paired_base != ''
+        working-directory: backend
+        run: |
+          uv run --frozen python -m app.services.theory_market_benchmark merge --reports ../baseline-reports --output ../paired-baseline.json
+          uv run --frozen python -m app.services.theory_market_benchmark compare --baseline ../paired-baseline.json --current ../benchmark-summary.json --output ../comparison.json --require-exact-grid
+      - name: 下载旧版同口径汇总
+        if: needs.plan.outputs.paired_base == '' && needs.plan.outputs.baseline_run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: theory-market-summary
+          path: baseline
+          run-id: ${{ needs.plan.outputs.baseline_run_id }}
+          github-token: ${{ github.token }}
+      - name: 对比版本差异
+        if: needs.plan.outputs.paired_base == '' && needs.plan.outputs.baseline_run_id != ''
+        working-directory: backend
+        run: uv run --frozen python -m app.services.theory_market_benchmark compare --baseline ../baseline/benchmark-summary.json --current ../benchmark-summary.json --output ../comparison.json
+      - name: 汇总关键指标
+        if: always()
+        run: |
+          if test -f benchmark-summary.json; then
+            {
+              echo '### 三理论样本外历史实测（2021年以来 / 日线 / 截止日复权 / 5日）'
+              jq -r '"覆盖标的数: \(.assigned_symbols)\n\n执行统计: \(.coverage)"' benchmark-summary.json
+              echo '| 模块 | 拐点精确率 | 拐点召回率 | 定位误差（K线） | 确认延迟（K线） | 方向正确率 | 动量基线 | 目标命中率 |'
+              echo '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
+              jq -r '.primary_holdout_daily_qfq_h5 | to_entries[] | select(.key == "chan" or .key == "elliott" or .key == "gann" or (.key | startswith("forecast_"))) | "| \(.key) | \(.value.point_precision // "无样本") | \(.value.point_recall // "无样本") | \(.value.mean_point_time_error_bars // "无样本") | \(.value.mean_confirm_delay_bars // "无样本") | \(.value.direction_accuracy // "无样本") | \(.value.momentum_accuracy // "无样本") | \(.value.target_hit_rate // "无样本") |"' benchmark-summary.json
+              jq -r '.gann_raw_qfq_paired["retrospective_holdout|day|5"] // {} | "江恩留后日线配对：共同截面 \(.common_observations // 0)，排除除权截面 \(.excluded_corporate_action // 0)，无除权共同截面 \(.action_free_common // 0)"' benchmark-summary.json
+              echo '方向为明确目标或延续研究代理；形态双标验收以报告中的有效数量与留痕摘要为准，历史实际行情版本与分钟行情未自动确认。'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: theory-market-summary
+          path: |
+            benchmark-summary.json
+            comparison.json
+            paired-baseline.json
+          if-no-files-found: error
+          retention-days: 30
+
+  quality_backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+      - name: 后端理论专项与契约验证
+        working-directory: backend
+        run: |
+          uv sync --extra dev --frozen
+          uv run --frozen pytest tests/test_three_theories.py tests/test_three_theories_depth.py tests/test_three_theories_regressions.py tests/test_theory_upstream_ports.py tests/test_gann_original_profiles.py tests/test_chan_f1.py tests/test_elliott_grammar.py tests/test_elliott_paths.py tests/test_theory_checkpoint_storage.py tests/test_elliott_cross_period.py tests/test_theory_price_basis.py tests/test_theory_minute.py tests/test_theory_market_benchmark.py tests/test_tsp_cli_contract.py tests/test_assistant_auto_approve.py -q
+  quality_frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec vitest run
+      - run: pnpm build

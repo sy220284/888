@@ -59,6 +59,7 @@ def repair_integrity_issues(repo, capset, issues, *, backup_dir: Path, on_progre
     targets = plan_daily_repair(issues)
     staging = root / ".daily_repair_staging" / backup_dir.name
     removals = {}
+    evidence_paths: dict[DailyRepairTarget, Path] = {}
 
     def emit(stage, pct, message, *, stage_pct=0):
         if on_progress:
@@ -81,10 +82,11 @@ def repair_integrity_issues(repo, capset, issues, *, backup_dir: Path, on_progre
                      f"获取 {target_day} 日K批次 {cur}/{total}", stage_pct=int(100 * cur / total) if total else 0)
 
             frames = []
+            observations: list[pl.DataFrame] = []
             for incoming in kline_sync.iter_daily_frames(
                 symbols, capset, start_time=datetime.combine(target.day, datetime.min.time(), tzinfo=CN_TZ),
                 end_time=datetime.combine(target.day, datetime.max.time(), tzinfo=CN_TZ), asset_type=target.asset_type,
-                on_chunk_done=progress,
+                on_chunk_done=progress, nontrading_frames=observations,
             ):
                 if incoming.is_empty():
                     continue
@@ -108,6 +110,17 @@ def repair_integrity_issues(repo, capset, issues, *, backup_dir: Path, on_progre
                                      "且无法确认原记录为非交易记录。请核对日K数据源的历史覆盖和权限, 原数据保持不变")
                 raise ValueError(f"{target.day} 缺少修补股票: {codes}, 原数据保持不变")
             removals[target] = sorted(confirmed)
+            if observations and confirmed:
+                # A provider observation can accompany an already-authorized
+                # cleanup, but it must not authorize deletion of a local bar.
+                evidence = pl.concat(observations, how="diagonal_relaxed").filter(
+                    (pl.col("date") == target.day) & pl.col("symbol").is_in(removals[target]),
+                )
+                if not evidence.is_empty():
+                    evidence_file = staging / "observations" / target.asset_type / f"{target.day}.parquet"
+                    evidence_file.parent.mkdir(parents=True, exist_ok=True)
+                    evidence.write_parquet(evidence_file)
+                    evidence_paths[target] = evidence_file
             part = staging / daily_dirname(target.asset_type) / f"date={target.day}"
             part.mkdir(parents=True, exist_ok=True)
             frame.write_parquet(part / "part.parquet")
@@ -122,6 +135,11 @@ def repair_integrity_issues(repo, capset, issues, *, backup_dir: Path, on_progre
                                     symbols=list(target.symbols) if target.symbols is not None else None,
                                     backup_dir=backup_dir / table / f"date={target.day}",
                                     remove_symbols=removals[target])
+            if target in evidence_paths:
+                evidence = pl.read_parquet(evidence_paths[target], glob=False)
+                kline_sync.persist_excluded_daily_observations(
+                    repo, target.asset_type, [evidence], frame, "daily_repair_provider",
+                )
             if removals[target]:
                 emit("sync_daily", 55, f"已备份并清理 {target.day} 的非交易遗留记录 ({len(removals[target])} 只)")
             remaining = data_integrity.inspect_daily_partition(root, table, target.day)

@@ -11,7 +11,7 @@ import re
 import time
 from dataclasses import asdict, replace
 from datetime import date, datetime
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -21,6 +21,8 @@ from app.db_safe import quote_ident
 from app.price_limits import daily_candle_events
 from app.services import screener_work, strategy_cache, strategy_pool, strategy_run_queue
 from app.services.screener import ScreenerService
+from app.services import theory_screener
+from app.services.theory_screener import TheoryScreenRequest
 from app.services.shared_work import WorkBusyError
 from app.strategy import config as strategy_config
 
@@ -480,6 +482,50 @@ def strategies(
         })
 
     return {"presets": presets, "load_errors": engine.load_errors()}
+
+
+@router.get("/theory-screen/published")
+def published_theory_screen(request: Request, asset_type: Literal["stock", "etf"] = "stock",
+                            as_of: date | None = None, period: Literal["day", "week", "month"] = "day",
+                            price_basis: Literal["raw", "qfq", "hfq"] = "qfq",
+                            bi_standard: Literal["81", "106", "2007-09-18"] = "81"):
+    try:
+        return theory_screener.published(request.app.state.repo, TheoryScreenRequest(
+            asset_type=asset_type, as_of=as_of, period=period, price_basis=price_basis, bi_standard=bi_standard))
+    except theory_screener.theory_screen_snapshot.SnapshotCorrupt as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/theory-screen")
+def run_theory_screen(req: TheoryScreenRequest, request: Request):
+    try:
+        return theory_screener.submit(request.app.state.repo,req,lambda:_admit_submission(request))
+    except theory_screener.theory_screen_snapshot.SnapshotCorrupt as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except WorkBusyError as exc:
+        raise HTTPException(status_code=503, detail=str(exc), headers={"Retry-After": "1"}) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400,detail=str(exc)) from exc
+
+
+@router.post("/theory-screen/{task_id}/cancel")
+def cancel_theory_screen(task_id: str, request: Request):
+    if not theory_screener.cancel(request.app.state.repo,task_id):
+        raise HTTPException(status_code=409,detail="任务已完成或不存在")
+    return {"cancel_requested":True}
+
+
+@router.get("/theory-screen/{task_id}")
+def theory_screen_result(task_id: str, request: Request):
+    try:
+        result=theory_screener.result(request.app.state.repo,task_id)
+    except theory_screener.theory_screen_snapshot.SnapshotCorrupt as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if result is None:
+        raise HTTPException(status_code=404,detail="筛选任务不存在或已过期，请重新扫描")
+    return result
 
 
 @router.post("/run")

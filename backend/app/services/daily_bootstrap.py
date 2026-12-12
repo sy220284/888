@@ -48,24 +48,41 @@ def _ensure_history(repo, capset, symbol: str, asset_type: str, start: date, end
         repo.remember_prepared_daily(asset_type, local)
         return local
 
+    observations: list[pl.DataFrame] = []
+    collect = observations if asset_type != "index" else None
     frames = list(kline_sync.iter_daily_frames(
         [symbol], capset, asset_type=asset_type,
         start_time=datetime.combine(start, time.min, CN_TZ),
         end_time=datetime.combine(end, time.max, CN_TZ),
+        nontrading_frames=collect,
     ))
-    if not frames:
+    if not frames and not observations:
         return pl.DataFrame()
-    raw = kline_sync._normalize_daily(pl.concat(frames, how="diagonal_relaxed"))
-    if not invalid_daily_rows(raw).is_empty():
-        raise ValueError("日K数据校验失败，原数据保持不变")
-    raw = raw.filter((pl.col("symbol") == symbol) & pl.col("date").is_between(start, end)).sort("date")
-    if raw.is_empty():
-        return raw
-    # 网络请求期间实时行情或其他同步可能已补上该标的，优先复用最新本地结果。
+
+    scope = (pl.col("symbol") == symbol) & pl.col("date").is_between(start, end)
+    raw = pl.DataFrame()
+    if frames:
+        raw = kline_sync._normalize_daily(pl.concat(frames, how="diagonal_relaxed"), nontrading_frames=collect)
+        if not invalid_daily_rows(raw).is_empty():
+            raise ValueError("日K数据校验失败，原数据保持不变")
+        raw = raw.filter(scope).sort("date")
+
+    # 不登记取数期间已经被新本地行情取代的观测。
     current = repo.get_daily_asset(asset_type, symbol, start, end, refresh_latest=False)
     if not current.is_empty():
         repo.remember_prepared_daily(asset_type, current)
         return current
+
+    def record_observations() -> None:
+        kline_sync.persist_excluded_daily_observations(
+            repo, asset_type, [frame.filter(scope) for frame in observations], raw, "daily_bootstrap",
+        )
+
+    if raw.is_empty():
+        if source != kline_sync.preferences.data_source_stamp():
+            raise WorkBusyError("数据源配置已变化，请重新补齐")
+        record_observations()
+        return raw
     factors = pl.DataFrame()
     if asset_type != "index":
         factors = kline_sync.fetch_adj_factor_single(symbol, asset_type=asset_type, capset=capset, strict=True)
@@ -76,6 +93,7 @@ def _ensure_history(repo, capset, symbol: str, asset_type: str, start: date, end
     if source != kline_sync.preferences.data_source_stamp():
         raise WorkBusyError("数据源配置已变化，请重新补齐")
     repo.append_daily_asset(asset_type, raw)
+    record_observations()
     repo.append_enriched_asset(asset_type, enriched)
     daily_table = {"stock": "kline_daily", "etf": "kline_etf_daily", "index": "kline_index_daily"}[asset_type]
     enriched_table = {"stock": "kline_enriched", "etf": "kline_etf_enriched", "index": "kline_index_enriched"}[asset_type]

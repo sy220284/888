@@ -1,0 +1,81 @@
+name: 三理论全市场日更一致性验收
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/three-theory-analysis]
+    paths:
+      - '.github/workflows/three-theory-screen-epoch.yml'
+      - 'backend/scripts/audit_theory_screen_epoch.py'
+permissions:
+  contents: read
+env:
+  ARCHIVE_SHA: c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3
+  POLARS_MAX_THREADS: '1'
+  OPENBLAS_NUM_THREADS: '1'
+  OMP_NUM_THREADS: '1'
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.data }}
+    steps:
+      - id: matrix
+        run: echo "data=$(jq -nc '[range(48)]')" >> "$GITHUB_OUTPUT"
+  verify:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - uses: ./.github/actions/pinned-theory-market
+      - name: 核对初次发布及连续两日更新
+        working-directory: backend
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          uv sync --extra dev --frozen
+          PYTHONPATH="$PWD" uv run --frozen python scripts/audit_theory_screen_epoch.py \
+            --data "$(cat /tmp/market-root)" --archive-sha "$ARCHIVE_SHA" --shards 48 \
+            --shard "$SHARD" --output "/tmp/shard-$SHARD.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screen-epoch-${{ matrix.shard }}
+          path: /tmp/shard-*.json
+          if-no-files-found: warn
+  merge:
+    if: ${{ always() && needs.verify.result != 'cancelled' }}
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - uses: ./.github/actions/pinned-theory-market
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: screen-epoch-*
+          path: /tmp/screen-reports
+          merge-multiple: true
+      - name: 核对分片全集与零差异
+        working-directory: backend
+        run: |
+          uv sync --extra dev --frozen
+          PYTHONPATH="$PWD" uv run --frozen python scripts/audit_theory_screen_epoch.py \
+            --data "$(cat /tmp/market-root)" --archive-sha "$ARCHIVE_SHA" --shards 48 \
+            --reports /tmp/screen-reports --output /tmp/theory-screen-epoch.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: theory-screen-epoch-summary
+          path: /tmp/theory-screen-epoch.json

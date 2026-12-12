@@ -8,6 +8,7 @@ artifact/package authentication belongs to the loader that creates the RunLock.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from zoneinfo import ZoneInfo
 from datetime import UTC, datetime, time, timedelta
 from decimal import ROUND_DOWN, Context, Decimal, localcontext
 
@@ -33,7 +34,11 @@ from tivelo_contracts.execution import (
     SignalBatch,
     StrategyContext,
 )
-from tivelo_contracts.extension_fields import resolve_field
+from tivelo_contracts.extension_fields import (
+    resolve_field,
+    theory_field_policy,
+    validate_theory_field_execution,
+)
 from tivelo_contracts.market import ReferencePrice, TradingDay
 from tivelo_contracts.protocols import (
     DailyExecutionRules,
@@ -207,6 +212,17 @@ class DailyBacktest:
                 _fail(ErrorCode.UNSUPPORTED_CAPABILITY, "Reader has no extension field capability")
             dataset = resolve_field(versions, reference)
             scope = dataset.contents.scope
+            validate_theory_field_execution(scope.extension_field, scope.asset_class, spec.execution)
+            policy = theory_field_policy(scope.extension_field)
+            if policy:
+                timezone = ZoneInfo(policy["timezone"])
+                for day in days:
+                    decision = (day.close_at + delay).astimezone(timezone)
+                    if decision.date() != day.trading_date:
+                        _fail(ErrorCode.CONTRACT_INVALID, "三理论策略决策需要在截面的同一交易日内")
+                    validate_theory_field_execution(scope.extension_field, scope.asset_class,
+                                                    spec.execution, decision_local=decision)
+
             operand = operands.get(reference.dataset_id)
             if operand is not None and operand.value_type != scope.extension_field.value_type:
                 _fail(

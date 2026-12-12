@@ -251,7 +251,457 @@ export interface LevelSeries {
   atr?: { stop_loss: (number | null)[]; take_profit: (number | null)[] }
 }
 
+export type TheoryPeriod = 'day' | 'week' | 'month' | 'minute'
+export interface TheoryRequest {
+  section?: 'all' | 'summary' | 'chan' | 'elliott' | 'gann'
+  detail_only?: boolean
+  wave_coarse?: boolean
+  screen_task?: string
+  chart_sha256?: string
+  period: TheoryPeriod
+  minutes?: 1 | 5 | 15 | 30 | 60
+  session_count?: number
+  as_of?: string
+  anchor?: string
+  anchor_side?: 'high' | 'low'
+  price_per_bar?: number
+  bi_standard?: '81' | '106' | '2007-09-18'
+  price_basis?: 'raw' | 'qfq' | 'hfq'
+  verify_intraday?: boolean
+}
+export interface WaveIntervalRequest {
+  wave_start: string
+  wave_end: string
+  wave_family: 'I' | 'Z'
+}
+export interface WaveIntervalGroup {
+  family: 'I' | 'Z'
+  start: number
+  end: number
+  paths: { up: boolean; at: [number, number][]; skipped: number }[]
+}
+export type WaveIntervalResult = { chart_sha256: string; interval:
+  | { status: 'outside_chart'; paths: [] }
+  | (WaveIntervalGroup & {
+      status: 'matched' | 'no_match' | 'search_incomplete' | 'pending_confirmation';
+      search_incomplete: boolean; display_limited: boolean; candidate_count: number
+    })
+}
+interface TheoryPoint {
+  date: string
+  price: number
+  label: string
+  confirmed_at: string
+}
+export interface WaveSubdivision {
+  leg: string
+  expected: number
+  visible: number
+  status: string
+  pattern?: string
+  search_bounded?: boolean
+  recursive_status?: string
+  points?: TheoryPoint[]
+  children?: WaveSubdivision[]
+}
+export interface GannGridResult {
+  origin_price?: string; price_per_cell?: string; covered_high?: string; capacity?: number
+  profile_id: string; status: string; x?: number; y?: number; value?: number; price?: string
+  adjacent_cells?: { value: number; x: number; y: number; price: string }[]
+}
+
+export interface ChanCenterSnapshot {
+  center_id: string; level: string; version: number; zd: number; zg: number; gg: number; dd: number
+  start_dt: string; end_dt: string; unit_ids: string[]; confirmed_dt: string
+}
+export interface ChanCenterEvent {
+  event_id: string; kind: string; center_id: string; level: string; version: number
+  prev_center_id: string | null; relation: string | null; confirmed_dt: string
+  source_center_ids: string[]; basis: string | null
+}
+export interface ChanCenterClosure {
+  event_id: string
+  status: 'unresolved' | 'center_proven_awaiting_movement' | 'closed_with_confirmed_movement'
+  confirmed_dt: string
+  formation_unit_ids?: string[]
+}
+
+export interface ChanPointGenealogy {
+  nodes: { id: string; kind: string; confirmed_dt: string; price: number }[]
+  links: { from: string; to: string; relation: string }[]
+}
+
+export interface ChanMacdEvidence {
+  status: string
+  unit_level: string
+  reference_area?: number
+  leave_area?: number
+  axis_scope?: 'level_specific' | 'declared_input_chart' | 'missing_level_axis'
+  line_comparison?: Record<'dif' | 'dea', Record<'reference' | 'leave', {
+    directional_peak: number
+    directional_change_per_bar: number
+  }>>
+  zero_axis_ratio?: number
+  zero_axis_at?: string
+  known_at?: string
+}
+
+export interface ChanCenterTransition {
+  event_id: string
+  kind: string
+  level: string
+  confirmed_dt: string
+  zd: number
+  zg: number
+  source_center_ids: string[]
+  unit_ids: string[]
+}
+
+export type ElliottSearchLane = { budget: number; spent: number; exhausted: boolean }
+
+export interface GrammarWave {
+  structure_id?: string
+  child_roles?: string[]
+  score?: number
+  family: string; status: string; subtype: string | null; direction: string; confirmed_at: string
+  lattice_radius?: number; proof_scope?: string
+  endpoints: { date: string; price: number; confirmed_at: string }[]
+  compatible_parent_roles: string[]; children: GrammarWave[]
+}
+export interface ChanExitEvidence {
+  profile: string
+  events: {
+    center_id: string; leave_id: string; direction: 'up' | 'down'; status: string
+    zd: number; zg: number; leave_price: number; leave_confirmed_at: string
+    pull_extreme: number | null; resolved_at: string | null
+    third_point_kind: 'buy3' | 'sell3' | null; center_known_at_departure_start: boolean
+  }[]
+}
+export interface StrictChanResult {
+  force_method?: 'structure_only' | 'travel' | 'macd_area'
+  symbol: string
+  price_basis: string
+  source_version: string
+  completed: unknown[]
+  turns?: { divergence_id: string; kind: string; status: string; guaranteed_gap: number | null; result: { kind: string; note: string } | null }[]
+  point_chain_input_status?: string
+  first_scan?: { points: unknown[]; exclusions: [string, string][] } | null
+  point_chain?: { first_points: unknown[]; second_points: unknown[]; third_points: unknown[]; formations: unknown[] } | null
+  rounds?: { rounds: unknown[]; unresolved_move_ids: string[] } | null
+  consolidation_macd?: { movement_id: string; status: string; confirmed_dt: string; breaks_center?: boolean }[]
+  center_transitions?: ChanCenterTransition[]
+  center_lineage?: { centers: unknown[]; events: unknown[] }
+  center_exit_evidence?: ChanExitEvidence
+  zhongyin?: { after_move_id: string; state: { stage: string; center: [number, number] | null; upgraded: boolean }; oscillation: { z: number; strength: string; status: string; next_range_estimate: [number, number] | null } | null } | null
+  completion_cascades?: { complete: boolean; confirmed_dt: string; levels: { level: string; status: string; confirmed_dt: string | null }[] }[]
+  scan: { results: { status: string; reason: string | null; dt: string | null; price: number | null; macd_evidence?: ChanMacdEvidence | null }[] }
+  chains: { complete: boolean; break_reason: string | null; turn_dt: string | null; turn_price: number | null }[]
+}
+interface ChanDecompositionMove {
+  kind: string
+  complete: boolean
+  start_dt: string
+  end_dt: string
+  centers: [number, number][]
+}
+interface ChanExtremeCoordinate {
+  date: string | null
+  source_dates: string[]
+  group_date: string
+  right_group_date: string
+}
+interface TheorySourceEndpoint {
+  period_date: string
+  date: string | null
+  price: number
+  status: string
+  source_date?: string | null
+  period_confirmed_at?: string
+}
+
+interface TheoryCrossPeriodLeg {
+  start: { date: string; price: number }
+  end: { date: string; price: number }
+  candidate_count: number
+  recursive_count: number
+  leaf_count?: number
+  scaled_count?: number
+  lattice_radius?: number
+  endpoint_status?: string | null
+  search_bounded?: boolean
+  chosen: GrammarWave | null
+  wave_path?: string
+  wave_path_basis?: string
+  finer_proof?: { status: string; reason: string; confirmed_at: string; endpoints: TheorySourceEndpoint[]; leg_wave_paths?: (string | null)[] }
+}
+
+interface TheoryCrossPeriod {
+  candidate_index?: number
+  alternatives?: { candidate_index: number; family: string; status: string; reason?: string; joint_score: number }[]
+  search_evaluations?: number
+  search_budget?: number
+  period: TheoryPeriod
+  family: string
+  status: string
+  reason: string
+  bounded: boolean
+  confirmed_at: string
+  endpoints: TheorySourceEndpoint[]
+  legs: TheoryCrossPeriodLeg[]
+  daily_axis?: { start: string | null; end: string | null; status: string; missing_count: number }
+  adjacent_period?: {
+    candidate_index: number
+    family: string
+    status: string
+    reason: string
+    bounded: boolean
+    confirmed_at: string | null
+    verified_legs: number
+    tested_parents: number
+    endpoints: TheorySourceEndpoint[]
+    legs: TheoryCrossPeriodLeg[]
+  }
+}
+
+export interface TheoryForecastCandidate {
+  source: 'chan' | 'elliott' | 'gann'
+  method: string
+  direction: 'up' | 'down'
+  anchor_date: string
+  evidence_known_at: string
+  observed_at: string
+  origin_close: number
+  targets: number[]
+  invalidation: number | null
+  scope: string
+  trigger?: { date: string; price: number | null } | null
+  duration_reference: { basis: string; elapsed_closed_bars: number; min_remaining_bars: number; max_remaining_bars: number } | null
+  pattern?: string
+  radius?: number
+  structural_boundary?: number | null
+  anchor_profile?: string
+}
+export interface TheoryForecast {
+  version: string
+  status: 'available' | 'unavailable'
+  reason?: string
+  observed_at: string
+  origin_date: string
+  origin_close: number
+  period: TheoryPeriod
+  elliott_selection_status?: 'primary' | 'tied' | 'unavailable' | 'watch_only' | 'no_valid_projection'
+  chan: TheoryForecastCandidate[]
+  elliott: TheoryForecastCandidate[]
+  gann: TheoryForecastCandidate[]
+  gann_geometry: TheoryForecastCandidate[]
+  gann_time: {method:string; axis:string; date:string; anchor_date:string; evidence_known_at:string; observed_at:string; anchor_profile?:string}[]
+  stock_wave_projections?: {method:string; anchor_date:string; radius:number; sample_count:number; eligible_count:number; target_range:number[]; median_target:number|null; remaining_bars:[number,number]|null; status:string; volume_activity:number|null; role_sample_counts:Record<string,number>}[]
+  selected: Record<'chan' | 'elliott' | 'gann', TheoryForecastCandidate | null>
+  agreement: { directions: Partial<Record<'chan' | 'elliott' | 'gann', 'up' | 'down'>>; status: string }
+}
+/** 批量概览（今日研究台徽标）：方向为后端 forecast 既有枚举 up/down，无存证为 null。 */
+export interface TheoryOverviewItem {
+  symbol: string
+  chan_direction: 'up' | 'down' | null
+  elliott_direction: 'up' | 'down' | null
+  gann_direction: 'up' | 'down' | null
+  evidence_status: 'ok' | 'insufficient' | 'error'
+  as_of: string | null
+  latest_bar: string | null
+  error?: string
+}
+export interface TruthReport {
+  status: 'verified' | 'unavailable'
+  profile?: { period: 'day'; price_basis: 'qfq'; bi_standard: '81' }
+  algorithm_sha256?: string
+  observations?: number
+  segments?: Record<'tuning'|'holdout', Record<string, { n: number; rate: number; baseline?: number; paired_n?: number; paired_rate?: number }>>
+  fdr?: { passing: number; total: number }
+}
+export interface ForwardLedgerSummary {
+  registered: number
+  pending: number
+  backfill_pending?: boolean
+  previous_versions?: {algorithm:string; registered:number; pending:number}[]
+  resolved: { h5: number; h10: number; h20: number }
+  hits: { h5: number; h10: number; h20: number }
+}
+export interface TheoryResult {
+  chart_reused?: boolean
+  observation_draft_sha256?: Partial<Record<'chan' | 'elliott' | 'gann', string>>
+  section?: TheoryRequest['section']
+  overview?: { f1_count: number; elliott_count: number; cross_status: string | null; adjacent_status: string | null; gann_anchor: { date: string; price: number } | null; gann_session: { samples?: number; hits?: number; baseline_hits?: number } }
+  forecast?: TheoryForecast
+  provenance?: { algorithm_sha256?: string; rulebook?: { version: string; chan_stroke_profile: string }; input_bars_sha256: string; raw_daily_sha256: string; visible_sessions_sha256: string
+    observed_rows: number; source_daily_rows: number; first_bar: string | null; last_bar: string | null }
+  historical_preview?: { as_of: string; latest_bar: string; bars: TheoryResult['bars'] }
+  daily_coverage?: { calendar_tail_unverified?: boolean; status: string; calendar_start: string | null; missing_count: number; missing_dates: string[]; nontrading_count?: number; nontrading_dates?: string[]; calendar_prefix_unverified?: boolean; quarantined_closed_day_count?: number; quarantined_closed_dates?: string[] }
+  minute_coverage?: { requested: number; complete: number; used: number; status?: string; effective_date?: string | null; reason?: string; period_minutes: number; rows: { date: string; status: string; source_minutes: number; closing_auction_folded?: boolean }[] }
+  symbol: string
+  period: TheoryPeriod
+  cutoff: string
+  price_basis: string
+  latest_bar: string | null
+  bars: KlineRow[]
+  chan: {
+    fxs: unknown[]
+    bis: { start_dt: string; end_dt: string; start: number; end: number
+      start_coordinate?: ChanExtremeCoordinate; end_coordinate?: ChanExtremeCoordinate }[]
+    xds: { start: [string, number]; end: [string, number]; complete: boolean }[]
+    bi_zss: { start_dt: string; end_dt: string; zg: number; zd: number }[]
+    xd_zss: { start_dt: string; end_dt: string; zg: number; zd: number }[]
+    buy_points: { dt: string; type: number; price: number; basis: string }[]
+    sell_points: { dt: string; type: number; price: number; basis: string }[]
+    trend_bc: unknown[]
+    pan_bc: unknown[]
+    divergence?: {
+      verdict: string
+      primary: { calibre: string; verdict: string; level: string | null; evaluated: number; divergent: number; directions: string[] }
+      corroboration: { calibre: string; verdict: string; directions: string[]; count: number; agrees: boolean | null }[]
+      corroboration_count: number
+      corroboration_total: number
+    } | null
+    quasi_points?: { kind: string; status: 'candidate'; scope: string; center_index: number; leave_start_dt: string; leave_end_dt: string; leave_end_price: number; missing: string }[]
+    center_expansions?: { prev_index: number; index: number; relation: string; status: string; expanded: { zd: number; zg: number; gg: number; dd: number; start_dt: string; end_dt: string } | null }[]
+    auxiliary?: {
+      ma_points?: { kind: string; dt: string; price: number; confirmed_dt: string }[]
+      ma_warning?: { status: string; kind: string | null; reasons: string[] } | null
+      fractal_power?: { kind: string; formed_on: string; power: Record<string, unknown>; ma_break: Record<string, unknown> } | null
+      rebound_strength?: { class_no: number | null; unconquered_period: number | null; start_date: string } | null
+      volume_evidence?: string
+      ma_periods: number[]
+      alignment: string | null
+      kisses: { kind: string; direction: string; start_idx: number; end_idx: number; open: boolean }[]
+      gaps: { direction: string; lower: number; upper: number; dt_b: string; status: string; strength: string }[]
+      ma_divergence_candidates: { direction: string; idx: number; note: string }[]
+      ma_average_divergence_candidates: { direction: string; idx: number; note: string }[]
+      ma_strength: { direction: string; avg_cur: number; avg_prev: number | null; forming_weak: boolean | null } | null
+      macd_below_zero: boolean | null
+      bollinger?: { band: [number, number, number] | null; state: string | null; events: { index: number; kind: string }[]; first_point_hints: { index: number; kind: string }[] }
+    }
+    early_warning?: {status:string; direction:'up'|'down'; anchor_date:string; observed_at:string; invalidation:number; macd_rate_ratio:number; macd_peak_ratio:number; retreat_in_true_range:number; volume_ratio:number|null} | null
+    f1?: { origin_review?: {status:string; evaluated_origins:number; eligible_origins:number; consensus_levels:{level:string; movements:unknown[]}[]; candidates:{origin:string; known_at:string; status:string; movement_count:number; last_end:string|null}[]}; point_readiness?: { status: string; source_status?: string | null; completed_base_units:number; eligible_levels:number; unresolved_moves:number; first_points:number; second_points:number; third_points:number }; observed_bars?: number; first_observed_at?: string; last_observed_at?: string; origin_limit?: string; status: string; origin: string; confirmation_basis: string; source_version: string;
+      segments: { id: string; confirmed_dt: string }[];
+      levels: { level: string; movements: { move_id: string; kind: string; start_dt: string; end_dt: string; confirmed_dt: string; centers: [number, number][] }[]; automatic_chains?: { divergence_id: string; nested: { depth: number; complete: boolean; levels: { level: string; status: string }[] } | null; completion: { depth: number; complete: boolean } }[]; next_level_scan: { results: { kind: string; status: string; reason: string; macd_evidence?: ChanMacdEvidence | null }[] } | null; consolidation_macd?: StrictChanResult["consolidation_macd"]; next_level_center_transitions?: ChanCenterTransition[]; upper_center_closures?: ChanCenterClosure[]; point_genealogy?: ChanPointGenealogy | null; next_level_lineage?: { centers: ChanCenterSnapshot[]; events: ChanCenterEvent[] } | null; next_level_exit_evidence?: ChanExitEvidence | null; next_level_points?: { first_points: { kind: string; dt: string; price: number }[]; second_points: { kind: string; dt: string; price: number }[]; third_points: { kind: string; dt: string; price: number }[]; formations: unknown[] } | null }[] }
+    fractal_formation?: { status: string; range: { kind: string; low: number; high: number; confirmed_dt: string } | null; state: { phase: string; end_dt: string | null } | null } | null
+    tail_state?: { status: string; state: [number, number] | null }
+    chart_context?: { states: Record<string, { status: string; state: [number, number] | null; latest_bar: string | null }>; comparisons: { higher: string; lower: string; status: string; stages: Record<string, { stage: string; severity: number | null }> | null }[] }
+    segment_decomposition?: {
+      same_level: ChanDecompositionMove[]
+      recursive_levels: { level: number; count: number; moves: ChanDecompositionMove[] }[]
+    }
+  } | null
+  elliott_governance?: { version: string; basis: string; groups: { group: { direction: string; start: string; end: string; degree_index: number | null }; primary: {pattern: string; points: string[]} | null; co_leaders: {pattern: string; points: string[]}[]; ranking: { identity: {pattern: string; points: string[]}; pattern: string; evidence_score: number; research_marks: number; component_count: number; invalidation: number | null; targets: number[] }[] }[] } | null
+  elliott_fib_time_windows?: { anchor_date: string | null; basis: string; windows: { offset_bars: number; date: string | null; status: 'within_data' | 'beyond_data' }[] } | null
+  elliott_projection_coverage?: { groups:number; structural_candidates:number; projectable:number; comparable_groups:number } | null
+  elliott_coarse?: TheoryResult["elliott"] | null
+  elliott_history_order?: number[] | null
+  elliott_coarse_ranges?: WaveIntervalGroup[] | null
+  elliott_coarse_search?: { candidate_count: number; displayed: number; scope: string; lanes: { radius: number; pivots: number; examined: number; pivot_window_limited: boolean; exhausted: boolean }[] } | null
+  elliott: {
+    recognition_scope?: "coarse_geometry_only"; skipped_pivots?: number
+    discovery_basis?: "nested_counter_swing"
+    radius_stability?: {status:"stable"|"param_sensitive"|"untested"; neighbors: Record<string,string>; scope:string}
+    pattern: string; direction: string; status: string; as_of: string
+    span: { bars: number; pivot_radius: number }; points: TheoryPoint[]
+    invalidation: number | null; active_leg: string | null; targets: { ratio: number; price: number }[]
+    subdivision: WaveSubdivision[]
+    extension_leg?: number | null
+    extension?: {leg: number; amplitude_ratio: number; basis: 'subdivision_confirmed' | 'amplitude_only'; status: string} | null
+    double_retracement?: {status: string; basis: string; extension_leg: number; extension_start: {date: string; price: number}; extension_extreme: {date: string; price: number}; first_pass: {direction: string; extreme_price: number; date: string} | null; bounce: {direction: string; extreme_price: number; date: string; same_bar?: boolean} | null; second_pass: {direction: string; extreme_price: number; date: string} | null; abc_formed: boolean} | null
+    guidelines?: { score?: number; components?: Record<string, number> }
+    market_guidelines?: { volume?: { status: string; legs: Record<string, number | null> }; momentum?: { status: string; reference_rsi: number | null; final_rsi: number | null } }
+    fib_zones?: { low: number; high: number; score: number; kind: string; contributions: { label: string; ratio: number }[] }[]
+    connector_evidence?: { role: string; start: string; end: string; status: string; family: string | null; confirmed_at: string | null }[]
+    wave_degree?: { index: number; name: string; name_zh?: string; basis: string; anchor_period: string; nesting: number } | null
+    extension_targets?: { price: number; ratio: number; relation: string }[]
+    triangle_volume?: { volume_decline?: { status: string; legs: Record<string, number | null> }; scope?: string }
+    classic_channels?: { kind: string; known_at: string; target_wave: string; status: string; endpoint_date?: string; line_at_endpoint?: number; endpoint_distance?: number; throw_over?: { status: string; frozen_at?: string; basis?: string; events?: { event: 'touch' | 'beyond' | 'reentry'; index: number; date: string; line: number; extreme?: number; close?: number; status?: string }[] } | null }[]
+    channels?: { kind: string; origin: string; slope: number; baseline: number; parallel: number; target_date: string | null; target_low: number | null; target_high: number | null }[]
+  }[]
+  elliott_search_budget?: ElliottSearchLane & { stages: Record<string, ElliottSearchLane> }
+  elliott_subdivision_search?: Partial<Record<TheoryPeriod, { budget: number; spent: number; exhausted: boolean; connector_subquery_cap_count?: number }>> | null
+  elliott_grammar?: { profile: string; partial_candidate_count?: number; search_bounded: boolean; partitions_examined: number; combinations_examined?: number; beam_width?: number; beam_pruned?: boolean; budget_exhausted?: boolean; distinct_intervals?: number; covered_ranges?: { end: string; completed_starts: string[]; partial_start: string | null }[]; primary: GrammarWave | null; root_role: string; candidates: GrammarWave[]; candidate_count: number; review_candidates?: GrammarWave[]; review_candidate_count?: number } | null
+  elliott_cross_period?: TheoryCrossPeriod | null
+  elliott_top_down?: {
+    counts: { period: TheoryPeriod; candidate_index: number | null; pattern: string | null; direction: string | null; status: string; points: TheoryPoint[]; wave_path?: string; wave_path_basis?: string }[]
+    links: { parent: TheoryPeriod; child: TheoryPeriod; verdict: string; reason: string; survivors: number; context: { parent_leg: string; direction: string; expected_class: string; window_low: number; window_high: number; earliest_start: string } }[]
+    scope: string
+  } | null
+  research?: {
+    gann_wide_reversal?: { scope: string; direction: string | null; wide_two_day_exception: string } | null
+    gann_hilo_holdout?: { scope: string; status: string; period: number; line?: number | null; direction?: string | null; horizons: { horizon: number; samples: number; mean_return: number | null; random_mean: number | null; p_value: number | null; win_rate: number | null }[] } | null
+    gann_angle_holdout?: { next_open_replay?: { strategy_return: number; benchmark_return: number; turnover_events: number; one_price_assumed_fills: number } | null; samples: number; reason?: string; calibration_end?: string; holdout_start?: string; slope?: number; cost_bps?: number; strategy_return?: number | null; benchmark_return?: number | null; hac_t?: number | null; exposure?: number | null; placebo?: { status: string; p_value: number | null; draws?: number; placebo_mean_annual_spread?: number } } | null
+  } | null
+  gann_intraday_evidence?: { status: string; ordered_count?: number; requested_count?: number; reason?: string; rows: { date: string; status: string; order: string | null }[] } | null
+  gann_weekly_trend?: { direction: string | null; structural_break_direction: string | null } | null
+  gann_trend_indicators?: Record<'minor' | 'main', {
+    reversal_days: number
+    rule_profile?: string
+    structural_break_scope?: string
+    wide_two_day_exception?: string | null
+    direction: 'up' | 'down' | null
+    structural_break_direction: 'up' | 'down' | null
+    active_extreme: { date: string; price: number } | null
+    last_top: number | null
+    last_bottom: number | null
+    turns: { date: string; price: number; kind: string; confirmed_at: string }[]
+    breaks: { date: string; direction: string; level: number; price: number }[]
+    ambiguous_dates: string[]
+    ordered_outside_dates?: string[]
+    reverse_comparison?: { status: string; price_exceeded: boolean | null; time_exceeded: boolean | null; structure_broken: boolean | null }
+  }> | null
+  gann_calendar_replay?: Record<'calendar' | 'session', {
+    samples: number
+    hits: number
+    baseline_hits: number
+    unique_target_dates: number
+    unavailable_pairs: number
+    baseline_shift_units: number
+    target_only_hit?: number
+    baseline_only_hit?: number
+    hit_rate_delta?: number | null
+    eligible_rate?: number | null
+    exclusions?: { unpublished_calendar: number; missing_market_bar: number; unsettled: number; pre_confirmation: number; same_target: number }
+    windows: { target: string; baseline: string; count: number; hit: boolean; baseline_hit: boolean }[]
+  }> | null
+  gann_timing_replay?: {
+    holdout_start: string | null
+    samples: number
+    unique_target_dates: number
+    hits: number
+    baseline_hits: number
+    baseline_shift_bars: number
+    tolerance_bars: number
+    windows: { target: string; baseline: string; count: number; hit: boolean; baseline_hit: boolean }[]
+  } | null
+  gann: {
+    anchor: { date: string; price: number }
+    scale: number; elapsed_bars: number
+    fan: { ratio: string; price: number; price_low?: number; price_high?: number }[]
+    square_of_nine: { angle: number; lower: number | null; upper: number }[]
+    time_windows: { count: number; session_status?: string; calendar_date: string | null; session_date: string | null; bar_date: string | null }[]
+    range_divisions: { ratio: number; price: number }[]
+    price_time_square: { price: number }
+    scale_mode?: 'manual' | 'median_recent_swing'
+    fan_calibration?: { basis: string; scope: string; unit: string; swing_iqr?: {status: 'available' | 'insufficient_anchors'; known_at: string; sample_size: number; low?: number; high?: number} }
+    time_count_modes?: Record<string, string>
+    square_of_nine_profile?: string
+    research_atr_fans?: Record<string, { status: string; known_at: string; anchor_date: string; unit: number | null; lookback: number }>
+    original_tools?: { profile_id: string; anniversaries: { basis: string; count: number; date: string }[]; divisions: { midpoint: number; absolute_half_high: number; levels: { ratio: string; from_low: number; from_high: number; absolute_high: number }[] } | null; anchor_events: { date: string; level: number; kind: string }[]; hex_ring_ends: number[]; source_unverified: string[]; point_swing: { direction: string | null; reversal_points?: number; initial_turn?: { date: string; price: number; kind: string; confirmed_at: string } | null; turns: { date: string; price: number; kind: string; confirmed_at: string }[] }; point_swing_scope: string; volume_observation?: { status: string; ratio: number | null; lookback: number }; angle_observations?: { ratio: string; price: number; position: string; events: { date: string; kind: string; price: number }[] }[]; historical_angles?: { profile_id: string; status: string; price: number }[] }
+    confluence: { active: boolean; families?: string[]; family_count?: number }
+    original_squares?: {
+      kind: 'high' | 'low' | 'range'; anchor_date: string; known_at?: string; price_points: number; period: TheoryPeriod
+      breached_at: string | null
+      time_count_modes?: Record<string,string>
+      windows: { multiple: number; exact_periods: number; whole_periods: number
+        date: string | null; calendar_date: string | null; session_date: string | null; axis_status?: Record<string, string> }[]
+    }[]
+  } | null
+}
+
 export interface StockLevels {
+  input_bars?: KlineRow[]
   levels: Record<LevelType, PriceLevel[]>
   close: number | null
   summary: string
@@ -2892,14 +3342,32 @@ export interface ResearchObservationInput {
   direction: 'above' | 'below'
   threshold: number
   note: string
+  theory_draft?: { theory: 'chan' | 'elliott' | 'gann'; period: 'day' | 'week' | 'month';
+    bi_standard?: '81' | '106' | '2007-09-18'; method: string; anchor_date: string;
+    input_bars_sha256: string; raw_daily_sha256: string; visible_sessions_sha256: string; candidate_sha256: string }
 }
 
+interface ResearchVerification {
+  sequence: number
+  checked_at: string
+  price_sha256: string
+  status: 'hit' | 'miss'
+  observed_close: number
+}
 interface ResearchObservation extends ResearchObservationInput {
   id: string
   due: string
   anchor_close: number
-  status: 'pending' | 'missing' | 'hit' | 'miss'
+  status: 'pending' | 'missing' | 'hit' | 'miss' | 'unrecorded'
+  verification?: ResearchVerification
+  latest_revision?: ResearchVerification | null
+  current_recalculation?: Pick<ResearchVerification, 'status' | 'observed_close'>
   observed_close: number | null
+  created_at?: string
+  kind?: 'theory_close_before_open_v1'
+  evidence?: { theory: 'chan' | 'elliott' | 'gann'; period: 'day' | 'week' | 'month';
+    provenance: TheoryResult['provenance'] & { bi_standard?: '81' | '106' | '2007-09-18' };
+    candidate: TheoryForecastCandidate }
 }
 
 interface TodayResearch {
@@ -2912,6 +3380,19 @@ interface TodayResearch {
   candidates: ResearchCandidate[]
   observations: ResearchObservation[]
 }
+
+type TheoryScreenResult = {
+    universe?: {listed:number|null; nontrading:string[]} | null
+    task_id:string; as_of:string|null; total:number|null; processed?:number; source_version?:string|null; done:boolean; complete:boolean; error:string|null;
+    rows:{symbol:string;period:string;latest_bar:string|null;coverage:string;calendar_prefix_unverified:boolean;quarantined_closed_day_count?:number;f1_count:number;elliott_count:number;cross_status:string|null;chan:number|null;elliott:number|null;gann:number|null;
+      signal_evidence?: Partial<Record<'chan'|'elliott'|'gann',{
+        grade:'confirmed_movement'|'observation_only'; method:string; scope:string; evidence_known_at:string
+        targets?: number[]; invalidation?: number | null
+      }>>}[];
+    settings?: { asset_type: 'stock' | 'etf'; period: 'day' | 'week' | 'month'; price_basis: 'raw' | 'qfq' | 'hfq'; bi_standard: '81' | '106' | '2007-09-18' } | null;
+    errors:Record<string,string>;absent:string[]
+  }
+type TheoryScreenSettings = NonNullable<TheoryScreenResult['settings']>
 
 function listQuoteParams(extColumns?: string, includeEvents = false): string {
   const params = new URLSearchParams()
@@ -2964,6 +3445,11 @@ export const api = {
     `/api/engine-jobs/${encodeURIComponent(id)}/reports/${encodeURIComponent(nodeId)}`,
     { quiet: true },
   ),
+  publishTheoryField: (id: string, nodeId: string, body: { period: 'day' | 'week' | 'month'; theory: 'chan' | 'elliott' | 'gann'; asset: 'stock' | 'etf' }) =>
+    request<{ dataset: { dataset_id: string; version_id: string }; field_reference: { dataset_id: string; field_sha256: string }; formula_operand: Record<string, unknown>; observations: number; non_null: number; withheld: number; observation_only_withheld?: number; execution_policy: { fill_at: "next_open"; valid_until: "through_next_trading_day"; minimum_delay_seconds: number }; availability: string; scope: string; archive_id: string }>(
+      `/api/engine-jobs/${encodeURIComponent(id)}/reports/${encodeURIComponent(nodeId)}/theory-field`,
+      { method: 'POST', body: JSON.stringify(body), quiet: true, timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS },
+    ),
   engineJobResultZip: (id: string, nodeId: string) => request<Blob>(
     `/api/engine-jobs/${encodeURIComponent(id)}/results/${encodeURIComponent(nodeId)}.zip`,
     { quiet: true, responseType: 'blob', timeoutMs: COMPUTE_REQUEST_TIMEOUT_MS },
@@ -3909,6 +4395,17 @@ export const api = {
     )
     return { presets: data.strategies, load_errors: data.load_errors, legacy_migration: data.legacy_migration }
   },
+  startTheoryScreen: (body: { asset_type: 'stock' | 'etf'; as_of?: string; period: 'day' | 'week' | 'month'; price_basis: 'raw' | 'qfq' | 'hfq'; bi_standard: '81' | '106' | '2007-09-18'; symbols?: string[] }) =>
+    request<{task_id:string; as_of:string; total:number}>('/api/screener/theory-screen',{method:'POST',body:JSON.stringify(body)}),
+  cancelTheoryScreen: (taskId:string) => request<{cancel_requested:boolean}>(`/api/screener/theory-screen/${encodeURIComponent(taskId)}/cancel`,{method:'POST'}),
+  theoryScreenPublished: (options: TheoryScreenSettings & {as_of?: string}) => {
+    const params = new URLSearchParams()
+    for (const [key, value] of Object.entries(options)) if (value) params.set(key,value)
+    return request<(TheoryScreenResult & {
+      snapshot_state: 'current'|'previous'|'source_changed'; requested_as_of: string
+    }) | null>(`/api/screener/theory-screen/published?${params}`, {quiet:true})
+  },
+  theoryScreenResult: (taskId:string) => request<TheoryScreenResult>(`/api/screener/theory-screen/${encodeURIComponent(taskId)}`),
   screenerRunPreset: (strategy_id: string, pool?: string[], asOf?: string, extColumns?: string, assetType: 'stock' | 'etf' = 'stock', timeframe: '1d' | '1m' = '1d', ensure = false) =>
     request<ScreenerResult>('/api/screener/run_preset', {
       method: 'POST',
@@ -4847,8 +5344,36 @@ export const api = {
   },
 
   // ===== 个股分析 =====
-  stockAnalysisLevels: (symbol: string, days = 120) =>
-    request<StockLevels>(`/api/stock-analysis/levels?symbol=${encodeURIComponent(symbol)}&days=${days}`),
+  stockGannGrid: (payload: { profile: string; origin_price?: string; price_per_cell?: string; range_low?: string; range_high?: string; price_tick?: string; price?: string; x?: number; y?: number }) =>
+    request<GannGridResult>('/api/stock-analysis/theories/gann-grid', {
+      method: 'POST', body: JSON.stringify(payload), quiet: true,
+    }),
+  stockChanStrict: (payload: unknown) => request<StrictChanResult>('/api/stock-analysis/theories/chan-strict', {
+    method: 'POST', body: JSON.stringify(payload),
+  }),
+  stockTheories: (symbol: string, options: TheoryRequest, signal?: AbortSignal) => {
+    const query = new URLSearchParams({ symbol })
+    for (const [key, value] of Object.entries(options)) {
+      if (value !== undefined) query.set(key, String(value))
+    }
+    return request<TheoryResult>(`/api/stock-analysis/theories?${query}`, { signal, quiet: true })
+  },
+  stockWaveInterval: (symbol: string, options: TheoryRequest & WaveIntervalRequest, signal?: AbortSignal) => {
+    const query = new URLSearchParams({ symbol })
+    for (const [key, value] of Object.entries(options)) {
+      if (value !== undefined) query.set(key, String(value))
+    }
+    return request<WaveIntervalResult>(`/api/stock-analysis/theories?${query}`, { signal, quiet: true })
+  },
+  stockTheoriesOverviewBatch: (symbols: string[], asOf?: string) =>
+    request<{ items: TheoryOverviewItem[] }>('/api/stock-analysis/theories/overview-batch', {
+      method: 'POST', body: JSON.stringify({ symbols, as_of: asOf }), quiet: true,
+    }),
+  getTruthReport: () => request<TruthReport>('/api/stock-analysis/theories/truth-report', { quiet: true }),
+  getForwardLedger: () =>
+    request<ForwardLedgerSummary>('/api/stock-analysis/theories/forward-ledger', { quiet: true }),
+  stockAnalysisLevels: (symbol: string, days = 120, includeInput = false) =>
+    request<StockLevels>(`/api/stock-analysis/levels?symbol=${encodeURIComponent(symbol)}&days=${days}${includeInput ? '&include_input=true' : ''}`),
 
   stockAnalysisReportsList: () =>
     request<{ reports: AiStockReport[] }>('/api/stock-analysis/reports'),

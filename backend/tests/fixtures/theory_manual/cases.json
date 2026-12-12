@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "archive_sha256": "c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3",
+  "reviewer": "dot 单人逐案标注",
+  "wave": [
+    {"id":"moutai-2019-impulse","symbol":"600519.SH","basis":"qfq","start":"2018-10-01","kind":"I","side":"up","anchors":["2019-01-04","2019-01-21","2019-01-23","2019-03-04","2019-03-08","2019-04-24"],"evidence":"二浪未破起点，四浪低点 733.65 高过一浪高点 698.88，三浪不最短；只标五段粗结构，不裁定子浪树。"},
+    {"id":"catl-2021-impulse","symbol":"300750.SZ","basis":"qfq","start":"2020-11-01","kind":"I","side":"up","anchors":["2021-03-25","2021-04-30","2021-05-14","2021-07-30","2021-08-16","2021-12-03"],"evidence":"四浪低点高过一浪高点，三浪是延伸候选；8 月至 12 月之间有多个小折返，不应把小折返当成同一级。"},
+    {"id":"pingan-2015-zigzag","symbol":"000001.SZ","basis":"qfq","start":"2015-04-01","kind":"Z","side":"down","anchors":["2015-06-09","2015-07-09","2015-07-10","2015-08-26"],"evidence":"六月高点、七月急跌和次日反抽、八月新低构成下行 A-B-C 粗几何；B 仅一日，内部 5-3-5 不予认证。"}
+  ],
+  "chan": [
+    {"id":"catl-2021-pen-center-reentry","symbol":"300750.SZ","basis":"qfq","start":"2021-08-12","cutoff":"2021-10-18","standard":"81","level":"pen","center_anchors":["2021-08-16","2021-08-26","2021-09-01","2021-09-14"],"first_exit":"2021-10-08","first_retest":"2021-10-12","expected":"reentered_center","evidence":"三腿重合为约 [471.5,541]，10 月 8 日高于中心上沿，10 月 12 日最低约 498.88，回到重叠区。这一组不应给该中枢三买。"},
+    {"id":"moutai-2024-pen-center-pullback","symbol":"600519.SH","basis":"qfq","start":"2024-03-01","cutoff":"2024-07-31","standard":"81","level":"pen","center_anchors":["2024-03-12","2024-03-25","2024-04-03","2024-04-12"],"first_exit":"2024-06-03","first_retest":"2024-06-05","expected":"retest_outside_center_geometry","evidence":"三腿重合约 [1646.55,1704.22]；5 月反复进出期间不提前给三卖。6 月 3 日跌到约 1602，6 月 5 日反弹高点约 1625.09 仍在区间下方，但两拐点间只有一根交易 K，不能据此认定回抽已经成笔，更不能冒充严格三卖。"},
+    {"id":"gold-2023-upstream-control","symbol":"518880.SH","basis":"raw","standard":"106","level":"pen","fixture":"chan_upstream_completed.json","expected":"reentered_center","evidence":"用固定上游 118 根日 K；11 笔和首确认前缀来自上游冻结标注。B 中枢区间 4.276 至 4.335，K86 价格 4.426 离开，K94 回拉 4.320 回到中枢。"}
+  ]
+}

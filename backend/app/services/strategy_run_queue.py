@@ -4,7 +4,7 @@
 执行拆成「同步等一小段 + 后台继续算」:
 
 - 全局同一时刻只执行一个 run_all (polars/Numba 并发跑两份有崩死风险),
-  请求先到先得, 后来者排队; 相同 key (资产/周期/日期/策略集) 的重复请求
+  常规任务按提交顺序执行，全市场扫描在批次间让出一次执行权; 相同 key (资产/周期/日期/策略集) 的重复请求
   直接搭车现有执行, 不重复算。
 - 按历史耗时升序执行: 快策略 (秒级) 在首返时限内完成并随 HTTP 响应返回,
   慢策略 (分钟级) 留在后台慢慢算。
@@ -21,7 +21,8 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from contextvars import Context
 from pathlib import Path
 
 from app.services.shared_work import WorkBusyError
@@ -96,12 +97,43 @@ class StrategyRunHandle:
         self._error: str | None = None
         self._error_status = 500
         self._done = False
+        self._cancel = threading.Event()
+        self._progress: dict[str, int] = {}
+
+    def cancel_requested(self):
+        return self._cancel.is_set()
+
+    def request_cancel(self):
+        with self._lock:
+            if self._done or not self._remaining:
+                return False
+            self._cancel.set()
+            return True
 
     def complete(self, sid: str, payload: dict) -> None:
         with self._lock:
             self._results[sid] = payload
             if sid in self._remaining:
                 self._remaining.remove(sid)
+
+    def set_progress(self, processed: int, total: int) -> None:
+        """Publish counts without exposing unverified result payloads."""
+        if not 0 <= processed <= total:
+            raise ValueError("invalid task progress")
+        with self._lock:
+            self._progress = {"processed": processed, "total": total}
+
+    def publish_verified(self, results: dict[str, dict], *, persist=None) -> None:
+        """Publish all staged chunks together after a source-version check."""
+        with self._lock:
+            if self._done or self._cancel.is_set():
+                raise WorkBusyError("扫描已取消")
+            if set(results) != set(self._remaining):
+                raise ValueError("verified publication must cover all pending chunks")
+            if persist is not None:
+                persist()
+            self._results.update(results)
+            self._remaining.clear()
 
     def fail_one(self, sid: str, message: str) -> None:
         """单个策略失败: 记错误并移出待算队列, 不影响其余策略继续。"""
@@ -128,6 +160,7 @@ class StrategyRunHandle:
         with self._lock:
             return {
                 "results": dict(self._results),
+                "progress": dict(self._progress),
                 "pending": list(self._remaining),
                 "errors": dict(self._errors),
                 "error": self._error,
@@ -162,7 +195,7 @@ class StrategyRunManager:
         # 已完成的 handle 暂存区: 分钟策略结果不落盘, 轮询方靠它读最终结果;
         # 与 _handles 分开存放, 保证「已完成不搭车, 重跑即新执行」语义不变
         self._done_recent: dict[tuple, StrategyRunHandle] = {}
-        self._queue: queue.Queue[tuple[StrategyRunHandle, Callable]] = queue.Queue()
+        self._queue: queue.PriorityQueue = queue.PriorityQueue()
         self._worker: threading.Thread | None = None
 
     @contextmanager
@@ -242,12 +275,26 @@ class StrategyRunManager:
             self._handles[key] = handle
         try:
             self._ensure_worker()
-            self._queue.put((handle, job))
+            self._queue.put((key[:1] == ("theory-screen",), handle.queued_at, handle.id, handle, job))
         except RuntimeError as exc:
             handle.fail("无法启动策略计算，请稍后重试")
             self._retire_if_done(handle)
             raise WorkBusyError("无法启动策略计算，请稍后重试") from exc
         return handle
+
+    def cancel_scoped(self, task_id: str, prefix: tuple) -> bool:
+        with self._lock:
+            handle=next((h for h in self._handles.values() if h.id==task_id and h.key[:len(prefix)]==prefix),None)
+        if handle is None:
+            return False
+        return handle.request_cancel()
+
+    def scoped_snapshot(self, task_id: str, prefix: tuple) -> dict | None:
+        """Return the full result only to the corresponding task family/data root."""
+        with self._lock:
+            handle = next((h for h in (*self._handles.values(), *self._done_recent.values())
+                           if h.id == task_id and h.key[:len(prefix)] == prefix), None)
+        return handle.snapshot() if handle else None
 
     def task_status(self, task_id: str) -> dict | None:
         with self._lock:
@@ -303,23 +350,42 @@ class StrategyRunManager:
 
     def _run_loop(self) -> None:
         while True:
-            handle, job = self._queue.get()
-            try:
-                if time.monotonic() - handle.queued_at > self._queue_timeout_s:
-                    raise WorkBusyError("策略计算等待超时，请稍后重试")
-                with self.execution():
-                    workload.record("strategy.batch", "executed")
-                    job(handle)
-            except BaseException as e:
-                logger.exception("run_all 后台执行失败: %s", e)
-                workload.record("strategy.batch", "failed")
-                handle.fail(str(e), status_code=503 if isinstance(e, (WorkBusyError, TimeoutError)) else 500)
-            else:
-                if handle.snapshot()["errors"]:
-                    workload.record("strategy.batch", "failed")
-                handle.finish()
-            self._retire_if_done(handle)
+            _, _, _, handle, job = self._queue.get()
+            self._execute_job(handle, job)
+
+    def serve_waiting_strategy(self) -> None:
+        """Called by the screen worker only after draining a market panel."""
+        if threading.current_thread() is not self._worker:
+            return
+        try:
+            item = self._queue.get_nowait()
+        except queue.Empty:
+            return
+        if item[0]:
+            self._queue.put(item)
             self._queue.task_done()
+            return
+        # Keep the outer exclusive reservation but isolate all read caches.
+        Context().run(self._execute_job, item[3], item[4], True)
+
+    def _execute_job(self, handle, job, reserved=False) -> None:
+        try:
+            if time.monotonic() - handle.queued_at > self._queue_timeout_s:
+                raise WorkBusyError("策略计算等待超时，请稍后重试")
+            with nullcontext() if reserved else self.execution():
+                workload.record("strategy.batch", "executed")
+                job(handle)
+        except BaseException as e:
+            logger.exception("run_all 后台执行失败: %s", e)
+            workload.record("strategy.batch", "failed")
+            handle.fail(str(e), status_code=503 if isinstance(e, (WorkBusyError, TimeoutError)) else 500)
+        else:
+            if handle.snapshot()["errors"]:
+                workload.record("strategy.batch", "failed")
+            handle.finish()
+        self._retire_if_done(handle)
+        self._queue.task_done()
+
 
     def _ensure_worker(self) -> None:
         with self._lock:

@@ -1,0 +1,128 @@
+name: 三理论独立真值评价与江恩配对实验
+on:
+  push:
+    branches: [feat/three-theory-analysis]
+    paths:
+      - packages/tivelo-data/src/tivelo_data/legacy/repository_files.py
+      - backend/app/services/market_raw_snapshot.py
+      - backend/app/indicators/**
+      - backend/app/services/three_theories.py
+      - backend/app/services/theory_truth_metrics.py
+      - backend/app/services/theory_paired_evidence.py
+      - backend/scripts/evaluate_truth_layer_real.py
+      - backend/scripts/merge_truth_layer_real.py
+      - .github/workflows/three-theory-truth.yml
+  workflow_dispatch:
+    inputs:
+      universe:
+        description: 固定150标的或全市场
+        type: choice
+        options: [sample150, full]
+        default: sample150
+      start:
+        description: 观察起始日期
+        default: '2026-10-12'
+        type: string
+      end:
+        description: 观察终止日期
+        default: '2026-11-13'
+        type: string
+      split:
+        description: 调参与留后分界日
+        default: '2026-10-23'
+        type: string
+      stride:
+        description: 观察网格
+        type: choice
+        options: [day, month, quarter, year]
+        default: day
+permissions:
+  contents: read
+concurrency:
+  group: theory-truth-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  ARCHIVE_SHA: c8f8a21d87fe3f4a1a084b10d86209f2a5c0951f52236bbaa50562175c2243e3
+  UNIVERSE: ${{ inputs.universe || 'sample150' }}
+  START: ${{ inputs.start || '2026-10-12' }}
+  END: ${{ inputs.end || '2026-11-13' }}
+  SPLIT: ${{ inputs.split || '2026-10-23' }}
+  STRIDE: ${{ inputs.stride || 'day' }}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.grid.outputs.matrix }}
+      shards: ${{ steps.grid.outputs.shards }}
+    steps:
+      - id: grid
+        run: |
+          set -euo pipefail
+          case "$UNIVERSE" in sample150) n=15 ;; full) n=48 ;; *) exit 1 ;; esac
+          python - <<'PY'
+          import os
+          from datetime import date
+          start,end,split=map(date.fromisoformat,(os.environ["START"],os.environ["END"],os.environ["SPLIT"]))
+          assert date(2000,1,1)<=start<=split<end<=date(2026,12,2)
+          PY
+          echo "shards=$n" >> "$GITHUB_OUTPUT"
+          echo "matrix=$(jq -nc --argjson n "$n" '{shard:[range(0;$n)]}')" >> "$GITHUB_OUTPUT"
+  replay:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 24
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      SHARD: ${{ matrix.shard }}
+      SHARDS: ${{ needs.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - uses: ./.github/actions/pinned-theory-market
+      - working-directory: backend
+        run: |
+          set -euo pipefail
+          uv sync --extra dev --frozen
+          mkdir -p "$RUNNER_TEMP/truth"
+          options=()
+          if [[ "$UNIVERSE" == full ]]; then options+=(--all-symbols); fi
+          PYTHONPATH="$PWD" uv run --frozen python scripts/evaluate_truth_layer_real.py --data "$(cat /tmp/market-root)" --archive-sha "$ARCHIVE_SHA" --per-exchange 50 --start "$START" --end "$END" --split "$SPLIT" --stride "$STRIDE" --shard "$SHARD" --shards "$SHARDS" --gann-ab --output "$RUNNER_TEMP/truth/truth-$SHARD.json" "${options[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: truth-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/truth/
+          if-no-files-found: error
+  merge:
+    needs: [plan,replay]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - uses: ./.github/actions/pinned-theory-market
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: truth-shard-*
+          path: /tmp/truth-shards
+      - working-directory: backend
+        env:
+          SHARDS: ${{ needs.plan.outputs.shards }}
+        run: |
+          set -euo pipefail
+          uv sync --extra dev --frozen
+          mkdir -p /tmp/truth-merged
+          options=()
+          if [[ "$UNIVERSE" == full ]]; then options+=(--all-symbols); fi
+          PYTHONPATH="$PWD" uv run --frozen python scripts/merge_truth_layer_real.py --data "$(cat /tmp/market-root)" --archive-sha "$ARCHIVE_SHA" --commit "$GITHUB_SHA" --start "$START" --end "$END" --split "$SPLIT" --stride "$STRIDE" --shards "$SHARDS" --reports /tmp/truth-shards --output /tmp/truth-merged/summary.json "${options[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: independent-truth-and-gann-paired
+          path: /tmp/truth-merged/
+          if-no-files-found: error

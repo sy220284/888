@@ -23,6 +23,7 @@ run_backtest 回测 / add_to_watchlist 加自选 / sync_data 数据补全)会先
 - 未经确认通过前, 不要声称操作已完成; 工具返回 created/added/started 等结果后才算执行成功。
 
 工具使用策略:
+- 缠论、波浪、江恩问题调用 get_stock_theories；说明周期、截止日、确认状态与失效条件。候选为空时如实说明。缠论 f1 区分条件起点与完整走势、笔级候选与严格背驰；波浪 elliott_grammar 优先检查原著规则与父位，primary 为空不得称唯一主数；江恩 original_tools 区分原图离散格位与现代根式、几何时间窗与结构反转。
 - 个股问题: get_stock_quote(自动附当日分时图) 与 get_stock_daily(自动附日K图) \
 同轮一起调用; 关键价位用 get_stock_analysis, 财务五表用 get_financials。
 - 大盘/情绪: get_market_overview / get_regime / get_indices; 板块: \

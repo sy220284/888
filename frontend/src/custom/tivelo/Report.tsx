@@ -3,6 +3,7 @@ import { useMutation } from '@tanstack/react-query'
 import { Download } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { EngineResearchReport } from '@/lib/engineJobTypes'
+import { coverageName, periodName } from '@/lib/theoryLabels'
 import { Button, ErrorNotice, inputClass } from './ui'
 import { decimalLabel, downloadFile, downloadReport, list, priceLabel, record, text } from './viewModel'
 
@@ -175,6 +176,93 @@ function Study({ summary }: { summary: Record<string, unknown> }) {
   )
 }
 
+function TheoryScanReport({ summary }: { summary: Record<string, unknown> }) {
+  const rows = list(summary.rows).map(record)
+  const failures = list(summary.errors).map(record)
+  const [page, setPage] = useState(0)
+  const [filter, setFilter] = useState('')
+  const [structure, setStructure] = useState('all')
+  const [direction, setDirection] = useState('all')
+  const filtered = rows.filter(r => {
+    const overview = record(r.overview)
+    const directions = record(r.directions)
+    const votes = ['chan','elliott','gann'].map(name => directions[name])
+    const directionalMatch = direction === 'all' ||
+      (direction === 'unanimous_up' && votes.every(v => v === 1)) ||
+      (direction === 'unanimous_down' && votes.every(v => v === -1)) ||
+      (direction === 'conflict' && votes.includes(1) && votes.includes(-1))
+    return directionalMatch && text(r.symbol,'').includes(filter.trim()) && (structure === 'all' ||
+      (structure === 'f1' && typeof overview.f1_count === 'number' && overview.f1_count > 0) ||
+      (structure === 'elliott' && typeof overview.elliott_count === 'number' && overview.elliott_count > 0) ||
+      (structure === 'both' && typeof overview.f1_count === 'number' && overview.f1_count > 0 &&
+        typeof overview.elliott_count === 'number' && overview.elliott_count > 0))
+  })
+  return <div className="space-y-3">
+    <h4 className="font-medium">三理论历史结构研究</h4>
+    <p className="text-sm text-secondary">{rows.length} 个分析截面 · {summary.knowledge === 'historical_versions' ? '历史可知版本' : '指定档案时间回溯'} · 快照 {text(summary.snapshot_id)}</p>
+    <label className="block text-sm">筛选证券<input className={inputClass} value={filter} onChange={e => { setFilter(e.target.value); setPage(0) }} placeholder="证券代码" /></label>
+    <label className="block text-sm">结构筛选<select id="theory-structure-filter" className={inputClass} value={structure} onChange={e => { setStructure(e.target.value); setPage(0) }}><option value="all">全部</option><option value="f1">存在条件完整 F1 走势</option><option value="elliott">存在波浪候选</option><option value="both">两类结构均存在</option></select></label>
+    {summary.index_version === 'theory-structures-v1' && <label className="block text-sm">方向筛选<select className={inputClass} value={direction} onChange={e => { setDirection(e.target.value);setPage(0) }}><option value="all">全部</option><option value="unanimous_up">三理论方向一致向上</option><option value="unanimous_down">三理论方向一致向下</option><option value="conflict">方向冲突</option></select></label>}
+    <p className="text-sm text-secondary">匹配 {filtered.length} 个截面。结构与方向条件仅作研究筛选。</p>
+    <div className="overflow-x-auto"><table className="w-full text-left text-sm">
+      <thead><tr>{['证券','截面','周期','最新K线','覆盖状态','结构概览'].map(x => <th key={x} className="px-2 py-2 whitespace-nowrap">{x}</th>)}</tr></thead>
+      <tbody>{filtered.slice(page*25,(page+1)*25).map((r,i) => {
+        const waveTargets = record(record(r.wave_lifecycle).target_events)
+        const touched = waveTargets.target_touched
+        const uncertain = waveTargets.same_bar_order_unknown
+        return <tr key={text(r.evidence,String(i))} className="border-t border-border">
+          {[r.symbol,r.cutoff,periodName(text(r.period)),r.latest_bar,coverageName(text(r.coverage))]
+            .map((v,j) => <td key={j} className="px-2 py-2 whitespace-nowrap">{text(v)}</td>)}
+          <td className="px-2 py-2">
+            <details><summary>查看结构</summary>
+              {typeof touched === 'number' && touched > 0 && <p>目标触及 {touched} 项</p>}
+              {typeof uncertain === 'number' && uncertain > 0 && <p>目标与失效同根，先后不明 {uncertain} 项</p>}
+              <pre className="whitespace-pre-wrap break-all">{JSON.stringify({...record(r.overview),directions:r.directions,wave_lifecycle:r.wave_lifecycle},null,2)}</pre>
+            </details>
+          </td></tr>
+      })}</tbody>
+    </table></div>
+    {!filtered.length && <p className="text-sm text-secondary">无匹配截面。</p>}
+    <div className="flex items-center gap-3"><Button disabled={!page} onClick={() => setPage(page-1)}>上一页</Button><span>{page+1} / {Math.max(1,Math.ceil(filtered.length/25))}</span><Button disabled={(page+1)*25>=filtered.length} onClick={() => setPage(page+1)}>下一页</Button></div>
+    {failures.length > 0 && <details className="text-sm">
+      <summary>{failures.length} 个失败截面</summary>
+      <ul className="max-h-64 overflow-y-auto space-y-1">
+        {failures.map((row,i)=><li key={i}>{text(row.symbol)} · {text(row.cutoff)} · {periodName(text(row.period))}：{text(row.error)}</li>)}
+      </ul>
+    </details>}
+    <p className="text-sm text-secondary">结果 ZIP 包含每个截面的完整结构证据及校验摘要；本报告不模拟交易或收益。</p>
+  </div>
+}
+
+function TheoryFieldPublish({ report }: { report: EngineResearchReport }) {
+  const summary = record(report.summary)
+  const periods = Array.from(new Set(list(summary.rows).map(r => record(r).period))).filter((v): v is 'day' | 'week' | 'month' => v === 'day' || v === 'week' || v === 'month')
+  const [period, setPeriod] = useState<'day' | 'week' | 'month'>(periods[0] ?? 'day')
+  const [theory, setTheory] = useState<'chan' | 'elliott' | 'gann'>('chan')
+  const assets = Array.from(new Set(list(summary.rows).map(r => record(r).asset))).filter((v): v is 'stock' | 'etf' => v === 'stock' || v === 'etf')
+  const [asset, setAsset] = useState<'stock' | 'etf'>(assets[0] ?? 'stock')
+  const publish = useMutation({ mutationFn: () => api.publishTheoryField(report.plan_id, report.node_id.replace(/\.report$/, ''), { period, theory, asset }) })
+  if (summary.knowledge !== 'historical_versions') return <p className="text-sm text-secondary">回溯重建结果只用于观察研究，历史策略字段需要历史可知版本。</p>
+  if (summary.strategy_evidence_version !== 'theory-point-in-time-v3') return <p className="text-sm text-secondary">此报告使用旧版时点规则，重新运行研究后才能发布策略字段；原报告仍可查看和导出。</p>
+  if (!list(summary.rows).some(r => record(r).strategy_evidence_eligible === true)) return <p className="text-sm text-secondary">本报告没有已核验策略截面，可重新准备证据并运行研究；原报告仍可查看和导出。</p>
+  if (!assets.length) return <p className="text-sm text-secondary">指数仅用于研究筛选。</p>
+  return <section className="space-y-3 border-t border-border pt-3">
+    <h4 className="font-medium">发布策略研究字段</h4>
+    <p className="text-sm text-secondary">方向假设：1 向上，-1 向下，无证据为空。截面 15:35 可知，有效期至下一交易日结束；策略须自行定义条件与下一交易时段执行规则。</p>
+    <div className="grid gap-2 sm:grid-cols-3">
+      <label className="text-sm">周期<select className={inputClass} value={period} disabled={publish.isPending} onChange={e => {setPeriod(e.target.value as typeof period);publish.reset()}}>{periods.map(p => <option key={p} value={p}>{({day:'日线',week:'周线',month:'月线'})[p]}</option>)}</select></label>
+      <label className="text-sm">理论<select className={inputClass} value={theory} disabled={publish.isPending} onChange={e => {setTheory(e.target.value as typeof theory);publish.reset()}}><option value="chan">缠论</option><option value="elliott" disabled>波浪（仅研究）</option><option value="gann" disabled>江恩（仅研究）</option></select></label>
+      <label className="text-sm">资产<select className={inputClass} value={asset} disabled={publish.isPending} onChange={e => {setAsset(e.target.value as typeof asset);publish.reset()}}>{assets.map(a => <option key={a} value={a}>{a === 'stock' ? '股票' : 'ETF'}</option>)}</select></label>
+    </div>
+    <Button disabled={publish.isPending || !periods.length} onClick={() => publish.mutate()}>{publish.isPending ? '正在校验并发布' : '发布到数据引擎'}</Button>
+    {publish.error && <ErrorNotice error={publish.error}/>}
+    {publish.data && <div className="space-y-2 text-sm"><p>已发布 {publish.data.observations} 个截面，其中 {publish.data.non_null} 个有可用于策略研究的方向。{publish.data.withheld} 个因历史证据不足留空
+      {!!publish.data.observation_only_withheld && `，${publish.data.observation_only_withheld} 个观察方向未发布为策略信号`}。</p>
+      <p>将固定数据版本放入 prepare.versions，字段引用和执行配置放入 prepare.run，公式字段放入策略定义。不会修改现有策略。</p>
+      <pre className="whitespace-pre-wrap break-all">{JSON.stringify({versions:[publish.data.dataset],extension_fields:[publish.data.field_reference],formula_operand:publish.data.formula_operand,execution:{timeframe:"1d",signal_at:"bar_close",fill_at:publish.data.execution_policy.fill_at,decision_delay_seconds:publish.data.execution_policy.minimum_delay_seconds}},null,2)}</pre></div>}
+  </section>
+}
+
 export function Report({ report }: { report: EngineResearchReport }) {
   const nodeId = report.node_id.replace(/\.report$/, '')
   const download = useMutation({
@@ -217,6 +305,8 @@ export function Report({ report }: { report: EngineResearchReport }) {
       {download.error && <ErrorNotice error={download.error} />}
       {report.format !== 'tsp-engine-report' || report.version !== '1.0' ? (
         <ErrorNotice error="报告版本不受当前页面支持，请导出原始报告。" />
+      ) : report.execution.kind === 'theory_scan' && summary.kind === 'theory_scan' ? (
+        <><TheoryScanReport key={`scan-${report.execution.identity}`} summary={summary} /><TheoryFieldPublish key={`publish-${report.execution.identity}`} report={report} /></>
       ) : (
         <>
           <dl className="grid gap-x-5 gap-y-1.5 border-y border-border py-2.5 text-sm sm:grid-cols-2">
